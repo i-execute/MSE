@@ -1,10 +1,7 @@
-"""Rich screens for the MSE bot — a port of `BOT/ui.py` and `BOT/icons.py` from i-execute/OBHOD.
+"""Rich screens for the MSE bot — inspired by and ported from BOT/ui.py in i-execute/OBHOD.
 
-The whole point: a screen is a `Rich` object that goes out through `send_rich`/`edit_rich`. Telegram then renders
-real headings, tables, chips, dividers and a row of buttons — not a wall of `<tg-button>` markup (which is exactly
-what a plain `send_msg` shows when the payload is not a rich message).
-
-Everything here works on HTML strings: helpers return a fragment, `screen()` wraps them into one message.
+A screen is a GoyGram `Rich` message that renders real HTML headings, styled tables,
+accented chips, status lines, details accordions, copy buttons, and styled button grids.
 """
 from __future__ import annotations
 
@@ -14,12 +11,38 @@ from typing import Any, Iterable
 
 from goygram.rich import Rich
 
+from . import icons
+
 MAX_BUTTONS = 18
 MAX_CALLBACK = 64
+COPY_TEXT_LIMIT = 256
+DEFAULT_REPO = "i-execute/MSE"
+SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+TAG_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+[-A-Za-z0-9.]*$")
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 PRE_BLOCK = re.compile(r"(<pre(?:\s[^>]*)?>.*?</pre>)", re.S)
 INTER_BLOCK_NL = re.compile(r"(</(?:p|blockquote|details|table|ul|ol|h[1-6])>|<hr\s*/?>)\s*\n+\s*(?=<)")
 SEP = " · "
+
+# Complete palette matching OBHOD's premium design system
+PALETTE = {
+    "night": "#0C1230",
+    "indigo": "#1C245C",
+    "blue": "#344094",
+    "violet": "#5862C4",
+    "cornflower": "#7C92E0",
+    "ice": "#A0C6EE",
+    "lavender": "#D6E0FA",
+    "white": "#F2F6FF",
+    "steel": "#9698AA",
+    "neon": "#60B0FF",
+    "green": "#4ADE80",
+    "red": "#F87171",
+    "amber": "#FBBF24",
+    "coral": "#FB7185",
+    "metal": "#5A6686",
+}
 
 
 class ScreenRich(Rich):
@@ -39,60 +62,7 @@ class ScreenRich(Rich):
 
 
 # ------------------------------------------------------------------ icons
-# The same pack OBHOD uses (tgiosicons): a custom emoji id plus the plain unicode fallback, so a client without
-# the pack still sees a readable glyph instead of an empty box.
-ICONS: dict[str, tuple[int, str]] = {
-    "home": (6042137469204303531, "\U0001F3E0"),
-    "server": (5942734685976138521, "\U0001F5A5"),
-    "cpu": (5884428842780594914, "\U000026A1"),
-    "tunnel": (6048723247501938454, "\U0001F6DC"),
-    "calls": (6039605143601680423, "\U0001F4DE"),
-    "settings": (6032742198179532882, "\U00002699"),
-    "update": (5769248574499983619, "\U0001F504"),
-    "language": (5776233299424843260, "\U0001F310"),
-    "back": (5960671702059848143, "\U00002B05\U0000FE0F"),
-    "add": (6032924188828767321, "\U00002795"),
-    "ok": (5774022692642492953, "\U00002705"),
-    "fail": (6030757850274336631, "\U0000274C"),
-    "warn": (6030563507299160824, "\U00002757\U0000FE0F"),
-    "info": (6028435952299413210, "\U00002139"),
-    "idea": (5891120964468480450, "\U0001F4A1"),
-    "lock": (6037249452824072506, "\U0001F512"),
-    "unlock": (6037496202990194718, "\U0001F513"),
-    "shield": (6030537007350944596, "\U0001F6E1"),
-    "link": (6028171274939797252, "\U0001F517"),
-    "copy": (6039451237743595514, "\U0001F4CE"),
-    "refresh": (6030657343744644592, "\U0001F501"),
-    "restart": (5767310088255576068, "\U0001F503"),
-    "delete": (6039522349517115015, "\U0001F5D1"),
-    "stop": (5938215362473496448, "\U0001F6AB"),
-    "play": (5773626993010546707, "\U000025B6\U0000FE0F"),
-    "save": (6041730074376410123, "\U0001F4E5"),
-    "user": (6032994772321309200, "\U0001F464"),
-    "users": (6032609071373226027, "\U0001F465"),
-    "bot": (6030400221232501136, "\U0001F916"),
-    "clock": (5850317551090800862, "\U000023F0"),
-    "logs": (5895519358871932592, "\U0001F4F0"),
-    "file": (6034969813032374911, "\U0001F4C4"),
-    "box": (5778672437122045013, "\U0001F4E6"),
-    "tag": (5888620056551625531, "\U0001F3F7"),
-    "chart": (5936143551854285132, "\U0001F4CA"),
-    "docs": (6037286673010660132, "\U0001F4D6"),
-    "compass": (6030687898141987254, "\U0001F9ED"),
-    "scan": (6032850693348399258, "\U0001F50E"),
-    "star": (6028338546736107668, "\U00002B50\U0000FE0F"),
-    "tools": (5962952497197748583, "\U0001F527"),
-    "target": (6032949275732742941, "\U0001F3AF"),
-    "bell": (6039486778597970865, "\U0001F514"),
-    "key": (6037249452824072506, "\U0001F512"),
-    "world": (5776233299424843260, "\U0001F310"),
-    "bug": (5962952497197748583, "\U0001F41B"),
-    "loading": (5850317551090800862, "\U000023F3"),
-    "plug": (6048723247501938454, "\U0001F50C"),
-    "route": (6030687898141987254, "\U0001F6E4"),
-}
-
-# the pack is off unless the owner turns it on: the plain unicode fallback is what a fresh install shows
+ICONS = icons.ICONS
 _ICONS_ON = False
 
 
@@ -106,12 +76,21 @@ def icons_on() -> bool:
 
 
 def ico(name: object, tail: str = " ") -> str:
+    """Return tg-emoji markup when icon pack is active, or plain unicode / empty."""
     if not _ICONS_ON:
         return ""
-    ident, alt = ICONS.get(str(name or ""), (0, ""))
-    if not ident:
-        return ""
-    return '<tg-emoji emoji-id="' + str(ident) + '">' + alt + "</tg-emoji>" + tail
+    mark = icons.markup(name)
+    return mark + tail if mark else ""
+
+
+def glyph(name: object, tail: str = " ") -> str:
+    """Always return at least the Unicode emoji, with custom emoji when pack is on."""
+    if _ICONS_ON:
+        mark = icons.markup(name)
+        if mark:
+            return mark + tail
+    alt = icons.unicode(name)
+    return alt + tail if alt else ""
 
 
 # ------------------------------------------------------------------ primitives
@@ -124,39 +103,64 @@ def code(value: Any) -> str:
 
 
 def bold(value: Any) -> str:
-    return f"<b>{esc(value)}</b>"
+    return f'<b><span style="color: {PALETTE["lavender"]}">{esc(value)}</span></b>'
+
+
+def bold_html(body: str) -> str:
+    return f'<b><span style="color: {PALETTE["lavender"]}">{body}</span></b>'
 
 
 def muted(value: Any) -> str:
-    return f'<span style="color: #8a8a8a">{esc(value)}</span>'
+    return f'<span style="color: {PALETTE["ice"]}">{esc(value)}</span>'
 
 
 def muted_html(body: str) -> str:
-    return f'<span style="color: #8a8a8a">{body}</span>'
-
-
-CHIP_OPEN = '<span style="color: #4a7fb5"><b>'
-CHIP_SHUT = "</b></span>"
+    return f'<span style="color: {PALETTE["ice"]}">{body}</span>'
 
 
 def chip(value: Any) -> str:
-    """A state in words. No <mark>: the yellow block is loud and ugly, so a chip is just quiet bold blue."""
-    return CHIP_OPEN + esc(value) + CHIP_SHUT
+    """Bright glowing badge/chip in neon blue."""
+    return f'<span style="color: {PALETTE["neon"]}"><b>{esc(value)}</b></span>'
 
 
 def chip_html(body: str) -> str:
-    return CHIP_OPEN + body + CHIP_SHUT
+    return f'<span style="color: {PALETTE["neon"]}"><b>{body}</b></span>'
 
 
 def status_chip(ok: bool, text: str, icon: str = "") -> str:
-    """A state, marked by an icon (when the pack is on) and coloured words: green for yes, coral for no."""
+    """Coloured status badge: emerald green for active/success, vivid red for errors/offline."""
     tag = icon or ("ok" if ok else "fail")
-    tone = "#3f8f5f" if ok else "#b4553f"
-    return f'<span style="color: {tone}"><b>{ico(tag, "")}{esc(text)}</b></span>'
+    tone = PALETTE["green"] if ok else PALETTE["red"]
+    return f'<span style="color: {tone}"><b>{ico(tag, " ")}{esc(text)}</b></span>'
 
 
 def link(label: Any, url: str) -> str:
     return f'<a href="{esc(url)}">{esc(label)}</a>'
+
+
+def ref_link(ref: object, repo: object = DEFAULT_REPO) -> str:
+    token = str(ref or "").strip()
+    if not token:
+        return ""
+    slug = str(repo or DEFAULT_REPO).strip()
+    if not REPO_RE.match(slug):
+        slug = DEFAULT_REPO
+    if SHA_RE.match(token):
+        return link(token[:12], f"https://github.com/{slug}/commit/{token}")
+    if TAG_RE.match(token):
+        return link(token, f"https://github.com/{slug}/releases/tag/{token}")
+    return esc(token)
+
+
+def banner(notice: str = "", error: str = "", busy: str = "") -> list[str]:
+    out: list[str] = []
+    if notice:
+        out.append(f"<p>{status_chip(True, notice, icon='ok')}</p>")
+    if error:
+        out.append(quote(bold(error), "error"))
+    if busy:
+        out.append(quote(muted(busy), "working"))
+    return out
 
 
 def pre(text: Any, lang: str = "") -> str:
@@ -167,7 +171,8 @@ def pre(text: Any, lang: str = "") -> str:
 
 
 def heading(text: str, level: int = 3, icon: str = "") -> str:
-    return f"<h{level}>{ico(icon, '')}{esc(text)}</h{level}>"
+    icon_part = ico(icon, " ") if icon else ""
+    return f'<h{level}>{icon_part}<span style="color: {PALETTE["white"]}">{esc(text)}</span></h{level}>'
 
 
 def divider() -> str:
@@ -176,7 +181,7 @@ def divider() -> str:
 
 def quote(body: str, cite: str = "") -> str:
     if cite:
-        return f"<blockquote>{body}<cite>{esc(cite)}</cite></blockquote>"
+        return f'<blockquote><strong style="color: {PALETTE["lavender"]}">{esc(cite)}</strong>\n{body}</blockquote>'
     return f"<blockquote>{body}</blockquote>"
 
 
@@ -184,26 +189,78 @@ def bullet_list(items: Iterable[str]) -> str:
     return "<ul>" + "".join(f"<li>{item}</li>" for item in items) + "</ul>"
 
 
+def numbered(items: Iterable[str]) -> str:
+    return "<ol>" + "".join(f"<li>{item}</li>" for item in items) + "</ol>"
+
+
 def details(title: str, body: str, open_: bool = False) -> str:
     flag = " open" if open_ else ""
-    return f"<details{flag}><summary>{esc(title)}</summary>{body}</details>"
+    return f'<details{flag}><summary><span style="color: {PALETTE["ice"]}">{esc(title)}</span></summary>{body}</details>'
+
+
+def long_payload(text: str, limit: int = 3500) -> str:
+    token = str(text or "")
+    if not token:
+        return ""
+    return pre(token[:limit])
+
+
+def long_block(title: str, text: str, limit: int = 3500) -> str:
+    body = long_payload(text, limit)
+    if not body:
+        return ""
+    return details(title, body)
+
+
+def status_line(connected: bool, running: bool, installed: bool) -> str:
+    if not connected:
+        return chip_html(ico("fail", " ") + esc("не подключен"))
+    if not installed:
+        return chip_html(ico("warn", " ") + esc("не установлен"))
+    if running:
+        return chip_html(ico("ok", " ") + esc("работает"))
+    return chip_html(ico("stop", " ") + esc("остановлен"))
 
 
 # ------------------------------------------------------------------ buttons
+DANGER_CALLBACK_PARTS = frozenset(
+    {
+        "revoke",
+        "decline",
+        "ban",
+        "del",
+        "delete",
+        "remove",
+        "stop",
+        "down",
+        "off",
+    }
+)
+
+
+def callback_style(data: object, style: str = "") -> str:
+    requested = str(style or "").strip().lower()
+    if requested:
+        return requested
+    parts = {part.casefold() for part in str(data or "").split(":") if part}
+    return "danger" if parts & DANGER_CALLBACK_PARTS else ""
+
+
 class Button:
     __slots__ = ("label", "data", "style", "icon")
 
     def __init__(self, label: str, data: str, style: str = "", icon: str = "") -> None:
         self.label = label
         self.data = data
-        self.style = style
+        self.style = callback_style(data, style)
         self.icon = icon
 
     def html(self) -> str:
         if len(self.data.encode("utf-8")) > MAX_CALLBACK:
             raise ValueError("callback data is too long: " + self.data)
         style = f' style="{esc(self.style)}"' if self.style else ""
-        body = ico(self.icon, "") + esc(self.label)
+        icon_part = ico(self.icon, "") if self.icon else ""
+        body = f"{icon_part}{esc(self.label)}"
         return f'<tg-button type="callback_data"{style} data="{esc(self.data)}">{body}</tg-button>'
 
 
@@ -212,11 +269,20 @@ def button(label: str, data: str, style: str = "", icon: str = "") -> Button:
 
 
 def link_button(label: str, url: str, icon: str = "link") -> str:
-    return f'<tg-button type="url" url="{esc(url)}">{ico(icon, "")}{esc(label)}</tg-button>'
+    icon_part = ico(icon, " ") if icon else ""
+    return f'<tg-button type="url" url="{esc(url)}">{icon_part}{esc(label)}</tg-button>'
 
 
 def copy_button(label: str, text: str, icon: str = "copy") -> str:
-    return f'<tg-button type="copy_text" text="{esc(text)}">{ico(icon, "")}{esc(label)}</tg-button>'
+    icon_part = ico(icon, " ") if icon else ""
+    return f'<tg-button type="copy_text" text="{esc(text)}">{icon_part}{esc(label)}</tg-button>'
+
+
+def copy_row(label: str, text: str, icon: str = "copy") -> str:
+    token = str(text or "")
+    if not token or len(token) > 256:
+        return ""
+    return row(copy_button(label, token, icon))
 
 
 def inline_button(label: str, query: str, style: str = "", icon: str = "") -> str:
@@ -225,7 +291,8 @@ def inline_button(label: str, query: str, style: str = "", icon: str = "") -> st
     The owner types the value there, sees it as a live result and taps it; no /command, no stray reply to guess at.
     """
     attr = f' style="{esc(style)}"' if style else ""
-    return f'<tg-button type="switch_inline_query_current_chat"{attr} query="{esc(query)}">{ico(icon, "")}{esc(label)}</tg-button>'
+    icon_part = ico(icon, " ") if icon else ""
+    return f'<tg-button type="switch_inline_query_current_chat"{attr} query="{esc(query)}">{icon_part}{esc(label)}</tg-button>'
 
 
 def input_row(label: str, ident: str, ctx: object = "-", icon: str = "tag") -> str:
@@ -234,7 +301,7 @@ def input_row(label: str, ident: str, ctx: object = "-", icon: str = "tag") -> s
 
     buttons: list[str] = [inline_button(label, inline.prefill(ident, ctx), icon=icon)]
     if inline.has_options(ident):
-        buttons.append(inline_button("pick", inline.list_query(ident, ctx), icon="compass"))
+        buttons.append(inline_button("выбрать", inline.list_query(ident, ctx), icon="compass"))
     return row(*buttons)
 
 
@@ -265,7 +332,8 @@ def screen(
     icon: str = "",
 ) -> Rich:
     root = ScreenRich()
-    root.add(f"<h2>{ico(icon, '')}{esc(title)}</h2>")
+    icon_part = ico(icon, " ") if icon else ""
+    root.add(f'<h2>{icon_part}<span style="color: {PALETTE["white"]}">{esc(title)}</span></h2>')
     if subtitle:
         root.add(f"<p>{subtitle}</p>")
     for block in blocks:
@@ -284,7 +352,10 @@ def screen(
 def table(pairs: Iterable[Any], headers: tuple[str, str] | None = None) -> str:
     head = ""
     if headers:
-        head = f'<tr><th align="center">{esc(headers[0])}</th><th align="center">{esc(headers[1])}</th></tr>'
+        head = (
+            f'<tr><th align="left"><span style="color: {PALETTE["cornflower"]}">{esc(headers[0])}</span></th>'
+            f'<th align="right"><span style="color: {PALETTE["cornflower"]}">{esc(headers[1])}</span></th></tr>'
+        )
     cells = []
     for item in pairs:
         if isinstance(item, (list, tuple)):
@@ -294,13 +365,29 @@ def table(pairs: Iterable[Any], headers: tuple[str, str] | None = None) -> str:
             value = values[2] if len(values) >= 3 else values[1]
         else:
             icon, key, value = "", str(item), ""
-        cells.append(f'<tr><td align="center">{ico(icon, "")}{esc(key)}</td><td align="center">{value}</td></tr>')
+        icon_part = ico(icon, " ") if icon else ""
+        cells.append(
+            f'<tr><td align="left">{icon_part}<span style="color: {PALETTE["lavender"]}">{esc(key)}</span></td>'
+            f'<td align="right">{value}</td></tr>'
+        )
     return f'<table bordered="false" striped="false">{head}{"".join(cells)}</table>'
 
 
-def facts(pairs: Iterable[tuple[str, Any]], icon: str = "") -> str:
+def facts(pairs: Iterable[Any], icon: str = "") -> str:
     """Two-column facts: what it is, and what it says. The everyday building block of a MSE screen."""
-    return table([(icon, key, value) for key, value in pairs])
+    rows_data = []
+    for item in pairs:
+        if isinstance(item, (list, tuple)):
+            vals = list(item)
+            if len(vals) >= 3:
+                rows_data.append((vals[0], vals[1], vals[2]))
+            elif len(vals) == 2:
+                rows_data.append((icon, vals[0], vals[1]))
+            elif len(vals) == 1:
+                rows_data.append((icon, vals[0], ""))
+        else:
+            rows_data.append((icon, str(item), ""))
+    return table(rows_data)
 
 
 def count_buttons(html: str) -> int:
@@ -311,3 +398,11 @@ def validate(html: str) -> None:
     total = count_buttons(html)
     if total > MAX_BUTTONS:
         raise ValueError(f"too many buttons: {total}")
+
+
+def validate_buttons(html: str) -> None:
+    validate(html)
+
+
+def big(label: str, data: str, style: str = "", icon: str = "") -> str:
+    return row(button(label, data, style, icon), align="left")

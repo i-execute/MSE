@@ -19,7 +19,7 @@ ARTIFACTS = ROOT / "Storage" / "artifacts"
 CHAT_ID = os.environ.get("MSE_OWNER_ID") or os.environ.get("TELEGRAM_CHAT_ID") or "7610246474"
 
 def make_delivery_zip() -> Path:
-    zip_path = ARTIFACTS / "MSE-2.16.0.zip"
+    zip_path = ARTIFACTS / "MSE-2.17.0.zip"
     include_dirs = [
         "Extensions/src",
         "Extensions/tools",
@@ -33,11 +33,13 @@ def make_delivery_zip() -> Path:
     include_files = [
         "Storage/artifacts/mse.user.js",
         "Storage/artifacts/build-report.json",
-        "Storage/artifacts/mse-2.16.0.patch",
+        "Storage/artifacts/mse-2.17.0.patch",
         "Storage/get.sh",
+        "Agents.md",
         "package.json",
         "package-lock.json",
         "README.md",
+        "RELEASE_2.17.0.md",
         "RELEASE_2.16.0.md",
         "RELEASE_2.15.0.md",
         "CHANGES.md",
@@ -156,10 +158,11 @@ def main():
     print("Message sent successfully.")
 
     files_to_send = [
-        (zip_path, "MSE 2.16.0 — Полный архив проекта (Ready for GitHub push)"),
-        (ARTIFACTS / "mse.user.js", "MSE 2.16.0 — Пользовательский скрипт (Userscript)"),
-        (ARTIFACTS / "mse-2.16.0.patch", "MSE 2.16.0 — Git Patch для быстрого применения"),
-        (ROOT / "RELEASE_2.16.0.md", "MSE 2.16.0 — Описание релиза и документация")
+        (zip_path, "MSE 2.17.0 — Полный архив проекта (Ready for GitHub push)"),
+        (ARTIFACTS / "mse.user.js", "MSE 2.17.0 — Пользовательский скрипт (Userscript)"),
+        (ARTIFACTS / "mse-2.17.0.patch", "MSE 2.17.0 — Git Patch для быстрого применения"),
+        (ROOT / "RELEASE_2.17.0.md", "MSE 2.17.0 — Описание релиза и документация"),
+        (ROOT / "Agents.md", "MSE 2.17.0 — Руководство по AI-бэкендам")
     ]
 
     for p, caption in files_to_send:

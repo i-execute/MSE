@@ -663,6 +663,58 @@
       return meta;
     }
 
+    function pageContext() {
+      var course = null;
+      var quiz = null;
+      var headings = [];
+
+      try {
+        headings = Array.prototype.map.call(doc.querySelectorAll('h1, h2, h3'), function (n) {
+          return (n.textContent || '').trim();
+        }).filter(Boolean).slice(0, 5);
+      } catch (_) {}
+
+      try {
+        var cl = doc.querySelector('.breadcrumb a[href*="/course/view.php"], a[href*="/course/view.php"]');
+        if (cl && cl.textContent) course = cl.textContent.trim();
+        if (!course) {
+          var header = doc.querySelector('.page-header-headings h1, .page-header-headings h2, .header-title');
+          if (header && header.textContent) course = header.textContent.trim();
+        }
+        if (!course && doc.title) {
+          var parts = doc.title.split(/[:|·•—–-]/).map(function (s) { return s.trim(); }).filter(Boolean);
+          if (parts.length > 1) {
+            course = parts[parts.length - 1];
+          } else if (parts.length === 1) {
+            course = parts[0];
+          }
+        }
+      } catch (_) {}
+
+      try {
+        var ql = doc.querySelector('.breadcrumb a[href*="/mod/quiz/view.php"], a[href*="/mod/quiz/view.php"]');
+        if (ql && ql.textContent) quiz = ql.textContent.trim();
+        if (!quiz) {
+          var qh = doc.querySelector('h1, h2');
+          if (qh && qh.textContent && qh.textContent.trim() !== course) {
+            quiz = qh.textContent.trim();
+          }
+        }
+        if (!quiz && doc.title) {
+          var tParts = doc.title.split(/[:|·•—–-]/).map(function (s) { return s.trim(); }).filter(Boolean);
+          if (tParts.length > 1) {
+            quiz = tParts[0];
+          }
+        }
+      } catch (_) {}
+
+      return {
+        course: course || null,
+        quiz: quiz || null,
+        headings: headings
+      };
+    }
+
     /* ---------------------------------------------------------------- answer cache & agent answers */
     var ANSWER_CACHE_KEY = 'mse.answers.cache';
     function getAnswerCache(identity) {
@@ -688,7 +740,7 @@
       } catch (_) {}
     }
 
-    function applyAgentAnswer(rawAns, model, isCached) {
+    function applyAgentAnswer(rawAns, model, isCached, bestMatch) {
       var q = state.question;
       if (!q) return;
 
@@ -774,19 +826,36 @@
           unmatched.push(part);
           /* find closest option to highlight */
           var closest = null;
-          currentRows.forEach(function (r) {
-            var rNorm = norm(r.label);
-            if (!rNorm || !pNorm) return;
-            if (rNorm.indexOf(pNorm) >= 0 || pNorm.indexOf(rNorm) >= 0) {
-              closest = r;
-            }
-          });
+          if (bestMatch && bestMatch.option) {
+            var bNorm = norm(bestMatch.option);
+            closest = currentRows.find(function (r) {
+              return norm(r.label) === bNorm || r.label.toLowerCase() === bestMatch.option.toLowerCase();
+            });
+          }
+          if (!closest) {
+            currentRows.forEach(function (r) {
+              var rNorm = norm(r.label);
+              if (!rNorm || !pNorm) return;
+              if (rNorm.indexOf(pNorm) >= 0 || pNorm.indexOf(rNorm) >= 0) {
+                closest = r;
+              }
+            });
+          }
           if (closest) closest.closestMatch = true;
         }
       });
 
       if (unmatched.length) {
         state.agentUnmatched = unmatched.join(' | ');
+      } else if (rawAns && !currentRows.some(function (r) { return r.agentPick; })) {
+        state.agentUnmatched = String(rawAns);
+        if (bestMatch && bestMatch.option) {
+          var bNorm2 = norm(bestMatch.option);
+          var closest2 = currentRows.find(function (r) {
+            return norm(r.label) === bNorm2 || r.label.toLowerCase() === bestMatch.option.toLowerCase();
+          });
+          if (closest2) closest2.closestMatch = true;
+        }
       }
 
       state.rows = currentRows;
@@ -1010,7 +1079,7 @@
             } catch (_) {}
           }
         });
-        return {ok:true, how: interactive.every(function (c) { return c.kind === 'select'; }) ? 'select' : (interactive.every(function (c) { return c.kind === 'text'; }) ? 'text' : 'multi')};
+        return {ok:true, how: (interactive.every(function (c) { return c.kind === 'select'; }) && (q.type === 'match' || q.type === 'matching')) ? 'multi' : (interactive.every(function (c) { return c.kind === 'select'; }) ? 'select' : (interactive.every(function (c) { return c.kind === 'text'; }) ? 'text' : 'multi'))};
       }
 
       /* single dropdown target via selectIndex */
@@ -1267,6 +1336,7 @@
       state.rows = null;
       state.error = null;
       state.agent = null;
+      state.agentUnmatched = null;
       state.t0 = Date.now();
       var all = readQuestions();
       state.question = currentQuestion(all);
@@ -1569,7 +1639,7 @@
                 if (r.agent) {
                   state.tappedPicks = state.tappedPicks || {};
                   state.tappedPicks[r.label] = true;
-                  if (res.how === 'multi') {
+                  if (res.how === 'multi' || (q.type === 'match' || q.type === 'matching')) {
                     (state.rows || []).forEach(function (rowItem) {
                       state.tappedPicks[rowItem.label] = true;
                     });
@@ -1577,14 +1647,18 @@
                   var allDone = state.agentPicks && state.agentPicks.length && state.agentPicks.every(function (p) {
                     return state.tappedPicks[p];
                   });
-                  if (allDone || res.how === 'multi') setBadge(0);
+                  if (allDone || res.how === 'multi' || (q.type === 'match' || q.type === 'matching')) setBadge(0);
                 } else {
                   setBadge(0);
                 }
                 closePop();
               } else {
-                state.error = 'not in the form';
-                render();
+                if (q.type === 'match' || q.type === 'matching') {
+                  closePop();
+                } else {
+                  state.error = 'not in the form';
+                  render();
+                }
               }
             }, 60);
           });
@@ -1598,6 +1672,8 @@
         unmatchedRow.appendChild(el('span', 'txt', 'agent suggests: ' + state.agentUnmatched + ' (not in options)'));
         body.appendChild(N(unmatchedRow, 1));
       }
+      var dbgRow = debugQueueIndicator();
+      if (dbgRow) body.appendChild(N(dbgRow, 1));
       if (aiAllowed() && (!state.agent || state.agent.state !== 'ok')) appendAi(q);
     }
 
@@ -1780,8 +1856,13 @@
         return;
       }
       var attempt = retryCount || 0;
-      var stageText = attempt > 0 ? 'network retry…' : (q.node.querySelector('.qtext img, .answer img') ? 'looking at image' : 'reasoning');
-      state.agent = { state: 'running', stage: stageText };
+      if (attempt === 0) {
+        state.agentUnmatched = null;
+        state.error = null;
+        if (state.agentTimer) { win.clearInterval(state.agentTimer); state.agentTimer = null; }
+      }
+      var stageText = attempt > 0 ? 'network retry…' : (q.node && q.node.querySelector('.qtext img, .answer img') ? 'looking at image' : 'reasoning');
+      state.agent = { state: 'running', stage: stageText, text: null, answer: null, reasoning: null, retryIn: null };
       render();
       var t0 = Date.now();
       var fields = q.controls.map(function (c, idx) {
@@ -1795,6 +1876,7 @@
         if (c.kind === 'place') return { kind: 'place', label: 'Blank ' + (c.placeNo || (idx + 1)) };
         return { kind: 'text', label: c.label || null };
       });
+      var ctx = pageContext();
       Promise.resolve().then(function () { return questionImages(q); }).then(function (images) { return win.MSEBridge.agent({
         host: state.meta.host,
         question: q.text,
@@ -1805,7 +1887,8 @@
         selects: q.controls.filter(function (c) { return c.kind === 'select'; }).map(function (c) { return Array.prototype.filter.call(c.node.options, function (o) { return !isPlaceholderOption(o); }).map(function (o) { return o.textContent.trim(); }); }),
         placesCount: q.controls.filter(function (c) { return c.kind === 'place'; }).length,
         textCount: q.controls.filter(function (c) { return c.kind === 'text'; }).length,
-        image: images.length ? images : null
+        image: images.length ? images : null,
+        context: ctx
       }, function (stage) {
         if (state.agent && state.agent.state === 'running' && ['reasoning', 'looking at image', 'writing answer'].indexOf(stage) >= 0) {
           state.agent.stage = stage; if (pop && state.route === 'answers') render();
@@ -1824,11 +1907,12 @@
           debugTraffic({ event: 'agent_response', ok: true, answer: res.answer, model: res.model });
           return;
         }
-        if (res.code === 'agent_error' && res.answer) {
-          logAdd('agent', false, 'agent: ' + String(res.answer).slice(0, 40) + ' (not in options)', { ms: ms });
-          applyAgentAnswer(res.answer, res.model, false);
+        if (res.code === 'agent_error' && (res.answer || res.bestMatch)) {
+          var displayAns = res.answer || (res.bestMatch && res.bestMatch.option) || 'error';
+          logAdd('agent', false, 'agent: ' + String(displayAns).slice(0, 40) + ' (not in options)', { ms: ms });
+          applyAgentAnswer(displayAns, res.model, false, res.bestMatch);
           render();
-          debugTraffic({ event: 'agent_response', ok: false, code: res.code, answer: res.answer, model: res.model });
+          debugTraffic({ event: 'agent_response', ok: false, code: res.code, answer: res.answer, bestMatch: res.bestMatch, model: res.model });
           return;
         }
         debugTraffic({ event: 'agent_response', ok: false, status: res.status, code: res.code, message: res.message });
@@ -1859,7 +1943,7 @@
         if (isHttpErr) {
           startAutoreconnect(5, 'something went wrong');
         } else {
-          state.agent = { state: 'error', text: text };
+          state.agent = { state: 'error', text: text, stage: null };
           render();
         }
       }, function (error) {
@@ -1879,7 +1963,7 @@
         } else {
           var errText = 'image unsupported: ' + String(error && error.message || 'unavailable');
           logAdd('agent', false, errText, { ms: Date.now() - t0 });
-          state.agent = { state: 'error', text: errText };
+          state.agent = { state: 'error', text: errText, stage: null };
           render();
         }
       });
@@ -2399,11 +2483,13 @@
         schema: 'mse-snif-1',
         schema_layer: 1,
         is_known_layer: isKnown,
+        identity: (q && q.identity) ? q.identity : null,
         capturedAt: new Date().toISOString(),
         warning: 'Sensitive: HTML, scripts, URLs and responses can contain session secrets and personal data. Review before sharing.',
         page: { location: String(win.location.href), title: doc.title, headings: Array.prototype.map.call(doc.querySelectorAll('h1,h2,h3'), function (n) { return n.textContent.trim(); }),
           httpHeaders: 'unavailable to page JavaScript', cookieNamesVisibleToJavaScript: cookies, inlineMoodleScripts: scripts },
         meta: attemptMeta(),
+        context: pageContext(),
         form: formMeta,
         questions: questionsList,
         question: q ? { html: block.outerHTML, text: q.text, type: q.type, identity: q.identity,
@@ -2413,11 +2499,29 @@
         agentResult: state.agent || null
       };
     }
+    var dumpedQuestionIdentities = {};
     var pendingDebugEvent = null;
+    function debugQueueIndicator() {
+      var br = win.MSEBridge;
+      if (!br || !br.debugEnabled()) return null;
+      var qCount = (br.getDumpsQueued ? br.getDumpsQueued() : br.dumpsQueued) || 0;
+      if (qCount <= 0) return null;
+      var row = el('div', 'row debug-queued-row');
+      row.setAttribute('data-mse', 'debug-dump-queued');
+      row.appendChild(el('span', 'dot warn'));
+      row.appendChild(el('span', 'txt', 'debug: dump queued (' + qCount + ')'));
+      return row;
+    }
     function debugTraffic(event) {
       if (!win.MSEBridge || !win.MSEBridge.debugEnabled()) return;
       var allQues = readQuestions();
       if (!allQues.length && (!event || !event.force)) return;
+      var q = state.question || currentQuestion(allQues);
+      var qId = q ? q.identity : null;
+      if (qId && (!event || !event.force)) {
+        if (dumpedQuestionIdentities[qId]) return;
+        dumpedQuestionIdentities[qId] = true;
+      }
       if (state.agent && state.agent.state === 'running' && event && event.event !== 'agent_response') {
         pendingDebugEvent = event;
         return;
@@ -2429,62 +2533,6 @@
         pendingDebugEvent = null;
       }
       win.MSEBridge.sendDump('debug', dump);
-    }
-    function reportCurrent(button) {
-      if (!win.MSEBridge || !win.MSEBridge.url()) {
-        button.disabled = false;
-        button.textContent = 'gateway offline';
-        win.setTimeout(function () { try { button.textContent = 'Report'; } catch (_) {} }, 3000);
-        return;
-      }
-      button.disabled = true;
-      button.textContent = 'sending…';
-      var dump = snifDump();
-      dump.error = state.error || (state.agent && state.agent.text) || null;
-
-      var doneCalled = false;
-      function done(ok, msg) {
-        if (doneCalled) return;
-        doneCalled = true;
-        button.disabled = false;
-        button.textContent = ok ? 'sent' : (msg || 'report failed');
-        win.setTimeout(function () {
-          try { button.textContent = 'Report'; } catch (_) {}
-        }, 3000);
-      }
-
-      var timer = win.setTimeout(function () {
-        done(false, 'report failed');
-      }, 15000);
-
-      try {
-        win.MSEBridge.sendDump('report', dump).then(function (result) {
-          win.clearTimeout(timer);
-          done(result && result.ok, result && result.message);
-        }, function () {
-          win.clearTimeout(timer);
-          done(false, 'report failed');
-        });
-      } catch (_) {
-        win.clearTimeout(timer);
-        done(false, 'report failed');
-      }
-    }
-    var snifText = '';
-    function viewSnif() {
-      if (!snifText) snifText = JSON.stringify(snifDump(), null, 2);
-      body.appendChild(N(el('div', 'sec', 'Snif · local only')));
-      body.appendChild(N(el('div', 'empty', 'May contain session keys and personal data. Review before sharing.')));
-      var copy = el('button', 'btn solid', 'Copy');
-      copy.setAttribute('data-mse', 'snif-copy');
-      copy.addEventListener('click', function (ev) {
-        ev.preventDefault();
-        var dump = snifText;
-        if (!win.MSEBridge) { toast('copy unavailable'); return; }
-        win.MSEBridge.copy(dump).then(function (ok) { toast(ok ? 'copied' : 'copy failed'); });
-      });
-      body.appendChild(N(copy));
-      body.appendChild(N(press(el('button', 'btn', 'back'), function () { state.route = 'answers'; render(); })));
     }
 
     /* ---------------- render ---------------- */
@@ -2503,7 +2551,6 @@
       else if (state.route === 'gateway') { sub = 'AI gateway'; leading = 'back'; }
       else if (state.route === 'net') { sub = 'network'; leading = 'back'; }
       else if (state.route === 'status') { sub = 'status'; leading = 'back'; }
-      else if (state.route === 'snif') { sub = 'Snif'; }
       pop.appendChild(head(title, sub, leading));
       body = el('div', 'pb');
       pop.appendChild(body);
@@ -2511,7 +2558,6 @@
       else if (state.route === 'gateway') viewGateway();
       else if (state.route === 'net') viewNet();
       else if (state.route === 'status') viewStatus();
-      else if (state.route === 'snif') viewSnif();
       else {
         viewAnswers();
       }
@@ -2575,6 +2621,15 @@
       /* the panel's own check, reachable the way the panel reaches it: the same function the button calls */
       gateway: function (url) { return checkGateway(String(url || '').trim()).then(function (r) { return r ? { ok: true } : { ok: false, probe: state.gw.probe }; }); },
       route: function (r) { if (r) { if (!pop) openPop(); state.route = r; render(); } return state.route; },
+      getRoute: function () { return state.route; },
+      dumpsQueued: function () {
+        var br = win.MSEBridge;
+        return br ? (br.getDumpsQueued ? br.getDumpsQueued() : br.dumpsQueued) : 0;
+      },
+      onDumpQueueChange: function () {
+        if (pop) render();
+      },
+      dumpedQuestionIdentities: dumpedQuestionIdentities,
       pos: function () { return { x: pos.x, y: pos.y }; },
       move: function (x, y) { pos.x = x; pos.y = y; place(); ls.set(CONFIG.posKey, JSON.stringify({ x: pos.x, y: pos.y })); return { x: pos.x, y: pos.y }; },
       toast: toast,

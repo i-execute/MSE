@@ -1,22 +1,22 @@
-/* MSE theme: black and white, nothing else.
+/* MSE theme: cold blue, periwinkle, and neon gamer palette.
    The panel is a sheet of dark glass over a page we do not own: one paper, one rule, one ink, one accent.
-   The accent is white — a border that lights up — inspired by the Hotaru design system. */
+   The accent is neon cyan-blue and periwinkle glow. */
 .mse{
-  --paper:#0a0a0b;--paper-2:#121214;--paper-3:#18181b;
-  --ink:#f4f4f5;--ink-2:#d4d4d8;--muted:#71717a;
-  --rule:#27272a;--rule-2:#3f3f46;--rule-3:#52525b;
-  --accent:#ffffff;--accent-soft:rgba(255,255,255,.14);--accent-line:rgba(255,255,255,.6);
+  --paper:#090d16;--paper-2:#0f172a;--paper-3:#1e293b;
+  --ink:#f1f5f9;--ink-2:#cbd5e1;--muted:#64748b;
+  --rule:#1e293b;--rule-2:#334155;--rule-3:#475569;
+  --accent:#38bdf8;--accent-soft:rgba(56,189,248,.16);--accent-line:rgba(56,189,248,.75);
   --r:10px;--r-panel:14px;--pill:999px;
   --ease:cubic-bezier(.16,1,.3,1);--ease-out:cubic-bezier(.12,.9,.24,1);
   --dur-short:.22s;--dur-glow:.76s;
   --sp-1:4px;--sp-2:8px;--sp-3:12px;
-  --glow-xs:0 0 10px rgba(255,255,255,.09);
-  --glow-sm:0 0 16px rgba(255,255,255,.14);
-  --glow-md:0 0 26px rgba(255,255,255,.2),0 0 6px rgba(255,255,255,.12);
-  --glow-lg:0 0 44px rgba(255,255,255,.26),0 0 10px rgba(255,255,255,.16);
-  --glow-edge:inset 0 1px 0 rgba(255,255,255,.12);
-  --aura-control:0 0 0 1px rgba(255,255,255,.11),0 0 9px 0 rgba(255,255,255,.15);
-  --aura-control-lit:0 0 0 1px rgba(255,255,255,.22),0 0 14px 1px rgba(255,255,255,.24);
+  --glow-xs:0 0 10px rgba(56,189,248,.15);
+  --glow-sm:0 0 16px rgba(56,189,248,.24);
+  --glow-md:0 0 26px rgba(56,189,248,.35),0 0 6px rgba(129,140,248,.25);
+  --glow-lg:0 0 44px rgba(56,189,248,.45),0 0 10px rgba(129,140,248,.32);
+  --glow-edge:inset 0 1px 0 rgba(129,140,248,.3);
+  --aura-control:0 0 0 1px rgba(56,189,248,.22),0 0 9px 0 rgba(56,189,248,.25);
+  --aura-control-lit:0 0 0 1px rgba(56,189,248,.5),0 0 14px 1px rgba(129,140,248,.4);
   font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
   color:var(--ink);-webkit-font-smoothing:antialiased;
 }
@@ -183,7 +183,10 @@
 .btn.lit::before,.btn[data-lit]::before{opacity:var(--press,.7)}
 .btn.lit::after,.btn[data-lit]::after{opacity:calc(var(--press,.5) * .9)}
 .actions-row{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin:4px 0 1px}
-.err-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 9px;margin:4px 0 2px}
+.err-row{display:flex;align-items:flex-start;justify-content:flex-start;gap:8px;padding:6px 9px;margin:4px 0 2px;
+  max-width:100%;box-sizing:border-box;border-color:rgba(239,68,68,.3);background:rgba(239,68,68,.06)}
+.err-row .dot.bad{flex:0 0 auto;margin-top:4px;background:#ef4444;box-shadow:0 0 6px rgba(239,68,68,.8)}
+.err-row .txt{flex:1 1 auto;min-width:0;white-space:normal;word-break:break-word;overflow-wrap:anywhere}
 .inp{flex:1 1 auto;min-width:0;width:100%;height:32px;padding:0 10px;border-radius:var(--r);border:1px solid var(--rule-2);
   background:var(--paper-2);color:var(--ink);font:12px/1 -apple-system,sans-serif;outline:none;margin:0 0 8px}
 .inp:focus{border-color:var(--accent-line)}
@@ -232,10 +235,16 @@
 .action-icon.brain-icon,.action-icon.eye-icon,.action-icon.pencil-icon{color:var(--ink);filter:drop-shadow(0 0 4px rgba(255,255,255,.5))}
 .reconnect-hint{font:400 10px/1.2 -apple-system,sans-serif;color:var(--muted);text-align:center;margin:3px 0 1px;letter-spacing:.02em}
 
-.agent-unmatched-row{display:flex;align-items:center;gap:7px;padding:6px 9px;margin:4px 0 2px;
-  background:rgba(255,255,255,.04);border:1px dashed rgba(255,255,255,.2);border-radius:var(--r);font:400 11px/1.3 inherit}
-.agent-unmatched-row .dot.warn{background:#eab308;box-shadow:0 0 5px rgba(234,179,8,.8)}
-.ans.closest-match{border-color:rgba(255,255,255,.3);box-shadow:0 0 6px rgba(255,255,255,.1)}
+.agent-unmatched-row{display:flex;align-items:flex-start;gap:7px;padding:6px 9px;margin:4px 0 2px;
+  background:rgba(56,189,248,.05);border:1px dashed rgba(56,189,248,.35);border-radius:var(--r);
+  font:400 11px/1.3 inherit;max-width:100%;box-sizing:border-box}
+.agent-unmatched-row .dot.warn{flex:0 0 auto;margin-top:4px;background:#eab308;box-shadow:0 0 5px rgba(234,179,8,.8)}
+.agent-unmatched-row .txt{flex:1 1 auto;min-width:0;white-space:normal;word-break:break-word;overflow-wrap:anywhere}
+.ans.closest-match{border-color:rgba(56,189,248,.4);box-shadow:0 0 8px rgba(56,189,248,.2)}
+.debug-queued-row{display:flex;align-items:center;gap:7px;padding:5px 9px;margin:4px 0 2px;
+  background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.3);border-radius:var(--r);font:500 10.5px/1.3 inherit;max-width:100%;box-sizing:border-box}
+.debug-queued-row .dot.warn{flex:0 0 auto;background:#38bdf8;box-shadow:0 0 5px rgba(56,189,248,.8)}
+.debug-queued-row .txt{flex:1 1 auto;min-width:0;white-space:normal;word-break:break-word;overflow-wrap:anywhere}
 
 /* compact status screen */
 .status-grid{display:flex;flex-direction:column;gap:5px;margin:3px 0 6px}
@@ -259,14 +268,14 @@
   font:500 10px/1 ui-monospace,Menlo,monospace;color:var(--ink-2)}
 
 /* ---------- the journal: lines with air, a mark on the left ---------- */
-.log{font:400 10px/1.4 ui-monospace,Menlo,monospace;color:var(--ink-2);display:flex;flex-direction:column;gap:2px}
-.log .ln{display:flex;gap:7px;padding:5px 0;border-bottom:1px solid var(--rule);word-break:break-word}
+.log{font:400 10px/1.4 ui-monospace,Menlo,monospace;color:var(--ink-2);display:flex;flex-direction:column;gap:2px;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere}
+.log .ln{display:flex;gap:7px;padding:5px 0;border-bottom:1px solid var(--rule);word-break:break-word;overflow-wrap:anywhere;white-space:normal}
 .log .ln:last-child{border-bottom:0}
 .log .ln .g{flex:0 0 auto;width:5px;height:5px;margin-top:4px;border-radius:50%;background:var(--rule-3)}
 .log .ln.ok .g{background:var(--accent)}
 .log .ln.warn,.log .ln.bad{color:var(--muted)}
 .log .ln .t{flex:0 0 auto;color:var(--muted)}
-.log .ln .m{flex:1 1 auto;min-width:0}
+.log .ln .m{flex:1 1 auto;min-width:0;word-break:break-word;overflow-wrap:anywhere;white-space:normal}
 .empty{padding:6px 4px;text-align:center;color:var(--muted);font-size:11.5px;line-height:1.4}
 .spin{width:14px;height:14px;margin:8px auto;border-radius:50%;border:1.5px solid var(--rule-2);border-top-color:var(--ink);animation:sp .7s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}

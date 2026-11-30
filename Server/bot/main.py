@@ -26,7 +26,7 @@ from typing import Any
 
 from goygram import GoyGram
 
-from . import icons, inline, screens, ui
+from . import commands, icons, inline, screens, ui
 from .client import Gateway, GatewayError, tunnel_do, tunnel_status
 
 log = logging.getLogger("mse.bot")
@@ -245,18 +245,20 @@ class Bot:
             await self.take_input(chat_id, self.pending_input.pop(chat_id), text)
             return
         if not text.startswith("/"):
-            await self.home(chat_id)
             return
-        word = text.split()[0][1:].split("@")[0].lower()
-        rest = text[len(text.split()[0]) - 1:].strip()
-        rest = rest[1:].strip() if rest.startswith("/") else rest
-        if word in ("start", "menu", "home"):
+        parts = text.split(None, 1)
+        raw_cmd = parts[0]
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        word = commands.canonical(raw_cmd)
+        if word == "start":
             await self.home(chat_id)
+        elif word == "help":
+            await self.render(chat_id, 0, screens.help_screen())
         elif word == "state":
             await self.text_state(chat_id)
-        elif word in ("people", "devices"):
+        elif word == "people":
             await self.people(chat_id)
-        elif word in ("pending", "requests"):
+        elif word == "pending":
             await self.people(chat_id, only="pending")
         elif word == "allow":
             if rest:
@@ -264,7 +266,7 @@ class Bot:
             else:
                 self.pending_input[chat_id] = "allow"
                 await self.render(chat_id, 0, screens.people(await self.snap(), only="pending", notice="send the Moodle id in one message"))
-        elif word in ("revoke", "disallow"):
+        elif word == "revoke":
             if not rest:
                 await self.deliver_raw(chat_id, "format: /revoke <moodleId|deviceId>")
                 return
@@ -290,6 +292,8 @@ class Bot:
             await self.render(chat_id, 0, screens.log_screen(await self.snap()))
         elif word == "config":
             await self.config(chat_id)
+        elif word == "dumps":
+            await self.show_dumps(chat_id)
         elif word == "update":
             await self.render(chat_id, 0, screens.update_screen())
         else:
@@ -588,6 +592,12 @@ class Bot:
             await self.set_config(chat_id, 0, kind.split(":", 1)[1], value)
 
     async def set_config(self, chat_id: int, msg_id: int, key: str, value: str) -> None:
+        if key == "model":
+            await self.set_model(chat_id, msg_id, value)
+            return
+        if key == "quota":
+            await self.set_quota(chat_id, msg_id, value)
+            return
         field = {
             "bot_token": "MSE_BOT_TOKEN", "owner_id": "MSE_OWNER_ID", "api_id": "MSE_API_ID",
             "api_hash": "MSE_API_HASH", "tailscale_key": "MSE_TAILSCALE_KEY",
@@ -887,9 +897,12 @@ class Bot:
             "new request",
             ui.muted("someone is waiting for you"),
             [
-                ui.facts([("person", ui.bold(name)), ("Moodle id", ui.code(moodle_id)),
-                          ("site", ui.code(item.get("site") or "—")),
-                          ("device", ui.code(dev_id[:16]))], icon="bell"),
+                ui.table([
+                    ("users", "Студент", ui.bold(name)),
+                    ("tag", "Moodle ID", ui.code(moodle_id)),
+                    ("world", "Сайт", ui.code(item.get("site") or "—")),
+                    ("server", "Устройство", ui.code(dev_id[:16])),
+                ], ("Параметр", "Значение")),
                 ui.quote(ui.muted("add this user to the answer database, or decline request"), "decision"),
             ],
             [
@@ -897,6 +910,7 @@ class Bot:
                        ui.button("Отклонить", cb_revoke, icon="fail")),
                 ui.row(ui.button("all requests", "dev:pending", icon="bell")),
             ],
+            footer=ui.muted("version 2.14.1 · MSE Notification"),
             icon="bell",
         )
         try:

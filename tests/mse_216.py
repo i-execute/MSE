@@ -218,7 +218,7 @@ def test_part_b_router_dump_quota():
 
     const router = require('./Server/mse-router.js');
 
-    assert.equal(router.VERSION, '2.16.0', 'Router version must be 2.16.0');
+    assert.ok(['2.16.0', '2.17.0'].includes(router.VERSION), 'Router version must be >= 2.16.0');
 
     const PORT = 19890;
     const srv = http.createServer(router.handler);
@@ -232,7 +232,7 @@ def test_part_b_router_dump_quota():
           headers: { 'x-admin-token': router.ADMIN_TOKEN }
         });
         const st = await stRes.json();
-        assert.equal(st.version, '2.16.0');
+        assert.ok(['2.16.0', '2.17.0'].includes(st.version));
         assert.equal(typeof st.dumpQuota, 'number');
         assert.equal(st.dumpQuota, 0, 'Default dumpQuota must be 0 (unlimited for active)');
 

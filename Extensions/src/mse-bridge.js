@@ -58,6 +58,7 @@
      that is what the second store is. A synchronous cache keeps the address readable without a tick. */
   var stayCache = {};
   var stayQueue = Promise.resolve();
+  var dumpsQueued = 0;
   function stayStore() {
     var rt = window.__mseRuntime;
     if (rt && typeof rt.pageStorage === 'function') return rt.pageStorage();
@@ -470,17 +471,45 @@
         response.transport = currentTransport;
       }
       if (window.__mse && window.__mse.onDebugTraffic && window.MSEBridge && window.MSEBridge.debugEnabled()) {
+        var isNetRoute = false;
         try {
-          var cloneP = (response && response.clone) ? response.clone() : response;
-          cloneP.text().then(function (raw) {
-            var parsed; try { parsed = JSON.parse(raw); } catch (_) { parsed = raw; }
+          if ((window.__mse.getRoute && window.__mse.getRoute() === 'net') || (window.__mse.state && window.__mse.state.route === 'net') || window.__mse.route === 'net') {
+            isNetRoute = true;
+          }
+        } catch (_) {}
+
+        if (isNetRoute && response && response.clone) {
+          try {
+            var cloneP = response.clone();
+            cloneP.text().then(function (raw) {
+              var parsed; try { parsed = JSON.parse(raw); } catch (_) { parsed = raw; }
+              window.__mse.onDebugTraffic({
+                request: request,
+                transport: currentTransport,
+                response: { status: response.status, body: parsed }
+              });
+            }, function () {
+              window.__mse.onDebugTraffic({
+                request: request,
+                transport: currentTransport,
+                response: { status: response.status }
+              });
+            });
+          } catch (_) {
             window.__mse.onDebugTraffic({
               request: request,
               transport: currentTransport,
-              response: { status: response.status, body: parsed }
+              response: { status: response.status }
             });
-          }, function () {});
-        } catch (_) {}
+          }
+        } else {
+          // Lazy: do not clone or read response body unless route is 'net'
+          window.__mse.onDebugTraffic({
+            request: request,
+            transport: currentTransport,
+            response: { status: response ? response.status : null }
+          });
+        }
       }
       return response;
     }, function (error) {
@@ -903,11 +932,18 @@
         type: String(payload.type || ''),
         options: (payload.options || []).slice(0, 20).map(function (o) { return String(o).slice(0, 300); }),
         multiple: !!payload.multiple,
+        fields: Array.isArray(payload.fields) ? payload.fields : null,
+        placesCount: Number(payload.placesCount) || 0,
         selects: Array.isArray(payload.selects) ? payload.selects : [],
         textCount: Number(payload.textCount) || 0,
         image: payload.image || null,
         prior: payload.prior || null,
-        moodleId: payload.moodleId || null
+        moodleId: payload.moodleId || null,
+        context: (payload.context && typeof payload.context === 'object') ? {
+          course: payload.context.course ? String(payload.context.course).slice(0, 200) : null,
+          quiz: payload.context.quiz ? String(payload.context.quiz).slice(0, 200) : null,
+          headings: Array.isArray(payload.context.headings) ? payload.context.headings.slice(0, 5).map(function (h) { return String(h).slice(0, 150); }) : []
+        } : null
       };
       var timeoutMs = Number(payload.timeoutMs || CONFIG.agentTimeoutMs || 120000);
       var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
@@ -985,23 +1021,48 @@
         if (res.status === 429 || j.code === 'rate_limited') {
           return { ok: false, code: 'rate_limited', ms: ms, retryAfter: j.retry_after || res.retryAfter || 5, message: 'agent is busy, at the limit' };
         }
-        if (!j.ok) return { ok: false, code: j.code || 'agent_error', ms: ms, message: j.message || ('the gateway answered ' + res.status) };
+        if (!j.ok) return { ok: false, code: j.code || 'agent_error', ms: ms, message: j.message || ('the gateway answered ' + res.status), answer: j.answer || null, bestMatch: j.bestMatch || null };
         if (record && record.response) {
           record.response.answer = j.answer || null;
           record.response.model = j.model || null;
         }
-        return { ok: true, code: 'ok', ms: ms, answer: j.answer || null, confidence: j.confidence == null ? null : j.confidence, model: j.model || null, reasoning: j.reasoning ? String(j.reasoning).slice(0, 400) : null };
+        return { ok: true, code: 'ok', ms: ms, answer: j.answer || null, matched: j.matched || null, confidence: j.confidence == null ? null : j.confidence, model: j.model || null, reasoning: j.reasoning ? String(j.reasoning).slice(0, 400) : null };
       }, function (e) {
         clearTimeout(timer);
         record.response = { error: (e && e.name) || 'network' };
         return { ok: false, code: (e && e.name === 'AbortError') ? 'timeout' : 'network', ms: Date.now() - started, message: (e && e.name === 'AbortError') ? ('the agent did not answer in ' + Math.round(timeoutMs / 1000) + ' s') : 'the request did not go out: ' + ((e && e.message) || 'network') };
       });
     },
-    debugEnabled: function () { return lsGet('mse.debug.enabled') === '1'; },
-    setDebugEnabled: function (on) { lsSet('mse.debug.enabled', on ? '1' : '0'); },
+    debugEnabled: function () {
+      try { return lsGet('mse.debug.enabled') === '1'; } catch (_) { return false; }
+    },
+    setDebugEnabled: function (on) {
+      try { lsSet('mse.debug.enabled', on ? '1' : '0'); } catch (_) {}
+    },
+    dumpsQueued: 0,
+    getDumpsQueued: function () { return dumpsQueued; },
     sendDump: function (type, dump) {
       var self = this, url = self.url(), key = self.key();
       if (!url || !key) return Promise.resolve({ok:false, message:'gateway not set'});
+
+      // Skip dumps on weak network connections (saveData or effectiveType 2g/3g)
+      try {
+        var conn = (typeof navigator !== 'undefined' && (navigator.connection || navigator.mozConnection || navigator.webkitConnection));
+        if (conn) {
+          if (conn.saveData) {
+            return Promise.resolve({ ok: false, skipped: true, message: 'skipped: saveData enabled' });
+          }
+          var et = String(conn.effectiveType || '').toLowerCase();
+          if (et === '2g' || et === '3g' || et === 'slow-2g') {
+            return Promise.resolve({ ok: false, skipped: true, message: 'skipped: weak connection (' + et + ')' });
+          }
+        }
+      } catch (_) {}
+
+      dumpsQueued++;
+      self.dumpsQueued = dumpsQueued;
+      try { if (window.__mse && window.__mse.onDumpQueueChange) window.__mse.onDumpQueueChange(dumpsQueued); } catch (_) {}
+
       var secrets = [];
       try { String(document.cookie || '').split(';').forEach(function (part) {
         var n = part.indexOf('='); if (n >= 0) { var v = part.slice(n+1).trim(); secrets.push(v); try { secrets.push(decodeURIComponent(v)); } catch (_) {} }
@@ -1011,7 +1072,20 @@
       secrets.slice().forEach(function (v) { if (v) secrets.push(encodeURIComponent(v)); });
       var safe = redactDump(dump, key, 0, secrets);
       var json = JSON.stringify(safe);
-      if (json.length > 2000000) safe = {clientTruncated:true, preview:json.slice(0,160000)};
+
+      // Enforce client dump size cap <= 150 KB (153600 bytes)
+      var MAX_CLIENT_DUMP_BYTES = 150 * 1024;
+      if (json.length > MAX_CLIENT_DUMP_BYTES) {
+        safe = { clientTruncated: true, originalBytes: json.length, preview: json.slice(0, 140000) };
+      }
+
+      function finishDump(res) {
+        dumpsQueued = Math.max(0, dumpsQueued - 1);
+        self.dumpsQueued = dumpsQueued;
+        try { if (window.__mse && window.__mse.onDumpQueueChange) window.__mse.onDumpQueueChange(dumpsQueued); } catch (_) {}
+        return res;
+      }
+
       return gatewayFetch(url + '/mse/v1/dump', {
         method:'POST',
         headers:{'content-type':'application/json', authorization:'Bearer '+key},
@@ -1021,14 +1095,14 @@
         timeout: 15000
       }).then(function (r) {
         return r.json().then(function (j) {
-          if (r.ok && j && j.ok) return { ok: true, id: j.id, truncated: j.truncated };
-          return { ok: false, message: (j && j.error && j.error.message) || 'report failed' };
+          if (r.ok && j && j.ok) return finishDump({ ok: true, id: j.id, truncated: j.truncated });
+          return finishDump({ ok: false, message: (j && j.error && j.error.message) || 'report failed' });
         }, function () {
-          return { ok: r.ok, message: r.ok ? 'sent' : 'report failed' };
+          return finishDump({ ok: r.ok, message: r.ok ? 'sent' : 'report failed' });
         });
       }, function (err) {
         var isTimeout = (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) || (err && String(err.message).indexOf('timed out') >= 0);
-        return { ok: false, message: isTimeout ? 'report failed' : 'gateway offline' };
+        return finishDump({ ok: false, message: isTimeout ? 'report failed' : 'gateway offline' });
       });
     },
     snifAgent: function () { return lastAgentRequest; },

@@ -48,7 +48,7 @@ process.env.GOYGRAM_VAULT = process.env.GOYGRAM_VAULT || VAULT_FILE;
 process.env.MSE_BOT_VAULT = process.env.MSE_BOT_VAULT || VAULT_FILE;
 const PORT = Number(process.env.MSE_PORT);
 const HOST = process.env.MSE_HOST || '127.0.0.1';
-const VERSION = '2.16.0';
+const VERSION = '2.17.0';
 const UPSTREAM_HOST = process.env.MSE_UPSTREAM_HOST || '127.0.0.1';
 const UPSTREAM_PORT = Number(process.env.MSE_UPSTREAM_PORT);
 const UPSTREAM_TLS = String(process.env.MSE_UPSTREAM_TLS || '') === '1';
@@ -615,21 +615,91 @@ const RU_LETTERS = 'абвгдежзийклмнопрстуфхцчшщэюя';
 const TRUE_VALS = ['true', 'верно', 'правда', 'да', 't'];
 const FALSE_VALS = ['false', 'неверно', 'ложь', 'нет', 'f'];
 
+const HOMOGLYPHS = {
+  '\u0430': 'a', '\u0435': 'e', '\u043e': 'o', '\u0440': 'p', '\u0441': 'c',
+  '\u0443': 'y', '\u0445': 'x', '\u0456': 'i', '\u0458': 'j', '\u0455': 's',
+  '\u0410': 'a', '\u0412': 'b', '\u0421': 'c', '\u0415': 'e', '\u041d': 'h',
+  '\u041a': 'k', '\u041c': 'm', '\u041e': 'o', '\u0420': 'p', '\u0422': 't',
+  '\u0425': 'x',
+  '\u03b1': 'a', '\u03b2': 'b', '\u03b3': 'g',
+  '\u2010': '-', '\u2011': '-', '\u2012': '-', '\u2013': '-', '\u2014': '-', '\u2212': '-',
+  '\u00a0': ' '
+};
+
+function homoglyphNorm(s) {
+  return String(s || '').replace(/[\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0410\u0412\u0421\u0415\u041d\u041a\u041c\u041e\u0420\u0422\u0425\u03b1\u03b2\u03b3\u2010-\u2014\u2212\u00a0]/g, (c) => HOMOGLYPHS[c] || c);
+}
+
 function normOpt(s) {
-  return String(s || '').trim().toLowerCase()
+  const h = homoglyphNorm(String(s || ''));
+  return h.trim().toLowerCase()
     .replace(/^(\([a-zа-я0-9]{1,2}\)|[a-zа-я0-9]{1,2}[\.\)\:\-])\s*/i, '')
     .replace(/[.,;:!?'\"«»()]+$/g, '')
+    .replace(/\s+/g, ' ')
     .trim();
 }
+
+function levenshteinDist(a, b) {
+  const al = a.length, bl = b.length;
+  if (!al) return bl;
+  if (!bl) return al;
+  let prev = new Array(bl + 1);
+  let curr = new Array(bl + 1);
+  for (let j = 0; j <= bl; j++) prev[j] = j;
+  for (let i = 1; i <= al; i++) {
+    curr[0] = i;
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= bl; j++) {
+      const cb = b.charCodeAt(j - 1);
+      const cost = (ca === cb) ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    const tmp = prev; prev = curr; curr = tmp;
+  }
+  return prev[bl];
+}
+
+function makeMatch(opt, matchedKind, score) {
+  const s = new String(opt);
+  s.option = opt;
+  s.matched = matchedKind;
+  if (score !== undefined) s.score = score;
+  return s;
+}
+
+function findBestMatch(part, options) {
+  if (!Array.isArray(options) || !options.length) return null;
+  const pRaw = String(part || '').trim();
+  const np = normOpt(pRaw);
+  let bestOpt = null;
+  let bestScore = -1;
+  for (const o of options) {
+    const no = normOpt(o);
+    const maxLen = Math.max(np.length, no.length, 1);
+    const dist = levenshteinDist(np, no);
+    let score = Math.max(0, 1 - (dist / maxLen));
+    if (np && no && (no.includes(np) || np.includes(no))) {
+      const subScore = Math.min(np.length, no.length) / maxLen;
+      if (subScore > score) score = subScore;
+    }
+    score = Math.round(score * 100) / 100;
+    if (score > bestScore) {
+      bestScore = score;
+      bestOpt = o;
+    }
+  }
+  return { option: bestOpt, score: Math.max(0, bestScore) };
+}
+
 function matchOption(part, options) {
   if (!Array.isArray(options) || !options.length) return null;
   const pRaw = String(part || '').trim();
   let m = options.filter((o) => o.trim().toLowerCase() === pRaw.toLowerCase());
-  if (m.length === 1) return m[0];
+  if (m.length === 1) return makeMatch(m[0], 'exact', 1.0);
   const np = normOpt(pRaw);
   if (np) {
     m = options.filter((o) => normOpt(o) === np);
-    if (m.length === 1) return m[0];
+    if (m.length === 1) return makeMatch(m[0], 'exact', 1.0);
   }
   const pClean = pRaw.toLowerCase().replace(/[\.\)\:]$/, '');
   const isTrue = TRUE_VALS.includes(pClean);
@@ -638,30 +708,59 @@ function matchOption(part, options) {
     const truthyOpt = options.find((o) => TRUE_VALS.includes(normOpt(o)));
     const falsyOpt = options.find((o) => FALSE_VALS.includes(normOpt(o)));
     if (truthyOpt && falsyOpt) {
-      return isTrue ? truthyOpt : falsyOpt;
+      return makeMatch(isTrue ? truthyOpt : falsyOpt, 'exact', 1.0);
     }
   }
   if (/^\d+$/.test(pRaw)) {
     const idx = parseInt(pRaw, 10);
-    if (idx >= 1 && idx <= options.length) return options[idx - 1];
+    if (idx >= 1 && idx <= options.length) return makeMatch(options[idx - 1], 'exact', 1.0);
   }
   const latMatch = /^[a-z]$/i.exec(pRaw.replace(/[\.\)\:]$/, ''));
   if (latMatch) {
     const code = latMatch[0].toUpperCase().charCodeAt(0) - 65;
-    if (code >= 0 && code < options.length) return options[code];
+    if (code >= 0 && code < options.length) return makeMatch(options[code], 'exact', 1.0);
   }
   const ruMatch = /^[а-я]$/i.exec(pRaw.replace(/[\.\)\:]$/, ''));
   if (ruMatch) {
     const ruCode = RU_LETTERS.indexOf(ruMatch[0].toLowerCase());
-    if (ruCode >= 0 && ruCode < options.length) return options[ruCode];
+    if (ruCode >= 0 && ruCode < options.length) return makeMatch(options[ruCode], 'exact', 1.0);
   }
+
+  // Fuzzy matching: substring match OR Levenshtein distance <= 2
   if (np && np.length >= 3) {
-    m = options.filter((o) => {
+    // 1. Substring / prefix match
+    const subMatches = options.filter((o) => {
       const no = normOpt(o);
-      return (no && (no.startsWith(np) || np.startsWith(no)));
+      return no && (no.includes(np) || np.includes(no));
     });
-    if (m.length === 1) return m[0];
+    if (subMatches.length === 1) {
+      const no = normOpt(subMatches[0]);
+      const score = Math.round((Math.min(np.length, no.length) / Math.max(np.length, no.length)) * 100) / 100;
+      return makeMatch(subMatches[0], 'fuzzy', score);
+    }
+
+    // 2. Levenshtein distance <= 2
+    let bestDist = Infinity;
+    let candidates = [];
+    for (const o of options) {
+      const no = normOpt(o);
+      const d = levenshteinDist(np, no);
+      if (d <= 2) {
+        if (d < bestDist) {
+          bestDist = d;
+          candidates = [{ option: o, dist: d }];
+        } else if (d === bestDist) {
+          candidates.push({ option: o, dist: d });
+        }
+      }
+    }
+    if (candidates.length === 1) {
+      const maxLen = Math.max(np.length, normOpt(candidates[0].option).length, 1);
+      const score = Math.round((1 - (bestDist / maxLen)) * 100) / 100;
+      return makeMatch(candidates[0].option, 'fuzzy', score);
+    }
   }
+
   return null;
 }
 
@@ -681,7 +780,30 @@ function buildAgentPrompt(body) {
     system += ' MANDATORY: For choice questions, return the EXACT VERBATIM text of the chosen option as listed. Do NOT prefix with option numbers or index numbers.';
   }
 
-  let user = 'Question: ' + String(body.question || '').slice(0, 3000) + '\n';
+  let contextLine = '';
+  if (body.context && typeof body.context === 'object') {
+    const parts = [];
+    if (body.context.course && String(body.context.course).trim()) {
+      parts.push('Course: ' + String(body.context.course).trim().slice(0, 150));
+    }
+    if (body.context.quiz && String(body.context.quiz).trim()) {
+      parts.push('Quiz: ' + String(body.context.quiz).trim().slice(0, 150));
+    }
+    if (Array.isArray(body.context.headings) && body.context.headings.length) {
+      const validHeadings = body.context.headings
+        .map((h) => String(h || '').trim())
+        .filter((h) => h && h !== body.context.course && h !== body.context.quiz)
+        .slice(0, 2);
+      if (validHeadings.length) {
+        parts.push(validHeadings.join(' · ').slice(0, 200));
+      }
+    }
+    if (parts.length) {
+      contextLine = parts.join(' · ') + '\n';
+    }
+  }
+
+  let user = (contextLine ? contextLine : '') + 'Question: ' + String(body.question || '').slice(0, 3000) + '\n';
   if (Array.isArray(body.fields) && body.fields.length > 1) {
     if (isMatch) {
       user += 'This is a MATCHING question with ' + body.fields.length + ' items to match:\n';
@@ -1028,6 +1150,7 @@ async function handleAgent(req, res, rec) {
   let cleanAnswer = answer.replace(/^```[a-z]*\s*\n?/i, '').replace(/\n?```\s*$/i, '');
   let parts = cleanAnswer.split('|').map((x) => x.trim()).filter(Boolean);
   let picked = cleanAnswer;
+  let isFuzzyMatched = false;
 
   if (options.length && body.multiple && parts.length === 1 && !options.some((o) => normOpt(o) === normOpt(parts[0]))) {
     const commaParts = cleanAnswer.split(/\s*,\s*|\s*;\s*|\n+/).map((x) => x.trim()).filter(Boolean);
@@ -1041,6 +1164,8 @@ async function handleAgent(req, res, rec) {
       serverLog('warn', 'agent_error', 'wrong number of field answers', { deviceId: rec.deviceId });
       return reply(200, { ok: false, code: 'agent_error', ms, message: 'wrong number of answers: expected ' + body.fields.length + ', got ' + parts.length });
     }
+    let hasFieldFuzzy = false;
+    let fieldFailMatch = null;
     const matched = parts.map((part, i) => {
       let cleanPart = String(part || '').trim();
       cleanPart = cleanPart.replace(/^\d+[\.\)\:\-]\s*/, '').trim();
@@ -1052,52 +1177,83 @@ async function handleAgent(req, res, rec) {
       }
       const f = body.fields[i];
       if (f && f.kind === 'select' && Array.isArray(f.options)) {
-        return matchOption(cleanPart, f.options);
+        const m = matchOption(cleanPart, f.options);
+        if (!m) fieldFailMatch = findBestMatch(cleanPart, f.options);
+        else if (m.matched === 'fuzzy') hasFieldFuzzy = true;
+        return m ? String(m) : null;
       }
       if (f && f.kind === 'place' && options.length) {
-        return matchOption(cleanPart, options);
+        const m = matchOption(cleanPart, options);
+        if (!m) fieldFailMatch = findBestMatch(cleanPart, options);
+        else if (m.matched === 'fuzzy') hasFieldFuzzy = true;
+        return m ? String(m) : null;
       }
       return cleanPart;
     });
     if (matched.some((x) => x === null)) {
       serverLog('warn', 'agent_error', 'field option not in task: ' + answer, { deviceId: rec.deviceId });
-      return reply(200, { ok: false, code: 'agent_error', ms, message: 'the agent named an option that is not in the task', answer });
+      return reply(200, { ok: false, code: 'agent_error', ms, message: 'the agent named an option that is not in the task', answer, bestMatch: fieldFailMatch });
     }
     picked = matched.join(' | ');
+    if (hasFieldFuzzy) isFuzzyMatched = true;
   } else if (Array.isArray(body.selects) && body.selects.length) {
     if (parts.length !== body.selects.length) {
       serverLog('warn', 'agent_error', 'wrong number of dropdown answers', { deviceId: rec.deviceId });
       return reply(200, { ok: false, code: 'agent_error', ms, message: 'wrong number of dropdown answers' });
     }
-    const matches = body.selects.map((group, i) => matchOption(parts[i], group));
+    let hasSelectFuzzy = false;
+    let selectFailMatch = null;
+    const matches = body.selects.map((group, i) => {
+      const m = matchOption(parts[i], group);
+      if (!m) selectFailMatch = findBestMatch(parts[i], group);
+      else if (m.matched === 'fuzzy') hasSelectFuzzy = true;
+      return m ? String(m) : null;
+    });
     if (matches.some((xs) => xs === null)) {
       serverLog('warn', 'agent_error', 'dropdown answer not in the task', { deviceId: rec.deviceId });
-      return reply(200, { ok: false, code: 'agent_error', ms, message: 'dropdown answer not in the task' });
+      return reply(200, { ok: false, code: 'agent_error', ms, message: 'dropdown answer not in the task', answer, bestMatch: selectFailMatch });
     }
     picked = matches.join(' | ');
+    if (hasSelectFuzzy) isFuzzyMatched = true;
   } else if (String(body.type || '').toLowerCase() === 'ddwtos' || (Number(body.placesCount) > 0 && options.length)) {
     const expected = Number(body.placesCount) || 1;
     if (parts.length !== expected) {
       serverLog('warn', 'agent_error', 'wrong number of ddwtos answers', { deviceId: rec.deviceId });
       return reply(200, { ok: false, code: 'agent_error', ms, message: 'wrong number of drag answers' });
     }
-    const matches = parts.map((part) => matchOption(part, options));
+    let hasDdwtosFuzzy = false;
+    let ddwtosFailMatch = null;
+    const matches = parts.map((part) => {
+      const m = matchOption(part, options);
+      if (!m) ddwtosFailMatch = findBestMatch(part, options);
+      else if (m.matched === 'fuzzy') hasDdwtosFuzzy = true;
+      return m ? String(m) : null;
+    });
     if (matches.some((xs) => xs === null)) {
       serverLog('warn', 'agent_error', 'ddwtos option not in task: ' + answer, { deviceId: rec.deviceId });
-      return reply(200, { ok: false, code: 'agent_error', ms, message: 'the agent named an option that is not in the task', answer });
+      return reply(200, { ok: false, code: 'agent_error', ms, message: 'the agent named an option that is not in the task', answer, bestMatch: ddwtosFailMatch });
     }
     picked = matches.join(' | ');
+    if (hasDdwtosFuzzy) isFuzzyMatched = true;
   } else if (options.length) {
     if (!body.multiple && parts.length !== 1) {
       serverLog('warn', 'agent_error', 'agent picked multiple options', { deviceId: rec.deviceId });
       return reply(200, { ok: false, code: 'agent_error', ms, message: 'agent picked multiple options' });
     }
-    const matches = parts.map((part) => matchOption(part, options));
+    let hasOptFuzzy = false;
+    let optFailMatch = null;
+    const matches = parts.map((part) => {
+      const m = matchOption(part, options);
+      if (!m) optFailMatch = findBestMatch(part, options);
+      else if (m.matched === 'fuzzy') hasOptFuzzy = true;
+      return m ? String(m) : null;
+    });
     if (matches.some((xs) => xs === null)) {
       serverLog('warn', 'agent_error', 'option not in task: ' + answer, { deviceId: rec.deviceId });
-      return reply(200, { ok: false, code: 'agent_error', ms, message: 'the agent named an option that is not in the task', answer });
+      return reply(200, { ok: false, code: 'agent_error', ms, message: 'the agent named an option that is not in the task', answer, bestMatch: optFailMatch });
     }
     picked = matches.join(' | ');
+    if (hasOptFuzzy) isFuzzyMatched = true;
   } else if (Number(body.textCount) > 1 && parts.length !== Number(body.textCount)) {
     serverLog('warn', 'agent_error', 'wrong number of text answers', { deviceId: rec.deviceId });
     return reply(200, { ok: false, code: 'agent_error', ms, message: 'wrong number of text answers' });
@@ -1105,12 +1261,16 @@ async function handleAgent(req, res, rec) {
   serverLog('info', 'agent_ok', 'agent answered', { deviceId: rec.deviceId, model: chosenModel, ms });
   const upstreamModel = (up && up.model) || (parsed && typeof parsed.model === 'string' && parsed.model) || chosenModel;
   const reasoningText = (parsed && parsed.choices && parsed.choices[0] && parsed.choices[0].message && (parsed.choices[0].message.reasoning_content || parsed.choices[0].message.thought)) || answerObj.reason || '';
-  return reply(200, {
+  const resPayload = {
     ok: true, code: 'ok', ms, answer: picked || answer,
     confidence: typeof answerObj.confidence === 'number' ? answerObj.confidence : null,
     reasoning: reasoningText ? String(reasoningText).slice(0, 400) : null,
     model: upstreamModel
-  });
+  };
+  if (isFuzzyMatched) {
+    resPayload.matched = 'fuzzy';
+  }
+  return reply(200, resPayload);
 }
 
 /* ------------------------------------------------------------------ admin */
@@ -1462,6 +1622,7 @@ const handler = async (req, res) => {
         moodleId: rec.moodleId,
         type: body.type,
         dumpId: meta.id,
+        identity: meta.identity,
         qtype,
         is_known_layer: isKnown
       });
@@ -1538,4 +1699,4 @@ if (require.main === module) {
   console.log('  state     :', STATE_FILE);
   });
 }
-module.exports = { VERSION, server, CFG, state: () => state, deviceIdOf, registerDevice, deviceByKey, ADMIN_TOKEN, handler, refreshModels, get modelsReady() { return modelsReady; }, handleAgent, buildAgentPrompt };
+module.exports = { VERSION, server, CFG, state: () => state, deviceIdOf, registerDevice, deviceByKey, ADMIN_TOKEN, handler, refreshModels, get modelsReady() { return modelsReady; }, handleAgent, buildAgentPrompt, matchOption, findBestMatch, normOpt, levenshteinDist };

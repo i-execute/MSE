@@ -56,7 +56,7 @@ index 809f6c8..2ba1252 100644
      doc.addEventListener('keydown', function (ev) {
        var t = ev.target && ev.target.tagName;
 diff --git a/Extensions/src/mse-bridge.js b/Extensions/src/mse-bridge.js
-index f15bc4e..28fd7a2 100644
+index f15bc4e..a4bf886 100644
 --- a/Extensions/src/mse-bridge.js
 +++ b/Extensions/src/mse-bridge.js
 @@ -32,7 +32,8 @@
@@ -674,13 +674,23 @@ index f15bc4e..28fd7a2 100644
      },
  
      /* ---------------- the agent: the question goes out, the chosen answer comes back ---------------- */
-@@ -465,23 +906,33 @@
+@@ -462,26 +903,43 @@
+         type: String(payload.type || ''),
+         options: (payload.options || []).slice(0, 20).map(function (o) { return String(o).slice(0, 300); }),
+         multiple: !!payload.multiple,
++        fields: Array.isArray(payload.fields) ? payload.fields : null,
++        placesCount: Number(payload.placesCount) || 0,
          selects: Array.isArray(payload.selects) ? payload.selects : [],
          textCount: Number(payload.textCount) || 0,
          image: payload.image || null,
 -        prior: payload.prior || null
 +        prior: payload.prior || null,
-+        moodleId: payload.moodleId || null
++        moodleId: payload.moodleId || null,
++        context: (payload.context && typeof payload.context === 'object') ? {
++          course: payload.context.course ? String(payload.context.course).slice(0, 200) : null,
++          quiz: payload.context.quiz ? String(payload.context.quiz).slice(0, 200) : null,
++          headings: Array.isArray(payload.context.headings) ? payload.context.headings.slice(0, 5).map(function (h) { return String(h).slice(0, 150); }) : []
++        } : null
        };
 +      var timeoutMs = Number(payload.timeoutMs || CONFIG.agentTimeoutMs || 120000);
        var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
@@ -713,7 +723,7 @@ index f15bc4e..28fd7a2 100644
                if (line.indexOf('event:') === 0) name = line.slice(6).trim();
                if (line.indexOf('data:') === 0) data.push(line.slice(5).trim());
              });
-@@ -503,7 +954,24 @@
+@@ -503,7 +961,24 @@
          }
          return r.text().then(function (raw) {
            var j = null;
@@ -739,7 +749,7 @@ index f15bc4e..28fd7a2 100644
            record.response = { status: r.status, json: j, body: j === null ? raw : undefined };
            return { status: r.status, j: j, retryAfter: Number(r.headers.get('retry-after') || 0) };
          });
-@@ -518,11 +986,15 @@
+@@ -518,11 +993,15 @@
            return { ok: false, code: 'rate_limited', ms: ms, retryAfter: j.retry_after || res.retryAfter || 5, message: 'agent is busy, at the limit' };
          }
          if (!j.ok) return { ok: false, code: j.code || 'agent_error', ms: ms, message: j.message || ('the gateway answered ' + res.status) };
@@ -756,7 +766,7 @@ index f15bc4e..28fd7a2 100644
        });
      },
      debugEnabled: function () { return lsGet('mse.debug.enabled') === '1'; },
-@@ -540,12 +1012,24 @@
+@@ -540,12 +1019,24 @@
        var safe = redactDump(dump, key, 0, secrets);
        var json = JSON.stringify(safe);
        if (json.length > 2000000) safe = {clientTruncated:true, preview:json.slice(0,160000)};
@@ -787,7 +797,7 @@ index f15bc4e..28fd7a2 100644
      },
      snifAgent: function () { return lastAgentRequest; },
  
-@@ -556,37 +1040,53 @@
+@@ -556,37 +1047,53 @@
        if (!url) return Promise.reject(new Error('gateway address is not set'));
        /* no model name here: the router decides which model the backend serves, the client never names one */
        var body = { stream: !!onChunk, messages: [{ role: 'user', content: String(text || 'ping') }] };
@@ -864,7 +874,7 @@ index f15bc4e..28fd7a2 100644
        });
      },
  
-@@ -608,7 +1108,8 @@
+@@ -608,7 +1115,8 @@
          registered: !!this.meta(),
          meta: this.meta()
        };
@@ -875,7 +885,7 @@ index f15bc4e..28fd7a2 100644
  
    function legacyCopy(text) {
 diff --git a/Extensions/src/mse-ui.js b/Extensions/src/mse-ui.js
-index ebf8183..43fddb2 100644
+index ebf8183..86ba3ba 100644
 --- a/Extensions/src/mse-ui.js
 +++ b/Extensions/src/mse-ui.js
 @@ -22,9 +22,8 @@
@@ -1308,7 +1318,7 @@ index ebf8183..43fddb2 100644
        if (id.id) meta.moodleId = id.id;
        var bodyCls = (doc.body && doc.body.className) || '';
        var bodyId = (doc.body && doc.body.id) || '';
-@@ -471,179 +663,440 @@
+@@ -471,179 +663,492 @@
        return meta;
      }
  
@@ -1326,8 +1336,58 @@ index ebf8183..43fddb2 100644
 -      ];
 -      if (q.questionId) params.push('questionId=' + encodeURIComponent(q.questionId));
 -      return CONFIG.apiBase.replace(/\/$/, '') + '/v2/quiz/solution?' + params.join('&');
--    }
--
++    function pageContext() {
++      var course = null;
++      var quiz = null;
++      var headings = [];
++
++      try {
++        headings = Array.prototype.map.call(doc.querySelectorAll('h1, h2, h3'), function (n) {
++          return (n.textContent || '').trim();
++        }).filter(Boolean).slice(0, 5);
++      } catch (_) {}
++
++      try {
++        var cl = doc.querySelector('.breadcrumb a[href*="/course/view.php"], a[href*="/course/view.php"]');
++        if (cl && cl.textContent) course = cl.textContent.trim();
++        if (!course) {
++          var header = doc.querySelector('.page-header-headings h1, .page-header-headings h2, .header-title');
++          if (header && header.textContent) course = header.textContent.trim();
++        }
++        if (!course && doc.title) {
++          var parts = doc.title.split(/[:|·•—–-]/).map(function (s) { return s.trim(); }).filter(Boolean);
++          if (parts.length > 1) {
++            course = parts[parts.length - 1];
++          } else if (parts.length === 1) {
++            course = parts[0];
++          }
++        }
++      } catch (_) {}
++
++      try {
++        var ql = doc.querySelector('.breadcrumb a[href*="/mod/quiz/view.php"], a[href*="/mod/quiz/view.php"]');
++        if (ql && ql.textContent) quiz = ql.textContent.trim();
++        if (!quiz) {
++          var qh = doc.querySelector('h1, h2');
++          if (qh && qh.textContent && qh.textContent.trim() !== course) {
++            quiz = qh.textContent.trim();
++          }
++        }
++        if (!quiz && doc.title) {
++          var tParts = doc.title.split(/[:|·•—–-]/).map(function (s) { return s.trim(); }).filter(Boolean);
++          if (tParts.length > 1) {
++            quiz = tParts[0];
++          }
++        }
++      } catch (_) {}
++
++      return {
++        course: course || null,
++        quiz: quiz || null,
++        headings: headings
++      };
+     }
+ 
 -    /* GET only, and only to the answer service of the original */
 -    var lastSyncRequest = null;
 -    function fetchSolution(q, meta) {
@@ -1719,7 +1779,7 @@ index ebf8183..43fddb2 100644
 +          }
 +          if (hits.length === 1) { if (!hits[0].input.checked) hits[0].input.click(); return {ok:true, how:'choice'}; }
 +        }
-+      }
+       }
 +
 +      /* multi-control or mixed controls (Cloze, Matching, Gapselect, Gapfill) */
 +      if (interactive.length > 1 && interactive.length === parts.length) {
@@ -1788,8 +1848,8 @@ index ebf8183..43fddb2 100644
 +            } catch (_) {}
 +          }
 +        });
-+        return {ok:true, how: interactive.every(function (c) { return c.kind === 'select'; }) ? 'select' : (interactive.every(function (c) { return c.kind === 'text'; }) ? 'text' : 'multi')};
-       }
++        return {ok:true, how: (interactive.every(function (c) { return c.kind === 'select'; }) && (q.type === 'match' || q.type === 'matching')) ? 'multi' : (interactive.every(function (c) { return c.kind === 'select'; }) ? 'select' : (interactive.every(function (c) { return c.kind === 'text'; }) ? 'text' : 'multi'))};
++      }
 +
 +      /* single dropdown target via selectIndex */
        var selects = q.controls.filter(function (c) { return c.kind === 'select'; });
@@ -1874,7 +1934,7 @@ index ebf8183..43fddb2 100644
 +          } catch (_) {}
 +          return {ok:true, how:'text'};
 +        }
-       }
++      }
 +
 +      /* fallback for single radio / single checkbox when parts.length === 1 */
 +      if (parts.length === 1) {
@@ -1889,12 +1949,17 @@ index ebf8183..43fddb2 100644
 +          if (!anyHits[0].input.checked) anyHits[0].input.click();
 +          return {ok:true, how:'choice'};
 +        }
-+      }
+       }
 +
        return {ok:false, how:null};
      }
  
-@@ -818,10 +1271,20 @@
+@@ -814,14 +1319,25 @@
+       state.rows = null;
+       state.error = null;
+       state.agent = null;
++      state.agentUnmatched = null;
+       state.t0 = Date.now();
        var all = readQuestions();
        state.question = currentQuestion(all);
        state.meta = attemptMeta();
@@ -1916,7 +1981,7 @@ index ebf8183..43fddb2 100644
      }
  
      var rise = 0;
-@@ -860,20 +1323,30 @@
+@@ -860,20 +1376,30 @@
  
      function head(titleText, sub, leading) {
        var h = el('div', 'ph');
@@ -1956,7 +2021,7 @@ index ebf8183..43fddb2 100644
          h.appendChild(chip);
        }
        var mini = el('button', 'mini-status');
-@@ -969,10 +1442,20 @@
+@@ -969,10 +1495,20 @@
        /* no address, or a device that never even applied: base, and the gateway is not called at all — a user
           who has not registered a key produces not one byte of traffic towards it */
        if (!br || !br.url() || !br.meta()) { state.tier = 'base'; return Promise.resolve('base'); }
@@ -1978,7 +2043,7 @@ index ebf8183..43fddb2 100644
          return state.tier;
        }, function () { state.tier = 'base'; return 'base'; });
      }
-@@ -1013,25 +1496,14 @@
+@@ -1013,25 +1549,14 @@
          if (aiAllowed()) appendAi(q);
          return;
        }
@@ -2008,7 +2073,7 @@ index ebf8183..43fddb2 100644
            load();
          });
          body.appendChild(N(again, 1));
-@@ -1041,9 +1513,25 @@
+@@ -1041,9 +1566,25 @@
        var rows = (state.rows || []).slice();
        if (!rows.length && q.answers.length) rows = q.answers.map(function (answer) { return {label:answer.text, correctness:0}; });
        if (!rows.length && q.controls.some(function (c) { return c.kind === 'select'; })) {
@@ -2037,7 +2102,7 @@ index ebf8183..43fddb2 100644
        }
        if (!rows.length) {
          body.appendChild(N(el('div', 'empty', 'no answers yet')));
-@@ -1056,37 +1544,117 @@
+@@ -1056,37 +1597,121 @@
            var mark = el('span', 'mark' + (r.agent ? ' agent' : ''));
            a.appendChild(mark);
            a.appendChild(el('span', 'lbl', r.label));
@@ -2071,7 +2136,7 @@ index ebf8183..43fddb2 100644
 +                if (r.agent) {
 +                  state.tappedPicks = state.tappedPicks || {};
 +                  state.tappedPicks[r.label] = true;
-+                  if (res.how === 'multi') {
++                  if (res.how === 'multi' || (q.type === 'match' || q.type === 'matching')) {
 +                    (state.rows || []).forEach(function (rowItem) {
 +                      state.tappedPicks[rowItem.label] = true;
 +                    });
@@ -2079,14 +2144,18 @@ index ebf8183..43fddb2 100644
 +                  var allDone = state.agentPicks && state.agentPicks.length && state.agentPicks.every(function (p) {
 +                    return state.tappedPicks[p];
 +                  });
-+                  if (allDone || res.how === 'multi') setBadge(0);
++                  if (allDone || res.how === 'multi' || (q.type === 'match' || q.type === 'matching')) setBadge(0);
 +                } else {
 +                  setBadge(0);
 +                }
 +                closePop();
 +              } else {
-+                state.error = 'not in the form';
-+                render();
++                if (q.type === 'match' || q.type === 'matching') {
++                  closePop();
++                } else {
++                  state.error = 'not in the form';
++                  render();
++                }
 +              }
              }, 60);
            });
@@ -2165,7 +2234,7 @@ index ebf8183..43fddb2 100644
          return;
        }
        if (ai.state === 'error') {
-@@ -1158,18 +1726,24 @@
+@@ -1158,18 +1783,24 @@
      }
  
      function questionImages(q) {
@@ -2193,7 +2262,7 @@ index ebf8183..43fddb2 100644
              return new Promise(function (resolve, reject) {
                var reader = new FileReader(); reader.onload = function () { resolve(String(reader.result || '')); };
                reader.onerror = function () { reject(new Error('image unreadable')); }; reader.readAsDataURL(blob);
-@@ -1179,9 +1753,9 @@
+@@ -1179,9 +1810,9 @@
          return source.then(function (rawUrl) {
            return downscaleDataUrl(rawUrl, 1024);
          }).then(function (data) {
@@ -2205,7 +2274,7 @@ index ebf8183..43fddb2 100644
            return {data:data, label:related ? 'option: ' + related.text : 'question image ' + (index+1)};
          });
        })).then(function (all) {
-@@ -1190,24 +1764,46 @@
+@@ -1190,26 +1821,55 @@
        });
      }
  
@@ -2227,8 +2296,13 @@ index ebf8183..43fddb2 100644
        }
 -      state.agent = { state: 'running', stage: q.node.querySelector('.qtext img, .answer img') ? 'looking at image' : 'reasoning' };
 +      var attempt = retryCount || 0;
-+      var stageText = attempt > 0 ? 'network retry…' : (q.node.querySelector('.qtext img, .answer img') ? 'looking at image' : 'reasoning');
-+      state.agent = { state: 'running', stage: stageText };
++      if (attempt === 0) {
++        state.agentUnmatched = null;
++        state.error = null;
++        if (state.agentTimer) { win.clearInterval(state.agentTimer); state.agentTimer = null; }
++      }
++      var stageText = attempt > 0 ? 'network retry…' : (q.node && q.node.querySelector('.qtext img, .answer img') ? 'looking at image' : 'reasoning');
++      state.agent = { state: 'running', stage: stageText, text: null, answer: null, reasoning: null, retryIn: null };
        render();
        var t0 = Date.now();
 +      var fields = q.controls.map(function (c, idx) {
@@ -2242,6 +2316,7 @@ index ebf8183..43fddb2 100644
 +        if (c.kind === 'place') return { kind: 'place', label: 'Blank ' + (c.placeNo || (idx + 1)) };
 +        return { kind: 'text', label: c.label || null };
 +      });
++      var ctx = pageContext();
        Promise.resolve().then(function () { return questionImages(q); }).then(function (images) { return win.MSEBridge.agent({
          host: state.meta.host,
          question: q.text,
@@ -2254,9 +2329,13 @@ index ebf8183..43fddb2 100644
 +        selects: q.controls.filter(function (c) { return c.kind === 'select'; }).map(function (c) { return Array.prototype.filter.call(c.node.options, function (o) { return !isPlaceholderOption(o); }).map(function (o) { return o.textContent.trim(); }); }),
 +        placesCount: q.controls.filter(function (c) { return c.kind === 'place'; }).length,
          textCount: q.controls.filter(function (c) { return c.kind === 'text'; }).length,
-         image: images.length ? images : null
+-        image: images.length ? images : null
++        image: images.length ? images : null,
++        context: ctx
        }, function (stage) {
-@@ -1218,93 +1814,156 @@
+         if (state.agent && state.agent.state === 'running' && ['reasoning', 'looking at image', 'writing answer'].indexOf(stage) >= 0) {
+           state.agent.stage = stage; if (pop && state.route === 'answers') render();
+@@ -1218,93 +1878,156 @@
          var ms = Date.now() - t0;
          if (res.ok && res.answer) {
            logAdd('agent', true, 'agent: ' + String(res.answer).slice(0, 40), { ms: ms });
@@ -2274,20 +2353,21 @@ index ebf8183..43fddb2 100644
 +            ls.set('mse.gateway.lastModel', res.model.trim());
            }
 +          applyAgentAnswer(res.answer, res.model, false);
-+          render();
-+          debugTraffic({ event: 'agent_response', ok: true, answer: res.answer, model: res.model });
-+          return;
-+        }
-+        if (res.code === 'agent_error' && res.answer) {
-+          logAdd('agent', false, 'agent: ' + String(res.answer).slice(0, 40) + ' (not in options)', { ms: ms });
-+          applyAgentAnswer(res.answer, res.model, false);
            render();
-+          debugTraffic({ event: 'agent_response', ok: false, code: res.code, answer: res.answer, model: res.model });
++          debugTraffic({ event: 'agent_response', ok: true, answer: res.answer, model: res.model });
            return;
          }
 -        if (res.code === 'rate_limited') {
 -          logAdd('agent', false, 'agent is busy (limit hit), retrying', { ms: ms });
 -          startRetry(automatic);
++        if (res.code === 'agent_error' && res.answer) {
++          logAdd('agent', false, 'agent: ' + String(res.answer).slice(0, 40) + ' (not in options)', { ms: ms });
++          applyAgentAnswer(res.answer, res.model, false);
++          render();
++          debugTraffic({ event: 'agent_response', ok: false, code: res.code, answer: res.answer, model: res.model });
+           return;
+         }
+-        var text = res.code === 'network' || res.code === 'timeout' ? 'request did not go out · check the network'
 +        debugTraffic({ event: 'agent_response', ok: false, status: res.status, code: res.code, message: res.message });
 +        var is429 = res.code === 'rate_limited' || res.status === 429;
 +        if (is429) {
@@ -2302,9 +2382,8 @@ index ebf8183..43fddb2 100644
 +          win.setTimeout(function () {
 +            runAgent(automatic, attempt + 1);
 +          }, 800);
-           return;
-         }
--        var text = res.code === 'network' || res.code === 'timeout' ? 'request did not go out · check the network'
++          return;
++        }
 +        var isHttpErr = (res.status >= 400 && res.status < 600);
 +        var text = isHttpErr ? 'something went wrong'
 +          : res.code === 'network' || res.code === 'timeout' ? 'request did not go out · check the network'
@@ -2321,7 +2400,7 @@ index ebf8183..43fddb2 100644
 +        if (isHttpErr) {
 +          startAutoreconnect(5, 'something went wrong');
 +        } else {
-+          state.agent = { state: 'error', text: text };
++          state.agent = { state: 'error', text: text, stage: null };
 +          render();
 +        }
        }, function (error) {
@@ -2343,7 +2422,7 @@ index ebf8183..43fddb2 100644
 +        } else {
 +          var errText = 'image unsupported: ' + String(error && error.message || 'unavailable');
 +          logAdd('agent', false, errText, { ms: Date.now() - t0 });
-+          state.agent = { state: 'error', text: errText };
++          state.agent = { state: 'error', text: errText, stage: null };
 +          render();
 +        }
        });
@@ -2469,7 +2548,7 @@ index ebf8183..43fddb2 100644
      }
  
      /* the identity, completed from the personal cabinet when the page has none */
-@@ -1345,22 +2004,34 @@
+@@ -1345,22 +2068,34 @@
        var meta = win.MSEBridge ? win.MSEBridge.meta() : null;
        body.appendChild(N(el('div', 'sec', 'account')));
        body.appendChild(N(valueRow('ID', id.id, !!id.id), 1));
@@ -2511,7 +2590,7 @@ index ebf8183..43fddb2 100644
        net.appendChild(el('span', 'txt', 'network log'));
        net.appendChild(el('span', 'more', 'open'));
        body.appendChild(N(press(net, function () { state.route = 'net'; render(); }), 1));
-@@ -1368,49 +2039,95 @@
+@@ -1368,49 +2103,95 @@
  
      function refreshHeaderModel() {
        var br = win.MSEBridge, url = br && br.url();
@@ -2629,7 +2708,7 @@ index ebf8183..43fddb2 100644
          render();
          return null;
        });
-@@ -1430,7 +2147,6 @@
+@@ -1430,7 +2211,6 @@
        input.spellcheck = false;
        input.placeholder = 'https://…';
        input.value = br.url() || '';
@@ -2637,7 +2716,7 @@ index ebf8183..43fddb2 100644
        input.addEventListener('input', function () {
          var typed = String(input.value || '').trim().replace(/\/+$/, '');
          var saved = br.url() || '';
-@@ -1440,79 +2156,104 @@
+@@ -1440,79 +2220,104 @@
        body.appendChild(N(el('div', 'sec', 'connection'), 0));
        var frow = el('div', 'frow');
        body.appendChild(N(frow, 0));
@@ -2806,7 +2885,7 @@ index ebf8183..43fddb2 100644
      }
  
      /* ---------------- the network log ---------------- */
-@@ -1524,27 +2265,36 @@
+@@ -1524,27 +2329,36 @@
          var ln = el('div', 'ln ' + (l.ok ? 'ok' : 'warn'));
          ln.appendChild(el('span', 'g'));
          ln.appendChild(el('span', 't', ago(l.t)));
@@ -2851,7 +2930,7 @@ index ebf8183..43fddb2 100644
        frow.appendChild(clear);
        body.appendChild(N(frow, 1));
      }
-@@ -1598,6 +2348,34 @@
+@@ -1598,6 +2412,34 @@
          method: formEl.getAttribute('method') || 'POST',
          elementsCount: formEl.elements ? formEl.elements.length : 0
        } : null;
@@ -2886,7 +2965,7 @@ index ebf8183..43fddb2 100644
        var protocolView = q ? {
          page: null,
          question: q.text,
-@@ -1612,11 +2390,16 @@
+@@ -1612,51 +2454,48 @@
          text_inputs: q.controls.filter(function (c) { return c.kind === 'text'; }).map(function (c) { return c.node.value || ''; }),
          images: images.map(function (im) { return im.src; }),
          question_image: images.length ? images[0].src : null,
@@ -2900,11 +2979,15 @@ index ebf8183..43fddb2 100644
 +        schema: 'mse-snif-1',
 +        schema_layer: 1,
 +        is_known_layer: isKnown,
++        identity: (q && q.identity) ? q.identity : null,
 +        capturedAt: new Date().toISOString(),
          warning: 'Sensitive: HTML, scripts, URLs and responses can contain session secrets and personal data. Review before sharing.',
          page: { location: String(win.location.href), title: doc.title, headings: Array.prototype.map.call(doc.querySelectorAll('h1,h2,h3'), function (n) { return n.textContent.trim(); }),
            httpHeaders: 'unavailable to page JavaScript', cookieNamesVisibleToJavaScript: cookies, inlineMoodleScripts: scripts },
-@@ -1626,24 +2409,70 @@
+         meta: attemptMeta(),
++        context: pageContext(),
+         form: formMeta,
+         questions: questionsList,
          question: q ? { html: block.outerHTML, text: q.text, type: q.type, identity: q.identity,
            identityCalculation: questionIdentity.toString(), images: images, backgrounds: backgrounds, inputs: inputs } : null,
          protocol: protocolView,
@@ -2931,59 +3014,33 @@ index ebf8183..43fddb2 100644
 +      }
        win.MSEBridge.sendDump('debug', dump);
      }
-     function reportCurrent(button) {
+-    function reportCurrent(button) {
 -      if (!win.MSEBridge) { button.textContent = 'gateway offline'; return; }
 -      button.disabled = true; button.textContent = 'sending…';
 -      var dump = snifDump(); dump.error = state.error || (state.agent && state.agent.text) || null;
 -      win.MSEBridge.sendDump('report', dump).then(function (result) {
 -        button.disabled = false; button.textContent = result.ok ? 'sent' : (result.message || 'failed');
 -      });
-+      if (!win.MSEBridge || !win.MSEBridge.url()) {
-+        button.disabled = false;
-+        button.textContent = 'gateway offline';
-+        win.setTimeout(function () { try { button.textContent = 'Report'; } catch (_) {} }, 3000);
-+        return;
-+      }
-+      button.disabled = true;
-+      button.textContent = 'sending…';
-+      var dump = snifDump();
-+      dump.error = state.error || (state.agent && state.agent.text) || null;
-+
-+      var doneCalled = false;
-+      function done(ok, msg) {
-+        if (doneCalled) return;
-+        doneCalled = true;
-+        button.disabled = false;
-+        button.textContent = ok ? 'sent' : (msg || 'report failed');
-+        win.setTimeout(function () {
-+          try { button.textContent = 'Report'; } catch (_) {}
-+        }, 3000);
-+      }
-+
-+      var timer = win.setTimeout(function () {
-+        done(false, 'report failed');
-+      }, 15000);
-+
-+      try {
-+        win.MSEBridge.sendDump('report', dump).then(function (result) {
-+          win.clearTimeout(timer);
-+          done(result && result.ok, result && result.message);
-+        }, function () {
-+          win.clearTimeout(timer);
-+          done(false, 'report failed');
-+        });
-+      } catch (_) {
-+        win.clearTimeout(timer);
-+        done(false, 'report failed');
-+      }
-     }
-     var snifText = '';
-     function viewSnif() {
-+      if (!snifText) snifText = JSON.stringify(snifDump(), null, 2);
-       body.appendChild(N(el('div', 'sec', 'Snif · local only')));
-       body.appendChild(N(el('div', 'empty', 'May contain session keys and personal data. Review before sharing.')));
-       var copy = el('button', 'btn solid', 'Copy');
-@@ -1664,13 +2493,12 @@
+-    }
+-    var snifText = '';
+-    function viewSnif() {
+-      body.appendChild(N(el('div', 'sec', 'Snif · local only')));
+-      body.appendChild(N(el('div', 'empty', 'May contain session keys and personal data. Review before sharing.')));
+-      var copy = el('button', 'btn solid', 'Copy');
+-      copy.setAttribute('data-mse', 'snif-copy');
+-      copy.addEventListener('click', function (ev) {
+-        ev.preventDefault();
+-        var dump = snifText;
+-        if (!win.MSEBridge) { toast('copy unavailable'); return; }
+-        win.MSEBridge.copy(dump).then(function (ok) { toast(ok ? 'copied' : 'copy failed'); });
+-      });
+-      body.appendChild(N(copy));
+-      body.appendChild(N(press(el('button', 'btn', 'back'), function () { state.route = 'answers'; render(); })));
+-    }
+ 
+     /* ---------------- render ---------------- */
+     var body = null;
+@@ -1664,18 +2503,16 @@
        if (!pop) return;
        rise = 0;
        pop.innerHTML = '';
@@ -3000,7 +3057,20 @@ index ebf8183..43fddb2 100644
        } else if (state.route === 'account') { sub = 'account'; }
        else if (state.route === 'gateway') { sub = 'AI gateway'; leading = 'back'; }
        else if (state.route === 'net') { sub = 'network'; leading = 'back'; }
-@@ -1733,6 +2561,7 @@
+       else if (state.route === 'status') { sub = 'status'; leading = 'back'; }
+-      else if (state.route === 'snif') { sub = 'Snif'; }
+       pop.appendChild(head(title, sub, leading));
+       body = el('div', 'pb');
+       pop.appendChild(body);
+@@ -1683,7 +2520,6 @@
+       else if (state.route === 'gateway') viewGateway();
+       else if (state.route === 'net') viewNet();
+       else if (state.route === 'status') viewStatus();
+-      else if (state.route === 'snif') viewSnif();
+       else {
+         viewAnswers();
+       }
+@@ -1733,6 +2569,7 @@
          if (!q) return false;
          return applyAnswer(q, { label: label });
        },
@@ -3008,7 +3078,7 @@ index ebf8183..43fddb2 100644
        agent: function () { return state.agent; },
        runAgent: function () { runAgent(false); return true; },
        log: function () { return log.slice(-40); },
-@@ -1779,6 +2608,7 @@
+@@ -1779,6 +2616,7 @@
              : state.agent && state.agent.state === 'error' ? { state: 'error', text: state.agent.text }
              : state.agent && state.agent.state === 'running' ? { state: 'running', text: '' }
              : null,
@@ -3016,7 +3086,7 @@ index ebf8183..43fddb2 100644
            tier: state.tier,
            meta: state.meta,
            identity: identity(),
-@@ -1791,7 +2621,8 @@
+@@ -1791,7 +2629,8 @@
              supported: state.question.supported,
              identity: state.question.identity,
              questionId: state.question.questionId,
@@ -3277,7 +3347,7 @@ index 4e8c3b8..02644ac 100644
  /* compact status screen */
  .status-grid{display:flex;flex-direction:column;gap:5px;margin:3px 0 6px}
 diff --git a/Extensions/tools/build-mse.js b/Extensions/tools/build-mse.js
-index c9d9c7c..1ea46a7 100644
+index c9d9c7c..d9a8afd 100644
 --- a/Extensions/tools/build-mse.js
 +++ b/Extensions/tools/build-mse.js
 @@ -29,7 +29,7 @@ const VENDOR = LAYOUT.VENDOR;
@@ -3285,7 +3355,7 @@ index c9d9c7c..1ea46a7 100644
  const SRC = LAYOUT.SRC;
  const BRAND = 'MSE';
 -const VERSION = '2.8.0';
-+const VERSION = '2.14.1';
++const VERSION = '2.17.0';
  
  const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
  const read = (p) => fs.readFileSync(path.join(VENDOR, p), 'utf8');
@@ -3478,6 +3548,20 @@ index eb4dae6..e347834 100644
      text = (out.stdout or "").strip() or (out.stderr or "").strip()
 -    return out.returncode == 0, text[:300]
 +    return out.returncode == 0, text[:800]
+diff --git a/Server/bot/icons.py b/Server/bot/icons.py
+index 967af38..6537cbc 100644
+--- a/Server/bot/icons.py
++++ b/Server/bot/icons.py
+@@ -478,6 +478,9 @@ ICONS: dict[str, tuple[int, str]] = {
+     "speed": (6032949275732742941, "\U0001F680"),
+     "plug": (6048723247501938454, "\U0001F50C"),
+     "loading": (5850317551090800862, "\U000023F3"),
++    "play": (5773626993010546707, "\U000025B6\U0000FE0F"),
++    "cpu": (5942734685976138521, "\U0001F5A5"),
++    "health": (5774022692642492953, "\U00002705"),
+ }
+ 
+ 
 diff --git a/Server/bot/inline.py b/Server/bot/inline.py
 index 9e99ee3..6a7dd71 100644
 --- a/Server/bot/inline.py
@@ -3499,9 +3583,18 @@ index 9e99ee3..6a7dd71 100644
      "model": (),
  }
 diff --git a/Server/bot/main.py b/Server/bot/main.py
-index 3ef8e8e..a750c49 100644
+index 3ef8e8e..01c026a 100644
 --- a/Server/bot/main.py
 +++ b/Server/bot/main.py
+@@ -26,7 +26,7 @@ from typing import Any
+ 
+ from goygram import GoyGram
+ 
+-from . import icons, inline, screens, ui
++from . import commands, icons, inline, screens, ui
+ from .client import Gateway, GatewayError, tunnel_do, tunnel_status
+ 
+ log = logging.getLogger("mse.bot")
 @@ -140,6 +140,7 @@ class Bot:
          self.gw = Gateway(GATEWAY_URL, ADMIN_TOKEN)
          self.app: Any = None
@@ -3518,7 +3611,44 @@ index 3ef8e8e..a750c49 100644
              "bot_token": env.get("MSE_BOT_TOKEN") or BOT_TOKEN,
              "owner_id": env.get("MSE_OWNER_ID") or (str(OWNER_ID) if OWNER_ID else ""),
              "api_id": env.get("MSE_API_ID"),
-@@ -280,6 +282,8 @@ class Bot:
+@@ -243,18 +245,20 @@ class Bot:
+             await self.take_input(chat_id, self.pending_input.pop(chat_id), text)
+             return
+         if not text.startswith("/"):
+-            await self.home(chat_id)
+             return
+-        word = text.split()[0][1:].split("@")[0].lower()
+-        rest = text[len(text.split()[0]) - 1:].strip()
+-        rest = rest[1:].strip() if rest.startswith("/") else rest
+-        if word in ("start", "menu", "home"):
++        parts = text.split(None, 1)
++        raw_cmd = parts[0]
++        rest = parts[1].strip() if len(parts) > 1 else ""
++        word = commands.canonical(raw_cmd)
++        if word == "start":
+             await self.home(chat_id)
++        elif word == "help":
++            await self.render(chat_id, 0, screens.help_screen())
+         elif word == "state":
+             await self.text_state(chat_id)
+-        elif word in ("people", "devices"):
++        elif word == "people":
+             await self.people(chat_id)
+-        elif word in ("pending", "requests"):
++        elif word == "pending":
+             await self.people(chat_id, only="pending")
+         elif word == "allow":
+             if rest:
+@@ -262,7 +266,7 @@ class Bot:
+             else:
+                 self.pending_input[chat_id] = "allow"
+                 await self.render(chat_id, 0, screens.people(await self.snap(), only="pending", notice="send the Moodle id in one message"))
+-        elif word in ("revoke", "disallow"):
++        elif word == "revoke":
+             if not rest:
+                 await self.deliver_raw(chat_id, "format: /revoke <moodleId|deviceId>")
+                 return
+@@ -280,12 +284,16 @@ class Bot:
          elif word == "tunnel":
              info = await asyncio.to_thread(tunnel_status, TUNNEL_SCRIPT)
              await self.render(chat_id, 0, screens.tunnel_screen(info))
@@ -3527,7 +3657,15 @@ index 3ef8e8e..a750c49 100644
          elif word == "services":
              await self.render(chat_id, 0, screens.services_screen(await self.snap()))
          elif word == "log":
-@@ -339,46 +343,61 @@ class Bot:
+             await self.render(chat_id, 0, screens.log_screen(await self.snap()))
+         elif word == "config":
+             await self.config(chat_id)
++        elif word == "dumps":
++            await self.show_dumps(chat_id)
+         elif word == "update":
+             await self.render(chat_id, 0, screens.update_screen())
+         else:
+@@ -339,46 +347,61 @@ class Bot:
  
      async def approve(self, chat_id: int, msg_id: int, needle: str) -> None:
          needle = str(needle or "").strip()
@@ -3608,7 +3746,7 @@ index 3ef8e8e..a750c49 100644
  
      # ------------------------------------------------------------------ model & quota
      async def set_quota(self, chat_id: int, msg_id: int, value: str) -> None:
-@@ -432,7 +451,10 @@ class Bot:
+@@ -432,7 +455,10 @@ class Bot:
                      env_write({"MSE_PUBLIC_URL": text.strip().splitlines()[0]})
                  except OSError as exc:
                      log.debug("could not save the address: %s", exc)
@@ -3620,7 +3758,7 @@ index 3ef8e8e..a750c49 100644
              return
          info = await asyncio.to_thread(tunnel_status, TUNNEL_SCRIPT)
          await self.render(chat_id, msg_id, screens.tunnel_screen(info))
-@@ -548,7 +570,7 @@ class Bot:
+@@ -548,7 +574,7 @@ class Bot:
              await self.deliver_raw(chat_id, "names are taken from Moodle on the first request")
          elif ident == "revoke_id":
              await self.revoke(chat_id, 0, value)
@@ -3629,7 +3767,16 @@ index 3ef8e8e..a750c49 100644
              await self.set_config(chat_id, 0, ident, value)
          else:
              await self.deliver_raw(chat_id, "unknown field: " + ident)
-@@ -569,6 +591,7 @@ class Bot:
+@@ -566,9 +592,16 @@ class Bot:
+             await self.set_config(chat_id, 0, kind.split(":", 1)[1], value)
+ 
+     async def set_config(self, chat_id: int, msg_id: int, key: str, value: str) -> None:
++        if key == "model":
++            await self.set_model(chat_id, msg_id, value)
++            return
++        if key == "quota":
++            await self.set_quota(chat_id, msg_id, value)
++            return
          field = {
              "bot_token": "MSE_BOT_TOKEN", "owner_id": "MSE_OWNER_ID", "api_id": "MSE_API_ID",
              "api_hash": "MSE_API_HASH", "tailscale_key": "MSE_TAILSCALE_KEY",
@@ -3637,7 +3784,7 @@ index 3ef8e8e..a750c49 100644
          }.get(key)
          if key == "tailscale_key" and field:
              # a new key means a new login: run it through the tunnel helper and report what it says
-@@ -594,6 +617,9 @@ class Bot:
+@@ -594,6 +627,9 @@ class Bot:
          if field == "MSE_API_ID" and not value.isdigit():
              await self.deliver_raw(chat_id, "the api id is a number")
              return
@@ -3647,7 +3794,7 @@ index 3ef8e8e..a750c49 100644
          if field == "MSE_BOT_TOKEN" and ":" not in value:
              await self.deliver_raw(chat_id, "a bot token looks like 123456:ABC-DEF")
              return
-@@ -812,40 +838,67 @@ class Bot:
+@@ -812,40 +848,71 @@ class Bot:
  
      # ------------------------------------------------------------------ background watch
      async def watch_applications(self) -> None:
@@ -3708,11 +3855,15 @@ index 3ef8e8e..a750c49 100644
              "new request",
              ui.muted("someone is waiting for you"),
              [
-                 ui.facts([("person", ui.bold(name)), ("Moodle id", ui.code(moodle_id)),
+-                ui.facts([("person", ui.bold(name)), ("Moodle id", ui.code(moodle_id)),
 -                          ("site", ui.code(item.get("site") or "—"))], icon="bell"),
 -                ui.quote(ui.muted("give them the answer database, or let them in to the AI row as well"), "allow or decline"),
-+                          ("site", ui.code(item.get("site") or "—")),
-+                          ("device", ui.code(dev_id[:16]))], icon="bell"),
++                ui.table([
++                    ("users", "Студент", ui.bold(name)),
++                    ("tag", "Moodle ID", ui.code(moodle_id)),
++                    ("world", "Сайт", ui.code(item.get("site") or "—")),
++                    ("server", "Устройство", ui.code(dev_id[:16])),
++                ], ("Параметр", "Значение")),
 +                ui.quote(ui.muted("add this user to the answer database, or decline request"), "decision"),
              ],
              [
@@ -3722,6 +3873,7 @@ index 3ef8e8e..a750c49 100644
 +                       ui.button("Отклонить", cb_revoke, icon="fail")),
                  ui.row(ui.button("all requests", "dev:pending", icon="bell")),
              ],
++            footer=ui.muted("version 2.14.1 · MSE Notification"),
              icon="bell",
          )
 -        del html
@@ -3729,28 +3881,231 @@ index 3ef8e8e..a750c49 100644
              await self.render(OWNER_ID, 0, rich)
          except Exception as exc:  # noqa: BLE001
 diff --git a/Server/bot/screens.py b/Server/bot/screens.py
-index 35ad6de..5b362e9 100644
+index 35ad6de..09c3432 100644
 --- a/Server/bot/screens.py
 +++ b/Server/bot/screens.py
-@@ -81,7 +81,7 @@ def home(snap: dict[str, Any], notice: str = "") -> Rich:
+@@ -1,8 +1,8 @@
+ """The MSE screens: home, people (allow list), model, quota, tunnel, services, log, config, update, help.
+ 
+-Every screen is a Rich message with a row of real buttons, in the manner of `BOT/screens.py` from OBHOD: a heading,
+-a short table of facts, a divider, then big tappable rows. Nothing here talks to the network — screens only
+-describe a snapshot, so the tests can render them without a gateway.
++Every screen is a GoyGram Rich message with real buttons, designed after `BOT/screens.py` in i-execute/obhod:
++styled headings, summary and facts tables, details accordions, accented chips, copy rows, and danger styles.
++Nothing here talks to the network — screens only format a snapshot, so the tests can render them without a gateway.
+ """
+ from __future__ import annotations
+ 
+@@ -11,11 +11,19 @@ from typing import Any, Iterable
+ from goygram.rich import Rich
+ 
+ from .ui import (
+-    SEP, bold, bullet_list, button, chip, chip_html, code, copy_button, divider, esc, facts, heading, ico,
+-    input_row, link_button, muted, pre, quote, row, rows, screen, status_chip, table,
++    SEP, banner, bold, bullet_list, button, chip, chip_html, code, copy_button, copy_row,
++    details, divider, esc, facts, heading, ico, input_row, link_button, muted, pre, quote,
++    row, rows, screen, status_chip, table,
+ )
+ 
+-STATE_WORD = {"active": "active", "pending": "pending", "revoked": "revoked", "banned": "revoked"}
++STATE_WORD = {
++    "active": "active",
++    "approved": "active",
++    "pending": "pending",
++    "waiting": "pending",
++    "revoked": "revoked",
++    "banned": "revoked",
++}
+ 
+ 
+ def device_state(device: dict[str, Any]) -> str:
+@@ -31,8 +39,8 @@ def _devices(snap: dict[str, Any]) -> list[dict[str, Any]]:
+ 
+ 
+ def _counts(devices: list[dict[str, Any]]) -> tuple[int, int]:
+-    active = len([d for d in devices if d.get("status") == "active"])
+-    pending = len([d for d in devices if d.get("status") == "pending"])
++    active = len([d for d in devices if d.get("status") in ("active", "approved")])
++    pending = len([d for d in devices if d.get("status") in ("pending", "waiting")])
+     return active, pending
+ 
+ 
+@@ -42,24 +50,38 @@ def home(snap: dict[str, Any], notice: str = "") -> Rich:
+     devices = _devices(snap)
+     active, pending = _counts(devices)
+     url = str(health.get("publicUrl") or "")
++    router_ok = bool(health) and not snap.get("error")
+ 
+     blocks: list[str] = []
+     if notice:
+-        blocks.append(f"<p>{status_chip(True, notice)}</p>")
++        blocks.append(f"<p>{status_chip(True, notice, icon='ok')}</p>")
+ 
+-    router_ok = bool(health) and not snap.get("error")
+-    blocks.append(
+-        facts(
+-            [
+-                ("address", code(url) if url else chip("not published")),
+-                ("model", code(health.get("model") or "—")),
+-                ("quota", code(str(health.get("quota") or "—")) + muted(" / day / device")),
+-                ("people", code(str(len(devices))) + muted(SEP) + code(str(active)) + muted(" active")),
+-                ("waiting", code(str(pending)) + muted(SEP) + (chip(ico("bell", "") + " " + str(pending)) if pending else muted("nobody"))),
+-            ],
+-            icon="server",
+-        )
+-    )
++    if router_ok:
++        blocks.append(f"<p>{status_chip(True, 'Шлюз активен · система готова к работе', icon='ok')}</p>")
++    else:
++        blocks.append(f"<p>{status_chip(False, 'Шлюз недоступен · роутер не отвечает', icon='fail')}</p>")
++
++    # Primary summary table (OBHOD style)
++    summary_rows = [
++        ("world", "Шлюз", status_chip(router_ok, "онлайн" if router_ok else "оффлайн", "ok" if router_ok else "fail")),
++        ("cpu", "AI Модель", chip(health.get("model") or "—")),
++        ("chart", "Квота", code(str(health.get("quota") or "—")) + " " + muted("запр/день")),
++        ("users", "Студенты", code(str(len(devices))) + muted(SEP) + status_chip(True, f"{active} акт", icon="ok")),
++        ("bell", "Заявки", status_chip(False, f"{pending} новых", icon="bell") if pending else muted("нет заявок")),
++    ]
++    blocks.append(table(summary_rows, ("Компонент", "Состояние")))
++
++    # Secondary technical details in accordion (OBHOD details pattern)
++    tech_facts = [
++        ("world", "Публичный URL", code(url) if url else chip("не опубликован")),
++        ("server", "Внутренний порт", code(str(health.get("port") or "8787"))),
++        ("bot", "Версия стека", code(str(health.get("version") or "2.14.1"))),
++        ("shield", "Безопасность", code("Tailscale + Auth")),
++    ]
++    blocks.append(details("Технические параметры шлюза", table(tech_facts, ("Параметр", "Значение"))))
++
++    if url:
++        blocks.append(copy_row("Скопировать адрес шлюза", url, icon="copy"))
+ 
+     if snap.get("error") and not health:
+         blocks.append(quote(esc(snap.get("error")), "the router does not answer"))
+@@ -67,134 +89,185 @@ def home(snap: dict[str, Any], notice: str = "") -> Rich:
+     if problems:
+         blocks.append(quote(bullet_list([esc(p) for p in problems[:6]]), "check these first"))
+     if pending:
+-        blocks.append(heading("waiting for a decision", 3, icon="bell"))
++        blocks.append(heading("Ожидают подтверждения", 3, icon="bell"))
+         blocks.append(_pending_list(devices))
+ 
+     buttons = [
+-        row(button("people", "dev:list", icon="users"), button("requests", "dev:pending", icon="bell")),
+-        row(button("tailscale", "tunnel:show", icon="tunnel"), button("services", "svc:show", icon="restart")),
+-        row(button("model", "model:show", icon="cpu"), button("quota", "quota:show", icon="chart")),
+-        row(button("config", "cfg:show", icon="settings"), button("log", "log:show", icon="logs")),
+-        row(button("дампы/логи", "dump:all", icon="logs")),
+-        row(button("update", "upd:check", icon="update"), button("refresh", "home", icon="refresh")),
++        row(button("Студенты", "dev:list", icon="users"), button(f"Заявки ({pending})" if pending else "Заявки", "dev:pending", icon="bell")),
++        row(button("Tailscale", "tunnel:show", icon="tunnel"), button("Службы", "svc:show", icon="restart")),
++        row(button("AI Модель", "model:show", icon="cpu"), button("Квота", "quota:show", icon="chart")),
++        row(button("Настройки", "cfg:show", icon="settings"), button("Журнал", "log:show", icon="logs")),
++        row(button("дампы/логи", "dump:all")),
++        row(button("Обновление", "upd:check", icon="update"), button("Обновить", "home", icon="refresh")),
+     ]
      subtitle = muted("Moodle answer panel " + SEP + " router, AI backend, tailscale, telegram")
      if not router_ok:
          subtitle = status_chip(False, "router is not answering") + " " + muted(SEP + " everything below may be stale")
 -    return screen("MSE", subtitle, blocks, buttons, footer=muted("version 2.8.0"), icon="bot")
-+    return screen("MSE", subtitle, blocks, buttons, footer=muted("version 2.14.1"), icon="bot")
++    return screen("MSE · Control Center", subtitle, blocks, buttons, footer=muted("version 2.14.1 · MSE Control Center"), icon="bot")
  
  
  def _pending_list(devices: list[dict[str, Any]]) -> str:
-@@ -131,22 +131,39 @@ def people(snap: dict[str, Any], notice: str = "", only: str = "") -> Rich:
+     items = []
+     for device in devices:
+-        if device.get("status") != "pending":
++        if device.get("status") not in ("pending", "waiting"):
+             continue
+-        name = device.get("name") or "a new device"
++        name = device.get("name") or "Новое устройство"
++        m_id = str(device.get("moodleId") or "?")
++        site = str(device.get("site") or "")
++        site_part = f" {muted(SEP)} {muted(site)}" if site else ""
+         items.append(
+-            f"<li>{bold(name)} {muted('Moodle id')} {code(device.get('moodleId') or '?')} "
+-            f"{muted(SEP)} {muted(str(device.get('site') or ''))}</li>"
++            f"<li>{ico('bell')}{bold(name)} {muted('Moodle ID:')} {code(m_id)}{site_part}</li>"
+         )
+     return bullet_list(items) if items else ""
+ 
+ 
++# ------------------------------------------------------------------ dumps
+ def dumps_screen(items: list[dict[str, Any]]) -> Rich:
+     blocks: list[str] = []
+     buttons: list[str] = []
+-    for item in items[:10]:
++    blocks.append(quote(muted("Диагностические дампы содержат текст вопросов и ответы для отладки."), "конфиденциально"))
++    for item in items[:8]:
+         dump_id = str(item.get("id") or "")
+-        blocks.append(quote(f"{code(item.get('at') or '?')} {muted(item.get('type') or '?')} "
+-                            f"ID {code(item.get('moodleId') or '?')} {code(item.get('deviceId') or '?')}"))
++        at = str(item.get("at") or "?")
++        tp = str(item.get("type") or "dump")
++        m_id = str(item.get("moodleId") or "?")
++        dev_id = str(item.get("deviceId") or "?")
++        blocks.append(quote(f"{code(at)} {chip(tp)} {muted('ID')} {code(m_id)} {muted('dev')} {code(dev_id[:16])}"))
+         buttons.append(row(button("get dump", "dump:get:" + dump_id, icon="logs")))
+     if not items:
+-        blocks.append(quote(muted("no dumps yet"), "empty"))
+-    buttons.append(row(button("back", "home", icon="back")))
+-    return screen("dumps", muted("last 10 · sensitive data"), blocks, buttons, icon="logs")
++        blocks.append(quote(muted("нет сохранённых дампов"), "empty"))
++    buttons.append(row(button("дампы/логи", "dump:all", icon="logs")))
++    buttons.append(row(button("Назад", "home", icon="back")))
++    return screen("Диагностические дампы", muted("последние отчёты и дампы вопросов MSE"), blocks, buttons, icon="logs")
+ 
+ 
+ # ------------------------------------------------------------------ people
+ def people(snap: dict[str, Any], notice: str = "", only: str = "") -> Rich:
+     devices = _devices(snap)
++    active, pending = _counts(devices)
+     if only == "pending":
+-        shown = [d for d in devices if d.get("status") == "pending"]
++        shown = [d for d in devices if d.get("status") in ("pending", "waiting")]
+     else:
+         shown = devices
+     allow = list(snap.get("allow") or [])
+ 
+     blocks: list[str] = []
+     if notice:
+-        blocks.append(f"<p>{status_chip(True, notice)}</p>")
++        blocks.append(f"<p>{status_chip(True, notice, icon='ok')}</p>")
++
++    # Summary table
++    blocks.append(
++        table(
++            [
++                ("users", "Всего устройств", code(str(len(devices)))),
++                ("ok", "Активных студентов", status_chip(True, f"{active} онлайн")),
++                ("bell", "Заявок на рассмотрении", status_chip(False, f"{pending} новых") if pending else muted("0")),
++            ],
++            ("Показатель", "Значение"),
++        )
++    )
+ 
+     if not shown:
+-        blocks.append(quote(muted("nobody here yet: a device appears as soon as the extension registers"), "empty"))
++        blocks.append(quote(muted("список пуст: устройства появятся автоматически при первом запросе из Moodle"), "нет устройств"))
+     else:
+-        for device in shown[:12]:
++        for device in shown[:10]:
              state = device_state(device)
              icon = {"active": "ok", "pending": "bell", "revoked": "fail"}.get(state, "info")
-             name = device.get("name") or "a device"
+-            name = device.get("name") or "a device"
++            name = device.get("name") or "Устройство"
 +            dev_id = str(device.get("deviceId") or "?")
++            m_id = str(device.get("moodleId") or "?")
++            seen = str(device.get("seen") or "—")
++            quota_val = str(device.get("quota") or 0)
              lines = [
-                 f"{ico(icon, '')}{bold(name)} {muted('Moodle id')} {code(device.get('moodleId') or '?')}",
+-                f"{ico(icon, '')}{bold(name)} {muted('Moodle id')} {code(device.get('moodleId') or '?')}",
 -                f"{muted('device')} {code(device.get('deviceId') or '?')} {muted(str(device.get('deviceName') or ''))}",
-+                f"{muted('device')} {code(dev_id)} {muted(str(device.get('deviceName') or ''))}",
-                 muted(f"{state} {SEP} last seen {device.get('seen') or '—'} {SEP} quota {device.get('quota') or 0}"),
+-                muted(f"{state} {SEP} last seen {device.get('seen') or '—'} {SEP} quota {device.get('quota') or 0}"),
++                f"{ico(icon)}{bold(name)} {muted('· Moodle ID')} {code(m_id)}",
++                f"{muted('Устройство:')} {code(dev_id[:18])} {muted(str(device.get('deviceName') or ''))}",
++                f"Статус: {status_chip(state == 'active', state)} {SEP} В сети: {muted(seen)} {SEP} Запросов: {code(quota_val)}",
              ]
 +            accounts = list(device.get("accounts") or [])
 +            acc_btns = []
@@ -3758,13 +4113,14 @@ index 35ad6de..5b362e9 100644
 +                acc_lines = []
 +                for acc in accounts:
 +                    acc_st = acc.get("status") or "pending"
-+                    m_id = str(acc.get("moodleId") or "")
-+                    acc_lines.append(f"• ID {code(m_id or '?')} {muted(acc.get('name') or '')} [{acc_st}]")
-+                    if m_id:
++                    sub_id = str(acc.get("moodleId") or "")
++                    acc_name = str(acc.get("name") or "")
++                    acc_lines.append(f"• ID {code(sub_id or '?')} {muted(acc_name)} [{acc_st}]")
++                    if sub_id:
 +                        if acc_st == "active":
-+                            acc_btns.append(button(f"revoke {m_id}", f"dev:revoke:{dev_id}:{m_id}", icon="stop"))
++                            acc_btns.append(button(f"Отозвать {sub_id}", f"dev:revoke:{dev_id}:{sub_id}", icon="stop"))
 +                        else:
-+                            acc_btns.append(button(f"allow {m_id}", f"dev:approve:{dev_id}:{m_id}", icon="ok"))
++                            acc_btns.append(button(f"Одобрить {sub_id}", f"dev:approve:{dev_id}:{sub_id}", icon="ok"))
 +                lines.append("<br>".join(acc_lines))
              blocks.append(quote("<br>".join(lines)))
 -            if state == "pending":
@@ -3775,43 +4131,866 @@ index 35ad6de..5b362e9 100644
                      row(
 -                        button("allow", "dev:approve:" + str(device.get("deviceId") or device.get("moodleId")), icon="ok"),
 -                        button("decline", "dev:revoke:" + str(device.get("deviceId") or device.get("moodleId")), icon="fail"),
-+                        button("allow", "dev:approve:" + dev_id, icon="ok"),
-+                        button("decline", "dev:revoke:" + dev_id, icon="fail"),
++                        button("Принять", "dev:approve:" + dev_id, icon="ok"),
++                        button("Отклонить", "dev:revoke:" + dev_id, style="danger", icon="fail"),
                          align="left",
                      )
                  )
              elif state == "active":
 -                blocks.append(row(button("revoke", "dev:revoke:" + str(device.get("deviceId") or ""), icon="stop")))
-+                blocks.append(row(button("revoke", "dev:revoke:" + dev_id, icon="stop")))
++                blocks.append(row(button("Отозвать", "dev:revoke:" + dev_id, style="danger", icon="stop")))
  
      if allow:
          ids = ", ".join(code(a.get("moodleId") if isinstance(a, dict) else a) for a in allow[:20]
-@@ -254,6 +271,7 @@ def tunnel_screen(info: dict[str, Any], notice: str = "", error: str = "") -> Ri
-         blocks.append(row(link_button("open /health", url.rstrip("/") + "/health", icon="world")))
+                        if (a.get("moodleId") if isinstance(a, dict) else a))
+-        blocks.append(heading("allowed Moodle ids", 3, icon="ok"))
+-        blocks.append(f"<p>{ids}</p>")
++        blocks.append(details(f"Разрешённые Moodle ID ({len(allow)})", f"<p>{ids}</p>"))
  
      buttons = [
-+        row(button("doctor", "tunnel:doctor", icon="health"), button("reset", "tunnel:funnel-reset", icon="refresh")),
-         row(button("tailscale up", "tunnel:up", icon="plug"), button("funnel", "tunnel:funnel", icon="world")),
-         row(button("serve", "tunnel:serve", icon="route"), button("turn off", "tunnel:off", icon="stop")),
-         row(button("refresh", "tunnel:show", icon="refresh"), button("back", "home", icon="back")),
-@@ -317,6 +335,7 @@ def config_screen(cfg: dict[str, Any], notice: str = "") -> Rich:
-                 ("quota", code(str(cfg.get("quota") or "—"))),
-                 ("backend port", code(str(cfg.get("upstream_port") or "—"))),
-                 ("public url", code(cfg.get("public_url") or "—")),
-+                ("notify step", code(str(cfg.get("notify_step") or "20") + " reqs")),
+-        row(button("waiting", "dev:pending", icon="bell"), button("all", "dev:list", icon="users")),
+-        input_row("allow by id", "allow_id", icon="add"),
+-        input_row("revoke", "revoke_id", icon="stop"),
+-        row(button("back", "home", icon="back")),
++        row(button("Ожидающие", "dev:pending", icon="bell"), button("Все устройства", "dev:list", icon="users")),
++        input_row("Разрешить по ID", "allow_id", icon="add"),
++        input_row("Отозвать по ID", "revoke_id", icon="stop"),
++        row(button("Назад", "home", icon="back")),
+     ]
+-    title = "requests" if only == "pending" else "people"
+-    return screen(title, muted("who may use the answer database, and who is still waiting"), blocks, buttons, icon="users")
++    title = "Заявки на доступ" if only == "pending" else "Студенты и устройства"
++    return screen(title, muted("управление доступом к базе ответов MSE"), blocks, buttons, footer=muted("version 2.14.1 · MSE Control Center"), icon="users")
+ 
+ 
+ # ------------------------------------------------------------------ model
+ def model_screen(snap: dict[str, Any], notice: str = "", error: str = "") -> Rich:
+-    """Pick the model, the OBHOD way: a numbered table of what the backend offers, the live one marked, and one
+-    numbered button per row — a tap switches, nothing is typed unless the owner wants to type it."""
+     health = _health(snap)
+     offered = [str(m) for m in (health.get("models") or [])]
+     current = str(health.get("model") or "")
+     source = str(health.get("modelsSource") or "")
+     blocks: list[str] = []
+     if notice:
+-        blocks.append(f"<p>{status_chip(True, notice)}</p>")
++        blocks.append(f"<p>{status_chip(True, notice, icon='ok')}</p>")
+     if error:
+         blocks.append(quote(esc(error), "the router did not take it"))
+ 
+     if not offered:
+-        blocks.append(quote(muted("the backend named no model"), "nothing to pick"))
++        blocks.append(quote(muted("бэкенд не предоставил список моделей"), "nothing to pick"))
+         return screen(
+-            "model", muted("the local backend is not answering"),
++            "AI Модель", muted("локальный бэкенд не отвечает"),
+             blocks,
+-            [row(button("ask the backend", "model:refresh", icon="refresh"),
+-                 input_row("type a name", "model", icon="tag")),
+-             row(button("back", "home", icon="back"))],
++            [row(button("Опросить бэкенд", "model:refresh", icon="refresh"),
++                 input_row("Ввести вручную", "model", icon="tag")),
++             row(button("Назад", "home", icon="back"))],
+             icon="cpu",
+         )
+ 
+-    rows: list[tuple[str, str, str]] = []
++    # Active model card
++    blocks.append(
++        table(
++            [
++                ("cpu", "Активная модель", chip(current or "не выбрана")),
++                ("server", "Источник", code(source or "локальный бэкенд")),
++                ("info", "Доступно вариантов", code(str(len(offered)))),
++            ],
++            ("Параметр", "Состояние"),
++        )
++    )
++
++    rows_data: list[tuple[str, str, str]] = []
+     for idx, name in enumerate(offered[:10], start=1):
+-        live = "is on" if name == current else "off"
+-        rows.append(("ok" if name == current else "cpu", f"{idx} · {name}", code(live)))
+-    blocks.append(table(rows, ("model of the backend", "now")))
+-    blocks.append(muted("source: " + (source or "unknown") + " · " + str(len(offered)) + " offered"))
++        is_curr = (name == current)
++        st_label = chip("АКТИВНА") if is_curr else muted("готова")
++        rows_data.append(("ok" if is_curr else "cpu", f"{idx} · {name}", st_label))
++    blocks.append(table(rows_data, ("Модель нейросети", "Статус")))
+ 
+     numbers = [button(str(idx), "model:set:" + name, icon="ok" if name == current else "cpu")
+                for idx, name in enumerate(offered[:10], start=1)]
+@@ -203,26 +276,35 @@ def model_screen(snap: dict[str, Any], notice: str = "", error: str = "") -> Ric
+         buttons.append(row(*numbers[5:10]))
+     buttons.append(
+         row(
+-            button("ask the backend again", "model:refresh", icon="refresh"),
+-            input_row("type a name", "model", icon="tag"),
++            button("Опросить бэкенд", "model:refresh", icon="refresh"),
++            input_row("Ввести вручную", "model", icon="tag"),
+         )
+     )
+-    buttons.append(row(button("back", "home", icon="back")))
+-    return screen("model", muted("the list is the backend's; the router only reports it"), blocks, buttons, icon="cpu")
++    buttons.append(row(button("Назад", "home", icon="back")))
++    return screen("AI Модель", muted("выбор языковой модели для решения тестов"), blocks, buttons, icon="cpu")
+ 
+ 
+ # ------------------------------------------------------------------ quota
+ def quota_screen(snap: dict[str, Any], notice: str = "") -> Rich:
+     health = _health(snap)
+     now = health.get("quota")
+-    blocks = [facts([("now", code(str(now) if now is not None else "—") + muted(" requests / day / device"))], icon="chart")]
++    blocks = [
++        table(
++            [
++                ("chart", "Текущий лимит", code(str(now) if now is not None else "—") + " " + muted("запросов/день")),
++                ("shield", "Политика", code("суточный сброс в 00:00")),
++                ("target", "Ограничение", code("по идентификатору устройства")),
++            ],
++            ("Параметр", "Настройка"),
++        )
++    ]
+     if notice:
+-        blocks.append(f"<p>{status_chip(True, notice)}</p>")
++        blocks.append(f"<p>{status_chip(True, notice, icon='ok')}</p>")
+     steps = [str(v) for v in (50, 100, 200, 500, 1000, 2000)]
+     buttons = [row(*[button(v, "quota:set:" + v, icon="chart") for v in steps])]
+-    buttons.append(input_row("type a number", "quota", icon="tag"))
+-    buttons.append(row(button("back", "home", icon="back")))
+-    return screen("quota", muted("how many requests a device may make per day"), blocks, buttons, icon="chart")
++    buttons.append(input_row("Задать число", "quota", icon="tag"))
++    buttons.append(row(button("Назад", "home", icon="back")))
++    return screen("Дневная квота", muted("ограничение количества запросов к AI на устройство в сутки"), blocks, buttons, icon="chart")
+ 
+ 
+ # ------------------------------------------------------------------ tunnel
+@@ -234,31 +316,32 @@ def tunnel_screen(info: dict[str, Any], notice: str = "", error: str = "") -> Ri
+     ip = str(info.get("ip") or "")
+ 
+     blocks = [
+-        facts(
++        table(
+             [
+-                ("tailscale", status_chip(installed, "installed" if installed else "not installed", "ok" if installed else "fail")),
+-                ("node", status_chip(running, "up" if running else "down", "ok" if running else "fail")),
+-                ("mode", code(mode)),
+-                ("tailnet ip", code(ip or "—")),
+-                ("address", code(url) if url else chip("not published")),
++                ("tunnel", "Tailscale демон", status_chip(installed, "установлен" if installed else "не установлен", "ok" if installed else "fail")),
++                ("server", "Нода туннеля", status_chip(running, "онлайн" if running else "остановлен", "ok" if running else "fail")),
++                ("route", "Режим шлюза", code(mode)),
++                ("plug", "Tailnet IP", code(ip or "—")),
++                ("world", "Публичный URL", code(url) if url else chip("не опубликован")),
              ],
-             icon="settings",
-         ),
-@@ -341,6 +360,7 @@ def config_screen(cfg: dict[str, Any], notice: str = "") -> Rich:
+-            icon="tunnel",
++            ("Компонент", "Состояние"),
+         )
+     ]
+     if notice:
+-        blocks.append(f"<p>{status_chip(True, notice)}</p>")
++        blocks.append(f"<p>{status_chip(True, notice, icon='ok')}</p>")
+     if error:
+         blocks.append(quote(esc(error), "the tunnel did not comply"))
+     if url:
+-        blocks.append(row(copy_button("copy the address", url, icon="copy")))
+-        blocks.append(row(link_button("open /health", url.rstrip("/") + "/health", icon="world")))
++        blocks.append(copy_row("Скопировать адрес шлюза", url, icon="copy"))
++        blocks.append(row(link_button("Проверить /health", url.rstrip("/") + "/health", icon="world")))
+ 
      buttons = [
-         input_row("bot token", "bot_token", icon="bot"),
-         input_row("owner id", "owner_id", icon="user"),
-+        input_row("notify interval", "notify_step", icon="bell"),
-         input_row("api id", "api_id", icon="tag"),
-         input_row("api hash", "api_hash", icon="lock"),
-         input_row("tailscale key", "tailscale_key", icon="key"),
+-        row(button("tailscale up", "tunnel:up", icon="plug"), button("funnel", "tunnel:funnel", icon="world")),
+-        row(button("serve", "tunnel:serve", icon="route"), button("turn off", "tunnel:off", icon="stop")),
+-        row(button("refresh", "tunnel:show", icon="refresh"), button("back", "home", icon="back")),
++        row(button("Диагностика", "tunnel:doctor", icon="health"), button("Сбросить Funnel", "tunnel:funnel-reset", icon="refresh")),
++        row(button("Tailscale up", "tunnel:up", icon="plug"), button("Funnel", "tunnel:funnel", icon="world")),
++        row(button("Serve режим", "tunnel:serve", icon="route"), button("Отключить", "tunnel:off", style="danger", icon="stop")),
++        row(button("Обновить", "tunnel:show", icon="refresh"), button("Назад", "home", icon="back")),
+     ]
+-    return screen("tailscale", muted("the only way in from outside " + SEP + " funnel gives a stable https address"),
++    return screen("Tailscale & Funnel", muted("безопасный туннель и постоянный HTTPS адрес " + SEP + "вход из интернета"),
+                   blocks, buttons, icon="tunnel")
+ 
+ 
+@@ -268,35 +351,36 @@ def services_screen(snap: dict[str, Any], notice: str = "") -> Rich:
+     rows_data = []
+     for name in ("mse-router", "mse-bot"):
+         state = str(services.get(name) or "unknown")
+-        rows_data.append(("ok" if state == "active" else "fail", name, code(state)))
+-    blocks = [table(rows_data, ("service", "state")), ]
++        is_act = (state == "active")
++        rows_data.append(("ok" if is_act else "fail", name, status_chip(is_act, state)))
++    blocks = [table(rows_data, ("Служба systemd", "Состояние"))]
+     if notice:
+-        blocks.append(f"<p>{status_chip(True, notice)}</p>")
++        blocks.append(f"<p>{status_chip(True, notice, icon='ok')}</p>")
+     buttons = [
+-        row(button("restart router", "svc:restart:mse-router", icon="restart"),
+-            button("restart bot", "svc:restart:mse-bot", icon="restart")),
+-        row(button("stop router", "svc:stop:mse-router", icon="stop"),
+-            button("start router", "svc:start:mse-router", icon="play")),
+-        row(button("journal", "log:show", icon="logs"), button("back", "home", icon="back")),
++        row(button("Перезапуск роутера", "svc:restart:mse-router", icon="restart"),
++            button("Перезапуск бота", "svc:restart:mse-bot", icon="restart")),
++        row(button("Остановить роутер", "svc:stop:mse-router", style="danger", icon="stop"),
++            button("Запустить роутер", "svc:start:mse-router", icon="play")),
++        row(button("Журнал", "log:show", icon="logs"), button("Назад", "home", icon="back")),
+     ]
+-    return screen("services", muted("systemd units of the stack"), blocks, buttons, icon="restart")
++    return screen("Службы стека", muted("управление системными юнитами systemd"), blocks, buttons, icon="restart")
+ 
+ 
+ # ------------------------------------------------------------------ log
+ def log_screen(snap: dict[str, Any]) -> Rich:
+     records = list(snap.get("log") or [])[-20:]
+     if not records:
+-        blocks: list[str] = [quote(muted("nothing yet"), "log")]
++        blocks: list[str] = [quote(muted("событий пока нет"), "log")]
+     else:
+         lines = []
+         for record in records:
+-            when = str(record.get("t") or "")
++            when = str(record.get("t") or record.get("at") or "")
+             when = when[11:19] if len(when) > 19 else when
+-            text = str(record.get("what") or record.get("text") or "")
++            text = str(record.get("what") or record.get("text") or record.get("line") or "")
+             lines.append(f"{muted(when)}  {esc(text)}")
+         blocks = [pre("\n".join(lines))]
+-    buttons = [row(button("refresh", "log:show", icon="refresh"), button("back", "home", icon="back"))]
+-    return screen("log", muted("what the router has done lately"), blocks, buttons, icon="logs")
++    buttons = [row(button("Обновить", "log:show", icon="refresh"), button("Назад", "home", icon="back"))]
++    return screen("Журнал роутера", muted("последние 20 событий шлюза MSE"), blocks, buttons, icon="logs")
+ 
+ 
+ # ------------------------------------------------------------------ config
+@@ -304,51 +388,51 @@ def config_screen(cfg: dict[str, Any], notice: str = "") -> Rich:
+     def masked(value: Any, keep: int = 4) -> str:
+         text = str(value or "")
+         if not text:
+-            return chip("not set")
++            return chip("не задан")
+         if len(text) <= keep + 2:
+             return code("*" * len(text))
+         return code(text[:keep] + "*" * 6 + text[-2:])
+ 
+     blocks = [
+-        heading("gateway", 3, icon="server"),
+-        facts(
++        heading("Параметры шлюза", 3, icon="server"),
++        table(
+             [
+-                ("model", code(cfg.get("model") or "—")),
+-                ("quota", code(str(cfg.get("quota") or "—"))),
+-                ("backend port", code(str(cfg.get("upstream_port") or "—"))),
+-                ("public url", code(cfg.get("public_url") or "—")),
++                ("cpu", "Модель", code(cfg.get("model") or "—")),
++                ("chart", "Квота", code(str(cfg.get("quota") or "—"))),
++                ("plug", "Порт бэкенда", code(str(cfg.get("upstream_port") or "—"))),
++                ("world", "Публичный URL", code(cfg.get("public_url") or "—")),
++                ("bell", "Интервал уведомлений", code(str(cfg.get("notify_step") or "20") + " запр")),
+             ],
+-            icon="settings",
++            ("Параметр", "Значение"),
+         ),
+-        heading("secrets", 3, icon="lock"),
+-        facts(
++        heading("Секреты и токены", 3, icon="lock"),
++        table(
+             [
+-                ("bot token", masked(cfg.get("bot_token"))),
+-                ("owner id", code(cfg.get("owner_id") or "—")),
+-                ("api id", code(cfg.get("api_id") or "—")),
+-                ("api hash", masked(cfg.get("api_hash"))),
+-                ("tailscale key", masked(cfg.get("tailscale_key"))),
++                ("bot", "Bot Token", masked(cfg.get("bot_token"))),
++                ("user", "Owner ID", code(cfg.get("owner_id") or "—")),
++                ("tag", "API ID", code(cfg.get("api_id") or "—")),
++                ("lock", "API Hash", masked(cfg.get("api_hash"))),
++                ("key", "Tailscale Key", masked(cfg.get("tailscale_key"))),
+             ],
+-            icon="key",
++            ("Секрет", "Маска"),
+         ),
+     ]
+     if notice:
+-        blocks.insert(0, f"<p>{status_chip(True, notice)}</p>")
+-    blocks.append(quote(muted("a value is typed in the message field: tap a button, type, and pick the result — it is "
+-                              "never sent to the chat. A secret is shown masked here only."), "how it works"))
+-    blocks.append(quote(muted("the emoji pack (tgiosicons, the same as the obhod panel) is off by default: "
+-                              "turn it on when the custom emoji show up for you"), "emoji"))
++        blocks.insert(0, f"<p>{status_chip(True, notice, icon='ok')}</p>")
++    blocks.append(quote(muted("Значения настраиваются через инлайн-кнопки: нажмите кнопку, введите значение и выберите результат. Секреты хранятся только в защищённом файле окружения."), "как это работает"))
++    blocks.append(quote(muted("Эмодзи-пак (tgiosicons из панели OBHOD) по умолчанию отключен: включите его, если клиент поддерживает кастомные эмодзи Telegram Premium."), "emoji"))
+     buttons = [
+-        input_row("bot token", "bot_token", icon="bot"),
+-        input_row("owner id", "owner_id", icon="user"),
+-        input_row("api id", "api_id", icon="tag"),
+-        input_row("api hash", "api_hash", icon="lock"),
+-        input_row("tailscale key", "tailscale_key", icon="key"),
+-        row(button("emoji pack " + ("on" if cfg.get("emoji") else "off"), "cfg:emoji",
+-                   icon="star", style=""), button("refresh", "cfg:show", icon="refresh")),
+-        row(button("back", "home", icon="back")),
++        input_row("Bot Token", "bot_token", icon="bot"),
++        input_row("Owner ID", "owner_id", icon="user"),
++        input_row("Интервал уведомлений", "notify_step", icon="bell"),
++        input_row("API ID", "api_id", icon="tag"),
++        input_row("API Hash", "api_hash", icon="lock"),
++        input_row("Tailscale Key", "tailscale_key", icon="key"),
++        row(button("Эмодзи: " + ("ВКЛ" if cfg.get("emoji") else "ВЫКЛ"), "cfg:emoji",
++                   icon="star", style=""), button("Обновить", "cfg:show", icon="refresh")),
++        row(button("Назад", "home", icon="back")),
+     ]
+-    return screen("config", muted("what the stack is running on " + SEP + "/etc/mse/mse.env"), blocks, buttons, icon="settings")
++    return screen("Конфигурация стека", muted("параметры запуска " + SEP + "/etc/mse/mse.env"), blocks, buttons, icon="settings")
+ 
+ 
+ # ------------------------------------------------------------------ update
+@@ -356,36 +440,36 @@ def update_screen(result: dict[str, Any] | None = None, notice: str = "", error:
+     blocks: list[str] = []
+     if result:
+         ok = bool(result.get("ok"))
+-        blocks.append(f"<p>{status_chip(ok, 'updated' if ok else 'update failed', 'ok' if ok else 'fail')}</p>")
++        blocks.append(f"<p>{status_chip(ok, 'Обновлено успешно' if ok else 'Ошибка обновления', 'ok' if ok else 'fail')}</p>")
+         tail = str(result.get("tail") or "").strip()
+         if tail:
+             blocks.append(pre("\n".join(tail.splitlines()[-12:])))
+     else:
+-        blocks.append(quote(muted("this pulls the code again, reinstalls the dependencies and restarts the services. "
+-                                  "People, the allow list and every key stay exactly where they are."), "update"))
++        blocks.append(quote(muted("Подтягивает свежий код из репозитория, пересобирает зависимости и перезапускает службы. Студенты, ключи и база данных остаются нетронутыми."), "update"))
+     if notice:
+-        blocks.insert(0, f"<p>{status_chip(True, notice)}</p>")
++        blocks.insert(0, f"<p>{status_chip(True, notice, icon='ok')}</p>")
+     if error:
+         blocks.append(quote(esc(error), "the update did not go through"))
+     buttons = [
+-        row(button("update now", "upd:run", icon="update"), button("refresh", "upd:check", icon="refresh")),
+-        row(button("services", "svc:show", icon="restart"), button("back", "home", icon="back")),
++        row(button("Обновить сейчас", "upd:run", icon="update"), button("Проверить", "upd:check", icon="refresh")),
++        row(button("Службы", "svc:show", icon="restart"), button("Назад", "home", icon="back")),
+     ]
+-    return screen("update", muted("code and dependencies, in place"), blocks, buttons, icon="update")
++    return screen("Обновление MSE", muted("синхронизация кода и перезапуск компонентов"), blocks, buttons, icon="update")
+ 
+ 
+ # ------------------------------------------------------------------ help
+ def help_screen() -> Rich:
+     commands = [
+-        "/start " + muted("this panel"),
+-        "/state " + muted("the state in plain lines"),
+-        "/people, /pending " + muted("who is in and who is waiting"),
+-        "/allow <moodleId>, /revoke <moodleId> " + muted("let in, take out"),
+-        "/quota <N>, /model <id> " + muted("the quota and the model"),
+-        "/tunnel, /services, /log " + muted("tailscale, systemd, the journal"),
+-        "/config " + muted("the settings, secrets masked"),
+-        "/update " + muted("update the stack"),
++        "/start " + muted("— главное меню панели управления"),
++        "/state " + muted("— сводка состояния шлюза и туннеля"),
++        "/people, /pending " + muted("— список студентов и активных заявок"),
++        "/allow <moodleId>, /revoke <moodleId> " + muted("— одобрить или отозвать доступ"),
++        "/quota <N>, /model <id> " + muted("— изменить дневной лимит или AI модель"),
++        "/tunnel, /services, /log " + muted("— Tailscale, systemd службы, журнал"),
++        "/config " + muted("— настройки стека (секреты скрыты)"),
++        "/dumps " + muted("— список диагностических отчётов и дампов"),
++        "/update " + muted("— обновить код из репозитория"),
+     ]
+     blocks = [bullet_list(commands)]
+-    buttons = [row(button("panel", "home", icon="home"))]
+-    return screen("commands", muted("everything the buttons do, typed"), blocks, buttons, icon="docs")
++    buttons = [row(button("В меню", "home", icon="home"))]
++    return screen("Команды бота", muted("все функции панели доступны через текстовые команды"), blocks, buttons, icon="docs")
+diff --git a/Server/bot/ui.py b/Server/bot/ui.py
+index 54aecfd..480da99 100644
+--- a/Server/bot/ui.py
++++ b/Server/bot/ui.py
+@@ -1,10 +1,7 @@
+-"""Rich screens for the MSE bot — a port of `BOT/ui.py` and `BOT/icons.py` from i-execute/OBHOD.
++"""Rich screens for the MSE bot — inspired by and ported from BOT/ui.py in i-execute/OBHOD.
+ 
+-The whole point: a screen is a `Rich` object that goes out through `send_rich`/`edit_rich`. Telegram then renders
+-real headings, tables, chips, dividers and a row of buttons — not a wall of `<tg-button>` markup (which is exactly
+-what a plain `send_msg` shows when the payload is not a rich message).
+-
+-Everything here works on HTML strings: helpers return a fragment, `screen()` wraps them into one message.
++A screen is a GoyGram `Rich` message that renders real HTML headings, styled tables,
++accented chips, status lines, details accordions, copy buttons, and styled button grids.
+ """
+ from __future__ import annotations
+ 
+@@ -14,13 +11,39 @@ from typing import Any, Iterable
+ 
+ from goygram.rich import Rich
+ 
++from . import icons
++
+ MAX_BUTTONS = 18
+ MAX_CALLBACK = 64
++COPY_TEXT_LIMIT = 256
++DEFAULT_REPO = "i-execute/MSE"
++SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
++TAG_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+[-A-Za-z0-9.]*$")
++REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+ CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+ PRE_BLOCK = re.compile(r"(<pre(?:\s[^>]*)?>.*?</pre>)", re.S)
+ INTER_BLOCK_NL = re.compile(r"(</(?:p|blockquote|details|table|ul|ol|h[1-6])>|<hr\s*/?>)\s*\n+\s*(?=<)")
+ SEP = " · "
+ 
++# Complete palette matching OBHOD's premium design system
++PALETTE = {
++    "night": "#0C1230",
++    "indigo": "#1C245C",
++    "blue": "#344094",
++    "violet": "#5862C4",
++    "cornflower": "#7C92E0",
++    "ice": "#A0C6EE",
++    "lavender": "#D6E0FA",
++    "white": "#F2F6FF",
++    "steel": "#9698AA",
++    "neon": "#60B0FF",
++    "green": "#4ADE80",
++    "red": "#F87171",
++    "amber": "#FBBF24",
++    "coral": "#FB7185",
++    "metal": "#5A6686",
++}
++
+ 
+ class ScreenRich(Rich):
+     """A Rich that does not turn the newline after a block tag into an extra <br>."""
+@@ -39,60 +62,7 @@ class ScreenRich(Rich):
+ 
+ 
+ # ------------------------------------------------------------------ icons
+-# The same pack OBHOD uses (tgiosicons): a custom emoji id plus the plain unicode fallback, so a client without
+-# the pack still sees a readable glyph instead of an empty box.
+-ICONS: dict[str, tuple[int, str]] = {
+-    "home": (6042137469204303531, "\U0001F3E0"),
+-    "server": (5942734685976138521, "\U0001F5A5"),
+-    "cpu": (5884428842780594914, "\U000026A1"),
+-    "tunnel": (6048723247501938454, "\U0001F6DC"),
+-    "calls": (6039605143601680423, "\U0001F4DE"),
+-    "settings": (6032742198179532882, "\U00002699"),
+-    "update": (5769248574499983619, "\U0001F504"),
+-    "language": (5776233299424843260, "\U0001F310"),
+-    "back": (5960671702059848143, "\U00002B05\U0000FE0F"),
+-    "add": (6032924188828767321, "\U00002795"),
+-    "ok": (5774022692642492953, "\U00002705"),
+-    "fail": (6030757850274336631, "\U0000274C"),
+-    "warn": (6030563507299160824, "\U00002757\U0000FE0F"),
+-    "info": (6028435952299413210, "\U00002139"),
+-    "idea": (5891120964468480450, "\U0001F4A1"),
+-    "lock": (6037249452824072506, "\U0001F512"),
+-    "unlock": (6037496202990194718, "\U0001F513"),
+-    "shield": (6030537007350944596, "\U0001F6E1"),
+-    "link": (6028171274939797252, "\U0001F517"),
+-    "copy": (6039451237743595514, "\U0001F4CE"),
+-    "refresh": (6030657343744644592, "\U0001F501"),
+-    "restart": (5767310088255576068, "\U0001F503"),
+-    "delete": (6039522349517115015, "\U0001F5D1"),
+-    "stop": (5938215362473496448, "\U0001F6AB"),
+-    "play": (5773626993010546707, "\U000025B6\U0000FE0F"),
+-    "save": (6041730074376410123, "\U0001F4E5"),
+-    "user": (6032994772321309200, "\U0001F464"),
+-    "users": (6032609071373226027, "\U0001F465"),
+-    "bot": (6030400221232501136, "\U0001F916"),
+-    "clock": (5850317551090800862, "\U000023F0"),
+-    "logs": (5895519358871932592, "\U0001F4F0"),
+-    "file": (6034969813032374911, "\U0001F4C4"),
+-    "box": (5778672437122045013, "\U0001F4E6"),
+-    "tag": (5888620056551625531, "\U0001F3F7"),
+-    "chart": (5936143551854285132, "\U0001F4CA"),
+-    "docs": (6037286673010660132, "\U0001F4D6"),
+-    "compass": (6030687898141987254, "\U0001F9ED"),
+-    "scan": (6032850693348399258, "\U0001F50E"),
+-    "star": (6028338546736107668, "\U00002B50\U0000FE0F"),
+-    "tools": (5962952497197748583, "\U0001F527"),
+-    "target": (6032949275732742941, "\U0001F3AF"),
+-    "bell": (6039486778597970865, "\U0001F514"),
+-    "key": (6037249452824072506, "\U0001F512"),
+-    "world": (5776233299424843260, "\U0001F310"),
+-    "bug": (5962952497197748583, "\U0001F41B"),
+-    "loading": (5850317551090800862, "\U000023F3"),
+-    "plug": (6048723247501938454, "\U0001F50C"),
+-    "route": (6030687898141987254, "\U0001F6E4"),
+-}
+-
+-# the pack is off unless the owner turns it on: the plain unicode fallback is what a fresh install shows
++ICONS = icons.ICONS
+ _ICONS_ON = False
+ 
+ 
+@@ -106,12 +76,21 @@ def icons_on() -> bool:
+ 
+ 
+ def ico(name: object, tail: str = " ") -> str:
++    """Return tg-emoji markup when icon pack is active, or plain unicode / empty."""
+     if not _ICONS_ON:
+         return ""
+-    ident, alt = ICONS.get(str(name or ""), (0, ""))
+-    if not ident:
+-        return ""
+-    return '<tg-emoji emoji-id="' + str(ident) + '">' + alt + "</tg-emoji>" + tail
++    mark = icons.markup(name)
++    return mark + tail if mark else ""
++
++
++def glyph(name: object, tail: str = " ") -> str:
++    """Always return at least the Unicode emoji, with custom emoji when pack is on."""
++    if _ICONS_ON:
++        mark = icons.markup(name)
++        if mark:
++            return mark + tail
++    alt = icons.unicode(name)
++    return alt + tail if alt else ""
+ 
+ 
+ # ------------------------------------------------------------------ primitives
+@@ -124,41 +103,66 @@ def code(value: Any) -> str:
+ 
+ 
+ def bold(value: Any) -> str:
+-    return f"<b>{esc(value)}</b>"
++    return f'<b><span style="color: {PALETTE["lavender"]}">{esc(value)}</span></b>'
+ 
+ 
+-def muted(value: Any) -> str:
+-    return f'<span style="color: #8a8a8a">{esc(value)}</span>'
++def bold_html(body: str) -> str:
++    return f'<b><span style="color: {PALETTE["lavender"]}">{body}</span></b>'
+ 
+ 
+-def muted_html(body: str) -> str:
+-    return f'<span style="color: #8a8a8a">{body}</span>'
++def muted(value: Any) -> str:
++    return f'<span style="color: {PALETTE["ice"]}">{esc(value)}</span>'
+ 
+ 
+-CHIP_OPEN = '<span style="color: #4a7fb5"><b>'
+-CHIP_SHUT = "</b></span>"
++def muted_html(body: str) -> str:
++    return f'<span style="color: {PALETTE["ice"]}">{body}</span>'
+ 
+ 
+ def chip(value: Any) -> str:
+-    """A state in words. No <mark>: the yellow block is loud and ugly, so a chip is just quiet bold blue."""
+-    return CHIP_OPEN + esc(value) + CHIP_SHUT
++    """Bright glowing badge/chip in neon blue."""
++    return f'<span style="color: {PALETTE["neon"]}"><b>{esc(value)}</b></span>'
+ 
+ 
+ def chip_html(body: str) -> str:
+-    return CHIP_OPEN + body + CHIP_SHUT
++    return f'<span style="color: {PALETTE["neon"]}"><b>{body}</b></span>'
+ 
+ 
+ def status_chip(ok: bool, text: str, icon: str = "") -> str:
+-    """A state, marked by an icon (when the pack is on) and coloured words: green for yes, coral for no."""
++    """Coloured status badge: emerald green for active/success, vivid red for errors/offline."""
+     tag = icon or ("ok" if ok else "fail")
+-    tone = "#3f8f5f" if ok else "#b4553f"
+-    return f'<span style="color: {tone}"><b>{ico(tag, "")}{esc(text)}</b></span>'
++    tone = PALETTE["green"] if ok else PALETTE["red"]
++    return f'<span style="color: {tone}"><b>{ico(tag, " ")}{esc(text)}</b></span>'
+ 
+ 
+ def link(label: Any, url: str) -> str:
+     return f'<a href="{esc(url)}">{esc(label)}</a>'
+ 
+ 
++def ref_link(ref: object, repo: object = DEFAULT_REPO) -> str:
++    token = str(ref or "").strip()
++    if not token:
++        return ""
++    slug = str(repo or DEFAULT_REPO).strip()
++    if not REPO_RE.match(slug):
++        slug = DEFAULT_REPO
++    if SHA_RE.match(token):
++        return link(token[:12], f"https://github.com/{slug}/commit/{token}")
++    if TAG_RE.match(token):
++        return link(token, f"https://github.com/{slug}/releases/tag/{token}")
++    return esc(token)
++
++
++def banner(notice: str = "", error: str = "", busy: str = "") -> list[str]:
++    out: list[str] = []
++    if notice:
++        out.append(f"<p>{status_chip(True, notice, icon='ok')}</p>")
++    if error:
++        out.append(quote(bold(error), "error"))
++    if busy:
++        out.append(quote(muted(busy), "working"))
++    return out
++
++
+ def pre(text: Any, lang: str = "") -> str:
+     raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+     if lang:
+@@ -167,7 +171,8 @@ def pre(text: Any, lang: str = "") -> str:
+ 
+ 
+ def heading(text: str, level: int = 3, icon: str = "") -> str:
+-    return f"<h{level}>{ico(icon, '')}{esc(text)}</h{level}>"
++    icon_part = ico(icon, " ") if icon else ""
++    return f'<h{level}>{icon_part}<span style="color: {PALETTE["white"]}">{esc(text)}</span></h{level}>'
+ 
+ 
+ def divider() -> str:
+@@ -176,7 +181,7 @@ def divider() -> str:
+ 
+ def quote(body: str, cite: str = "") -> str:
+     if cite:
+-        return f"<blockquote>{body}<cite>{esc(cite)}</cite></blockquote>"
++        return f'<blockquote><strong style="color: {PALETTE["lavender"]}">{esc(cite)}</strong>\n{body}</blockquote>'
+     return f"<blockquote>{body}</blockquote>"
+ 
+ 
+@@ -184,26 +189,78 @@ def bullet_list(items: Iterable[str]) -> str:
+     return "<ul>" + "".join(f"<li>{item}</li>" for item in items) + "</ul>"
+ 
+ 
++def numbered(items: Iterable[str]) -> str:
++    return "<ol>" + "".join(f"<li>{item}</li>" for item in items) + "</ol>"
++
++
+ def details(title: str, body: str, open_: bool = False) -> str:
+     flag = " open" if open_ else ""
+-    return f"<details{flag}><summary>{esc(title)}</summary>{body}</details>"
++    return f'<details{flag}><summary><span style="color: {PALETTE["ice"]}">{esc(title)}</span></summary>{body}</details>'
++
++
++def long_payload(text: str, limit: int = 3500) -> str:
++    token = str(text or "")
++    if not token:
++        return ""
++    return pre(token[:limit])
++
++
++def long_block(title: str, text: str, limit: int = 3500) -> str:
++    body = long_payload(text, limit)
++    if not body:
++        return ""
++    return details(title, body)
++
++
++def status_line(connected: bool, running: bool, installed: bool) -> str:
++    if not connected:
++        return chip_html(ico("fail", " ") + esc("не подключен"))
++    if not installed:
++        return chip_html(ico("warn", " ") + esc("не установлен"))
++    if running:
++        return chip_html(ico("ok", " ") + esc("работает"))
++    return chip_html(ico("stop", " ") + esc("остановлен"))
+ 
+ 
+ # ------------------------------------------------------------------ buttons
++DANGER_CALLBACK_PARTS = frozenset(
++    {
++        "revoke",
++        "decline",
++        "ban",
++        "del",
++        "delete",
++        "remove",
++        "stop",
++        "down",
++        "off",
++    }
++)
++
++
++def callback_style(data: object, style: str = "") -> str:
++    requested = str(style or "").strip().lower()
++    if requested:
++        return requested
++    parts = {part.casefold() for part in str(data or "").split(":") if part}
++    return "danger" if parts & DANGER_CALLBACK_PARTS else ""
++
++
+ class Button:
+     __slots__ = ("label", "data", "style", "icon")
+ 
+     def __init__(self, label: str, data: str, style: str = "", icon: str = "") -> None:
+         self.label = label
+         self.data = data
+-        self.style = style
++        self.style = callback_style(data, style)
+         self.icon = icon
+ 
+     def html(self) -> str:
+         if len(self.data.encode("utf-8")) > MAX_CALLBACK:
+             raise ValueError("callback data is too long: " + self.data)
+         style = f' style="{esc(self.style)}"' if self.style else ""
+-        body = ico(self.icon, "") + esc(self.label)
++        icon_part = ico(self.icon, "") if self.icon else ""
++        body = f"{icon_part}{esc(self.label)}"
+         return f'<tg-button type="callback_data"{style} data="{esc(self.data)}">{body}</tg-button>'
+ 
+ 
+@@ -212,11 +269,20 @@ def button(label: str, data: str, style: str = "", icon: str = "") -> Button:
+ 
+ 
+ def link_button(label: str, url: str, icon: str = "link") -> str:
+-    return f'<tg-button type="url" url="{esc(url)}">{ico(icon, "")}{esc(label)}</tg-button>'
++    icon_part = ico(icon, " ") if icon else ""
++    return f'<tg-button type="url" url="{esc(url)}">{icon_part}{esc(label)}</tg-button>'
+ 
+ 
+ def copy_button(label: str, text: str, icon: str = "copy") -> str:
+-    return f'<tg-button type="copy_text" text="{esc(text)}">{ico(icon, "")}{esc(label)}</tg-button>'
++    icon_part = ico(icon, " ") if icon else ""
++    return f'<tg-button type="copy_text" text="{esc(text)}">{icon_part}{esc(label)}</tg-button>'
++
++
++def copy_row(label: str, text: str, icon: str = "copy") -> str:
++    token = str(text or "")
++    if not token or len(token) > 256:
++        return ""
++    return row(copy_button(label, token, icon))
+ 
+ 
+ def inline_button(label: str, query: str, style: str = "", icon: str = "") -> str:
+@@ -225,7 +291,8 @@ def inline_button(label: str, query: str, style: str = "", icon: str = "") -> st
+     The owner types the value there, sees it as a live result and taps it; no /command, no stray reply to guess at.
+     """
+     attr = f' style="{esc(style)}"' if style else ""
+-    return f'<tg-button type="switch_inline_query_current_chat"{attr} query="{esc(query)}">{ico(icon, "")}{esc(label)}</tg-button>'
++    icon_part = ico(icon, " ") if icon else ""
++    return f'<tg-button type="switch_inline_query_current_chat"{attr} query="{esc(query)}">{icon_part}{esc(label)}</tg-button>'
+ 
+ 
+ def input_row(label: str, ident: str, ctx: object = "-", icon: str = "tag") -> str:
+@@ -234,7 +301,7 @@ def input_row(label: str, ident: str, ctx: object = "-", icon: str = "tag") -> s
+ 
+     buttons: list[str] = [inline_button(label, inline.prefill(ident, ctx), icon=icon)]
+     if inline.has_options(ident):
+-        buttons.append(inline_button("pick", inline.list_query(ident, ctx), icon="compass"))
++        buttons.append(inline_button("выбрать", inline.list_query(ident, ctx), icon="compass"))
+     return row(*buttons)
+ 
+ 
+@@ -265,7 +332,8 @@ def screen(
+     icon: str = "",
+ ) -> Rich:
+     root = ScreenRich()
+-    root.add(f"<h2>{ico(icon, '')}{esc(title)}</h2>")
++    icon_part = ico(icon, " ") if icon else ""
++    root.add(f'<h2>{icon_part}<span style="color: {PALETTE["white"]}">{esc(title)}</span></h2>')
+     if subtitle:
+         root.add(f"<p>{subtitle}</p>")
+     for block in blocks:
+@@ -284,7 +352,10 @@ def screen(
+ def table(pairs: Iterable[Any], headers: tuple[str, str] | None = None) -> str:
+     head = ""
+     if headers:
+-        head = f'<tr><th align="center">{esc(headers[0])}</th><th align="center">{esc(headers[1])}</th></tr>'
++        head = (
++            f'<tr><th align="left"><span style="color: {PALETTE["cornflower"]}">{esc(headers[0])}</span></th>'
++            f'<th align="right"><span style="color: {PALETTE["cornflower"]}">{esc(headers[1])}</span></th></tr>'
++        )
+     cells = []
+     for item in pairs:
+         if isinstance(item, (list, tuple)):
+@@ -294,13 +365,29 @@ def table(pairs: Iterable[Any], headers: tuple[str, str] | None = None) -> str:
+             value = values[2] if len(values) >= 3 else values[1]
+         else:
+             icon, key, value = "", str(item), ""
+-        cells.append(f'<tr><td align="center">{ico(icon, "")}{esc(key)}</td><td align="center">{value}</td></tr>')
++        icon_part = ico(icon, " ") if icon else ""
++        cells.append(
++            f'<tr><td align="left">{icon_part}<span style="color: {PALETTE["lavender"]}">{esc(key)}</span></td>'
++            f'<td align="right">{value}</td></tr>'
++        )
+     return f'<table bordered="false" striped="false">{head}{"".join(cells)}</table>'
+ 
+ 
+-def facts(pairs: Iterable[tuple[str, Any]], icon: str = "") -> str:
++def facts(pairs: Iterable[Any], icon: str = "") -> str:
+     """Two-column facts: what it is, and what it says. The everyday building block of a MSE screen."""
+-    return table([(icon, key, value) for key, value in pairs])
++    rows_data = []
++    for item in pairs:
++        if isinstance(item, (list, tuple)):
++            vals = list(item)
++            if len(vals) >= 3:
++                rows_data.append((vals[0], vals[1], vals[2]))
++            elif len(vals) == 2:
++                rows_data.append((icon, vals[0], vals[1]))
++            elif len(vals) == 1:
++                rows_data.append((icon, vals[0], ""))
++        else:
++            rows_data.append((icon, str(item), ""))
++    return table(rows_data)
+ 
+ 
+ def count_buttons(html: str) -> int:
+@@ -311,3 +398,11 @@ def validate(html: str) -> None:
+     total = count_buttons(html)
+     if total > MAX_BUTTONS:
+         raise ValueError(f"too many buttons: {total}")
++
++
++def validate_buttons(html: str) -> None:
++    validate(html)
++
++
++def big(label: str, data: str, style: str = "", icon: str = "") -> str:
++    return row(button(label, data, style, icon), align="left")
+diff --git a/Server/mse-dumps.js b/Server/mse-dumps.js
+index 789efce..9a0841e 100644
+--- a/Server/mse-dumps.js
++++ b/Server/mse-dumps.js
+@@ -28,11 +28,25 @@ function clean(value, deviceKey, depth = 0) {
+   for (const [k,v] of Object.entries(value)) out[k] = (sensitiveInput && /^(value|text)$/i.test(k)) || SECRET_FIELD.test(k) ? '[redacted]' : clean(v, deviceKey, depth + 1);
+   return out;
+ }
++function rotate(dataDir, keep = KEEP) {
++  const dir = path.join(dataDir, 'dumps');
++  try {
++    const files = fs.readdirSync(dir).filter(f => /^[a-f0-9]{32}\.json$/.test(f)).map(f => ({f, t:fs.statSync(path.join(dir,f)).mtimeMs})).sort((a,b)=>b.t-a.t);
++    for (const x of files.slice(keep)) {
++      try { fs.unlinkSync(path.join(dir, x.f)); } catch (_) {}
++    }
++    return Math.max(0, files.length - keep);
++  } catch (e) {
++    if (e.code === 'ENOENT') return 0;
++    throw e;
++  }
++}
+ function store(dataDir, rec, type, dump, deviceKey) {
+   const dir = path.join(dataDir, 'dumps');
+   fs.mkdirSync(dir, {recursive:true, mode:0o700}); fs.chmodSync(dir, 0o700);
+   const id = crypto.randomBytes(16).toString('hex');
+-  const meta = { id, type, at:new Date().toISOString(), moodleId:rec.moodleId, deviceId:rec.deviceId, deviceKeyHash:crypto.createHash('sha256').update(deviceKey).digest('hex') };
++  const identity = (dump && (dump.identity || (dump.question && dump.question.identity) || (dump.protocol && dump.protocol.question_hash))) || null;
++  const meta = { id, type, at:new Date().toISOString(), moodleId:rec.moodleId, deviceId:rec.deviceId, deviceKeyHash:crypto.createHash('sha256').update(deviceKey).digest('hex'), identity };
+   let obj = { ...meta, truncated:!!(dump && dump.clientTruncated), dump:clean(dump, deviceKey) };
+   let bytes = Buffer.from(JSON.stringify(obj,null,2));
+   if (bytes.length > MAX_BYTES) {
+@@ -43,14 +57,13 @@ function store(dataDir, rec, type, dump, deviceKey) {
+     while (bytes.length > MAX_BYTES) { preview = preview.slice(0, Math.floor(preview.length * 0.8)); obj.preview = preview; bytes = Buffer.from(JSON.stringify(obj,null,2)); }
+   }
+   fs.writeFileSync(path.join(dir,id+'.json'), bytes, {mode:0o600, flag:'wx'});
+-  const files = fs.readdirSync(dir).filter(f => /^[a-f0-9]{32}\.json$/.test(f)).map(f => ({f, t:fs.statSync(path.join(dir,f)).mtimeMs})).sort((a,b)=>b.t-a.t);
+-  for (const x of files.slice(KEEP)) fs.unlinkSync(path.join(dir,x.f));
++  rotate(dataDir, KEEP);
+   return { ...meta, truncated:obj.truncated, bytes:bytes.length };
+ }
+ function list(dataDir) {
+   const dir=path.join(dataDir,'dumps');
+   try { return fs.readdirSync(dir).filter(f=>/^[a-f0-9]{32}\.json$/.test(f)).map(f=>{
+-    try { const x=JSON.parse(fs.readFileSync(path.join(dir,f),'utf8')); return {id:x.id, type:x.type, at:x.at, moodleId:x.moodleId, deviceId:x.deviceId, truncated:x.truncated}; }
++    try { const x=JSON.parse(fs.readFileSync(path.join(dir,f),'utf8')); return {id:x.id, type:x.type, at:x.at, moodleId:x.moodleId, deviceId:x.deviceId, identity:x.identity, truncated:x.truncated}; }
+     catch (_) { return null; }
+   }).filter(Boolean).sort((a,b)=>b.at.localeCompare(a.at)).slice(0,10); } catch (e) { if (e.code==='ENOENT') return []; throw e; }
+ }
+@@ -59,4 +72,4 @@ function get(dataDir,id) {
+   try { return JSON.parse(fs.readFileSync(path.join(dataDir,'dumps',id+'.json'),'utf8')); }
+   catch (e) { if (e.code==='ENOENT') return null; throw e; }
+ }
+-module.exports={store,list,get,clean,MAX_BYTES,KEEP};
++module.exports={store,list,get,clean,rotate,MAX_BYTES,KEEP};
 diff --git a/Server/mse-router.js b/Server/mse-router.js
-index 941517b..85149a8 100644
+index 941517b..6e0723f 100644
 --- a/Server/mse-router.js
 +++ b/Server/mse-router.js
 @@ -32,6 +32,7 @@ const fs = require('fs');
@@ -3827,7 +5006,7 @@ index 941517b..85149a8 100644
  const PORT = Number(process.env.MSE_PORT);
  const HOST = process.env.MSE_HOST || '127.0.0.1';
 -const VERSION = '2.8.0';
-+const VERSION = '2.16.0';
++const VERSION = '2.17.0';
  const UPSTREAM_HOST = process.env.MSE_UPSTREAM_HOST || '127.0.0.1';
  const UPSTREAM_PORT = Number(process.env.MSE_UPSTREAM_PORT);
  const UPSTREAM_TLS = String(process.env.MSE_UPSTREAM_TLS || '') === '1';
@@ -4006,7 +5185,7 @@ index 941517b..85149a8 100644
  }
  
  function getCandidateModels(requestedModel) {
-@@ -507,23 +611,129 @@ function extractJson(text) {
+@@ -507,23 +611,152 @@ function extractJson(text) {
    if (!m) return null;
    try { return JSON.parse(m[0]); } catch (e) { return null; }
  }
@@ -4070,6 +5249,8 @@ index 941517b..85149a8 100644
 -    '{"answer": "<verbatim option text>", "confidence": <0..1>, "reason": "<up to 120 characters>"}. ' +
 -    'If there is no correct answer or data is missing, return {"error": "<short reason>"}. Add nothing outside the JSON. ' +
 -    'MANDATORY: Return the EXACT VERBATIM text of the option as listed. Do NOT return numbers, digits, indexes, or letters. Numbering is strictly forbidden.';
+-  let user = 'Question: ' + String(body.question || '').slice(0, 3000) + '\n';
+-  if (options) {
 +  const type = String(body.type || '').toLowerCase();
 +  const isNumeric = /^(numerical|calculated|calculatedsimple)$/.test(type);
 +  const isDdwtos = type === 'ddwtos' || Number(body.placesCount) > 0;
@@ -4084,8 +5265,30 @@ index 941517b..85149a8 100644
 +    system += ' MANDATORY: For choice questions, return the EXACT VERBATIM text of the chosen option as listed. Do NOT prefix with option numbers or index numbers.';
 +  }
 +
-   let user = 'Question: ' + String(body.question || '').slice(0, 3000) + '\n';
--  if (options) {
++  let contextLine = '';
++  if (body.context && typeof body.context === 'object') {
++    const parts = [];
++    if (body.context.course && String(body.context.course).trim()) {
++      parts.push('Course: ' + String(body.context.course).trim().slice(0, 150));
++    }
++    if (body.context.quiz && String(body.context.quiz).trim()) {
++      parts.push('Quiz: ' + String(body.context.quiz).trim().slice(0, 150));
++    }
++    if (Array.isArray(body.context.headings) && body.context.headings.length) {
++      const validHeadings = body.context.headings
++        .map((h) => String(h || '').trim())
++        .filter((h) => h && h !== body.context.course && h !== body.context.quiz)
++        .slice(0, 2);
++      if (validHeadings.length) {
++        parts.push(validHeadings.join(' · ').slice(0, 200));
++      }
++    }
++    if (parts.length) {
++      contextLine = parts.join(' · ') + '\n';
++    }
++  }
++
++  let user = (contextLine ? contextLine : '') + 'Question: ' + String(body.question || '').slice(0, 3000) + '\n';
 +  if (Array.isArray(body.fields) && body.fields.length > 1) {
 +    if (isMatch) {
 +      user += 'This is a MATCHING question with ' + body.fields.length + ' items to match:\n';
@@ -4147,7 +5350,7 @@ index 941517b..85149a8 100644
    const images = Array.isArray(body.image) ? body.image : [];
    if (images.length) {
      const content = [];
-@@ -540,7 +750,7 @@ function buildAgentPrompt(body) {
+@@ -540,7 +773,7 @@ function buildAgentPrompt(body) {
    return [{ role: 'system', content: system }, { role: 'user', content: user }];
  }
  
@@ -4156,7 +5359,7 @@ index 941517b..85149a8 100644
    return new Promise((resolve) => {
      const url = new URL(CFG.upstreamUrl + pathname);
      const lib = url.protocol === 'https:' ? https : http;
-@@ -561,35 +771,57 @@ function upstreamJson(method, pathname, payload, onContent) {
+@@ -561,35 +794,57 @@ function upstreamJson(method, pathname, payload, onContent) {
      }
      const req = lib.request(reqOpts, (up) => {
        const streaming = onContent && /text\/event-stream/i.test(String(up.headers['content-type'] || ''));
@@ -4226,7 +5429,7 @@ index 941517b..85149a8 100644
      req.on('timeout', () => req.destroy(new Error('the model did not answer in time')));
      req.on('error', (e) => finish({ status: 0, text: '', error: e.message }));
      if (body) req.write(body);
-@@ -612,27 +844,68 @@ async function handleAgent(req, res, rec) {
+@@ -612,27 +867,68 @@ async function handleAgent(req, res, rec) {
      serverLog('warn', 'agent_bad_request', 'question is required', { deviceId: rec.deviceId });
      return oaiError(req, res, 400, 'question is required', 'bad_request');
    }
@@ -4304,7 +5507,7 @@ index 941517b..85149a8 100644
    const started = now();
    rec.requests = (rec.requests || 0) + 1;
    rec.quotaUsed = (rec.quotaUsed || 0) + 1;
-@@ -648,7 +921,11 @@ async function handleAgent(req, res, rec) {
+@@ -648,7 +944,11 @@ async function handleAgent(req, res, rec) {
    for (let ci = 0; ci < candidateModels.length; ci++) {
      chosenModel = candidateModels[ci];
      payload.model = chosenModel;
@@ -4317,7 +5520,7 @@ index 941517b..85149a8 100644
      if (up && up.status === 503 && ci + 1 < candidateModels.length) {
        serverLog('warn', 'model_503', 'model ' + chosenModel + ' 503 -> fallback to ' + candidateModels[ci + 1], { deviceId: rec.deviceId });
        note('agent model ' + chosenModel + ' 503 → fallback to ' + candidateModels[ci + 1], rec);
-@@ -709,8 +986,37 @@ async function handleAgent(req, res, rec) {
+@@ -709,8 +1009,37 @@ async function handleAgent(req, res, rec) {
      serverLog('warn', 'agent_error', String(answerObj.error).slice(0, 100), { deviceId: rec.deviceId });
      return reply(200, { ok: false, code: 'agent_error', ms, message: String(answerObj.error).slice(0, 160) });
    }
@@ -4357,7 +5560,7 @@ index 941517b..85149a8 100644
      serverLog('warn', 'agent_error', 'no option picked', { deviceId: rec.deviceId });
      return reply(200, { ok: false, code: 'agent_error', ms, message: 'the agent did not pick an option' });
    }
-@@ -719,57 +1025,91 @@ async function handleAgent(req, res, rec) {
+@@ -719,57 +1048,91 @@ async function handleAgent(req, res, rec) {
      serverLog('warn', 'agent_no_image_refusal', 'model claimed no image was provided', { deviceId: rec.deviceId, model: chosenModel });
      return reply(200, { ok: false, code: 'agent_error', ms, message: 'the model reported no image was provided' });
    }
@@ -4396,15 +5599,15 @@ index 941517b..85149a8 100644
 +      cleanPart = cleanPart.replace(/^\d+[\.\)\:\-]\s*/, '').trim();
 +      if (cleanPart.indexOf(':') >= 0) {
 +        cleanPart = cleanPart.split(':').pop().trim();
-+      }
+       }
+-      return [];
 +      if (cleanPart.indexOf('->') >= 0 || cleanPart.indexOf('→') >= 0) {
 +        cleanPart = cleanPart.split(/->|→/).pop().trim();
 +      }
 +      const f = body.fields[i];
 +      if (f && f.kind === 'select' && Array.isArray(f.options)) {
 +        return matchOption(cleanPart, f.options);
-       }
--      return [];
++      }
 +      if (f && f.kind === 'place' && options.length) {
 +        return matchOption(cleanPart, options);
 +      }
@@ -4482,7 +5685,7 @@ index 941517b..85149a8 100644
    });
  }
  
-@@ -811,6 +1151,7 @@ async function handleAdmin(req, res, url) {
+@@ -811,6 +1174,7 @@ async function handleAdmin(req, res, url) {
        model: CFG.model,
        models: CFG.models, modelsCount: CFG.models.length, modelsSource: CFG.modelsSource,
        quota: CFG.dailyQuota,
@@ -4490,7 +5693,7 @@ index 941517b..85149a8 100644
        allow: state.allow,
        devices: Object.values(state.devices).map(publicDevice),
        log: state.log.slice(-50)
-@@ -831,7 +1172,15 @@ async function handleAdmin(req, res, url) {
+@@ -831,7 +1195,15 @@ async function handleAdmin(req, res, url) {
      if (!state.allow.some((a) => String(a.moodleId) === moodleId)) {
        state.allow.push({ moodleId, name: String(body.name || '').trim().slice(0, 120), added: now() });
      }
@@ -4507,7 +5710,7 @@ index 941517b..85149a8 100644
      saveState();
      note('allow ' + moodleId);
      return send(req, res, 200, { ok: true, allow: state.allow });
-@@ -841,22 +1190,78 @@ async function handleAdmin(req, res, url) {
+@@ -841,22 +1213,78 @@ async function handleAdmin(req, res, url) {
      const rec = state.devices[deviceId];
      if (!rec) return oaiError(req, res, 404, 'no such device', 'no_device');
      const revoke = url.pathname === '/admin/revoke';
@@ -4594,7 +5797,7 @@ index 941517b..85149a8 100644
      saveState();
      note('disallow ' + moodleId);
      return send(req, res, 200, { ok: true, allow: state.allow });
-@@ -887,6 +1292,15 @@ async function handleAdmin(req, res, url) {
+@@ -887,6 +1315,15 @@ async function handleAdmin(req, res, url) {
      note('quota ' + CFG.dailyQuota);
      return send(req, res, 200, { ok: true, quota: CFG.dailyQuota });
    }
@@ -4610,7 +5813,7 @@ index 941517b..85149a8 100644
    return oaiError(req, res, 404, 'no such admin endpoint', 'not_found');
  }
  
-@@ -898,15 +1312,22 @@ const handler = async (req, res) => {
+@@ -898,15 +1335,22 @@ const handler = async (req, res) => {
    try {
      if (url.pathname === '/health' || url.pathname === '/') {
        res.setHeader('cache-control', 'no-store');
@@ -4641,7 +5844,7 @@ index 941517b..85149a8 100644
        });
      }
      if (url.pathname.startsWith('/admin/')) return await handleAdmin(req, res, url);
-@@ -915,10 +1336,15 @@ const handler = async (req, res) => {
+@@ -915,10 +1359,15 @@ const handler = async (req, res) => {
        if (!body) return oaiError(req, res, 400, 'body must be JSON', 'bad_json');
        const r = registerDevice(body);
        if (r.error) return oaiError(req, res, 400, r.error, 'bad_register');
@@ -4661,7 +5864,7 @@ index 941517b..85149a8 100644
            ? 'the key is live: use it as the api key of any OpenAI-compatible client'
            : 'waiting for the owner: Moodle id ' + r.device.moodleId + ' must be allowed (/admin/allow)'
        });
-@@ -927,17 +1353,75 @@ const handler = async (req, res) => {
+@@ -927,17 +1376,75 @@ const handler = async (req, res) => {
        const rec = deviceByKey(keyOf(req));
        if (!rec) return oaiError(req, res, 401, 'unknown key: register the device first', 'invalid_key');
        rec.seen = now(); saveState();
@@ -4745,7 +5948,7 @@ index 941517b..85149a8 100644
        const ids = CFG.models.length ? CFG.models : (CFG.model ? [CFG.model] : []);
        return send(req, res, 200, { object: 'list', data: ids.map((id) => ({ id, object: 'model', created: 1700000000, owned_by: 'backend' })) });
      }
-@@ -949,19 +1433,38 @@ const handler = async (req, res) => {
+@@ -949,19 +1456,39 @@ const handler = async (req, res) => {
          serverLog('warn', 'invalid_key', 'dump rejected: unknown key', { ip: req.socket && req.socket.remoteAddress });
          return oaiError(req, res, 401, 'unknown key', 'invalid_key');
        }
@@ -4780,23 +5983,24 @@ index 941517b..85149a8 100644
 +        moodleId: rec.moodleId,
 +        type: body.type,
 +        dumpId: meta.id,
++        identity: meta.identity,
 +        qtype,
 +        is_known_layer: isKnown
 +      });
        return send(req, res, 201, {ok:true, id:meta.id, truncated:meta.truncated});
      }
      if (url.pathname === '/mse/v1/agent' && req.method === 'POST') {
-@@ -1035,4 +1538,4 @@ if (require.main === module) {
+@@ -1035,4 +1562,4 @@ if (require.main === module) {
    console.log('  state     :', STATE_FILE);
    });
  }
 -module.exports = { server, CFG, state: () => state, deviceIdOf, registerDevice, deviceByKey, ADMIN_TOKEN, handler, refreshModels, get modelsReady() { return modelsReady; }, handleAgent };
 +module.exports = { VERSION, server, CFG, state: () => state, deviceIdOf, registerDevice, deviceByKey, ADMIN_TOKEN, handler, refreshModels, get modelsReady() { return modelsReady; }, handleAgent, buildAgentPrompt };
 diff --git a/Server/mse-server.js b/Server/mse-server.js
-index 1359b14..12c1aae 100644
+index 1359b14..aa9cdb1 100644
 --- a/Server/mse-server.js
 +++ b/Server/mse-server.js
-@@ -350,16 +350,101 @@ function extractJson(text) {
+@@ -350,16 +350,125 @@ function extractJson(text) {
    if (!m) return null;
    try { return JSON.parse(m[0]); } catch (e) { return null; }
  }
@@ -4867,13 +6071,38 @@ index 1359b14..12c1aae 100644
      'If there is no correct option or the data is missing, return {"error": "<short reason>"}. ' +
 -    'Add nothing outside the JSON. ' +
 -    'MANDATORY: Return the EXACT VERBATIM text of the option as listed. Do NOT return numbers, digits, indexes, or letters. Numbering is strictly forbidden.';
+-  var user = 'Question: ' + String(body.question || '').slice(0, 3000) + '\n';
+-  if (options) user += 'Options (pick exactly one; return exact verbatim text, numbers forbidden):\n' + options + '\n';
+-  if (body.multiple) user += 'Several may be correct: list them separated by "|" in answer (verbatim text only, no numbers).\n';
 +    'Add nothing outside the JSON.';
 +  if (options && !isDdwtos) {
 +    system += ' MANDATORY: For choice questions, return the EXACT VERBATIM text of the option as listed. Do NOT prefix with option numbers or index numbers.';
 +  }
-   var user = 'Question: ' + String(body.question || '').slice(0, 3000) + '\n';
--  if (options) user += 'Options (pick exactly one; return exact verbatim text, numbers forbidden):\n' + options + '\n';
--  if (body.multiple) user += 'Several may be correct: list them separated by "|" in answer (verbatim text only, no numbers).\n';
++
++  var contextLine = '';
++  if (body.context && typeof body.context === 'object') {
++    var parts = [];
++    if (body.context.course && String(body.context.course).trim()) {
++      parts.push('Course: ' + String(body.context.course).trim().slice(0, 150));
++    }
++    if (body.context.quiz && String(body.context.quiz).trim()) {
++      parts.push('Quiz: ' + String(body.context.quiz).trim().slice(0, 150));
++    }
++    if (Array.isArray(body.context.headings) && body.context.headings.length) {
++      var validHeadings = body.context.headings
++        .map(function (h) { return String(h || '').trim(); })
++        .filter(function (h) { return h && h !== body.context.course && h !== body.context.quiz; })
++        .slice(0, 2);
++      if (validHeadings.length) {
++        parts.push(validHeadings.join(' · ').slice(0, 200));
++      }
++    }
++    if (parts.length) {
++      contextLine = parts.join(' · ') + '\n';
++    }
++  }
++
++  var user = (contextLine ? contextLine : '') + 'Question: ' + String(body.question || '').slice(0, 3000) + '\n';
 +  if (Array.isArray(body.fields) && body.fields.length > 1) {
 +    user += 'This question has ' + body.fields.length + ' inputs in order from left to right, joined by |:\n';
 +    body.fields.forEach(function (f, i) {
@@ -4903,7 +6132,7 @@ index 1359b14..12c1aae 100644
    if (body.image) user += 'The question has an image attached, but it was not passed as text.\n';
    return [{ role: 'system', content: system }, { role: 'user', content: user }];
  }
-@@ -415,18 +500,45 @@ async function handleAgent(req, res) {
+@@ -415,18 +524,45 @@ async function handleAgent(req, res) {
    if (answerObj.error) {
      return send(req, res, 200, { ok: false, code: 'agent_error', ms, message: String(answerObj.error).slice(0, 160) });
    }
@@ -4959,6 +6188,12 @@ index 1359b14..12c1aae 100644
    }
    return send(req, res, 200, {
      ok: true, code: 'ok', ms, answer: picked || answer,
+@@ -553,4 +689,4 @@ if (require.main === module) {
+   });
+ }
+ 
+-module.exports = { server, CFG, state: () => state, deviceIdOf, registerDevice, deviceByKey, ADMIN_TOKEN, handleAgent };
++module.exports = { server, CFG, state: () => state, deviceIdOf, registerDevice, deviceByKey, ADMIN_TOKEN, handleAgent, buildAgentPrompt };
 diff --git a/Server/stack/install.sh b/Server/stack/install.sh
 index 9c2e604..08e47fa 100644
 --- a/Server/stack/install.sh
@@ -5908,7 +7143,7 @@ index ac36ced..39f22e3 100644
  }
  main "$@"
 diff --git a/Server/stack/mse_setup.py b/Server/stack/mse_setup.py
-index b237293..6877bb1 100644
+index b237293..a9dded2 100644
 --- a/Server/stack/mse_setup.py
 +++ b/Server/stack/mse_setup.py
 @@ -1112,7 +1112,7 @@ class Field:
@@ -6017,7 +7252,7 @@ index b237293..6877bb1 100644
 -                RadioOption("off", "Turn off", "Turn funnel/serve off, keep the node in the tailnet"),
 -                RadioOption("status", "Status", "Show the mode, the address and the ip"),
 +                RadioOption("cf_named", "Cloudflared (Named Tunnel — постоянный)", "Персональный tunnel через Cloudflare-аккаунт: постоянный домен", "stable"),
-+                RadioOption("cf_quick", "Cloudflared (Quick Tunnel — временный)", "Быстрый старт на *.trycloudflare.com (адрес временный, сменится при рестарте)", "quick"),
++                RadioOption("cf", "Cloudflared (Quick Tunnel — временный)", "Быстрый старт на *.trycloudflare.com (адрес временный, сменится при рестарте)", "quick"),
 +                RadioOption("ts", "Tailscale (Funnel — ts.net)", "Persistent HTTPS *.ts.net address (prompts for auth key on demand)", "stable"),
 +                RadioOption("doctor", "Tunnel Doctor & Diagnostics", "Проверка DNS, 443 latency, соответствия портов, логов дропов edge-кэша", "doctor"),
 +                RadioOption("off", "Turn off Tunnel", "Stop the active tunnel process or funnel", "safe"),
@@ -6277,13 +7512,13 @@ index b237293..6877bb1 100644
      args = list(sys.argv[1:] if argv is None else argv)
      allowed = {"--status", "--version", "--help", "-h"}
 diff --git a/Storage/artifacts/build-report.json b/Storage/artifacts/build-report.json
-index 40706a0..47b8daa 100644
+index 40706a0..28e26b0 100644
 --- a/Storage/artifacts/build-report.json
 +++ b/Storage/artifacts/build-report.json
 @@ -1,5 +1,5 @@
  {
 -  "version": "2.8.0",
-+  "version": "2.16.0",
++  "version": "2.17.0",
    "brand": "MSE",
    "base": "2.22.0",
    "bundles": {
@@ -6293,8 +7528,8 @@ index 40706a0..47b8daa 100644
      "mse-ui": {
 -      "bytes": 90587,
 -      "sha256": "9448cd3f07b904e927946a1c2a571015e99b66a2262a570761c665909daad279",
-+      "bytes": 139707,
-+      "sha256": "e327b2b0367d210c63d949c84dde751c5fd65bc46ded6f8160d9cdf350885b29",
++      "bytes": 140111,
++      "sha256": "b7b4a61173105db62fef0fb15a33f7b8d16c2f783d6ca5d0d4b9594140e64d1f",
        "sanitizer": {
 -        "comments": 80,
 -        "strings": 3,
@@ -6312,8 +7547,8 @@ index 40706a0..47b8daa 100644
      "mse-bridge": {
 -      "bytes": 27664,
 -      "sha256": "557dd575a3e09e32b57dbc59174015311b95f65a40f7b288e275954d64ac5cc7",
-+      "bytes": 47207,
-+      "sha256": "65515f87fe21bf277d995cce1928b39b2864d767dfc9d1baa3e89a83f0d262e9",
++      "bytes": 47773,
++      "sha256": "6d8e063abc280361b083fe9dbc00074356e716e9ccd9dfac5dcb2eebebe6c5f6",
        "sanitizer": {
 -        "comments": 28,
 -        "strings": 3,
@@ -6332,19 +7567,19 @@ index 40706a0..47b8daa 100644
      "headers": 1,
      "requires": 0,
 -    "bytes": 1646595
-+    "bytes": 1715212
++    "bytes": 1716182
    },
    "userscript": {
      "file": "Storage/artifacts/mse.user.js",
 -    "bytes": 1650793,
 -    "sha256": "9623fc6dd11d1d327415683479da407af45ba4c58ad56ce1405b3fcc82ac4c08"
-+    "bytes": 1719311,
-+    "sha256": "ffdcb71e4241788ee4014c7493be570ee6712162846af54c801fe2344aae6070"
++    "bytes": 1720292,
++    "sha256": "bc5bdc0f54ef096edb2c0eefe9a956431485cdbdb058b4de3eb6dc31196ae930"
    },
    "sanitizer": {
      "comments": 68,
 diff --git a/Storage/artifacts/mse.user.js b/Storage/artifacts/mse.user.js
-index 2f684ea..3ee97a0 100644
+index 2f684ea..ba8ed34 100644
 --- a/Storage/artifacts/mse.user.js
 +++ b/Storage/artifacts/mse.user.js
 @@ -1,8 +1,7 @@
@@ -6353,7 +7588,7 @@ index 2f684ea..3ee97a0 100644
 -// @name:ru      MSE — Moodle Solver Extension
  // @namespace    https://github.com/mse
 -// @version      2.8.0
-+// @version      2.16.0
++// @version      2.17.0
  // @description  Answers and hints for Moodle quizzes, with a draggable MSE button, a built-in traffic sniffer and the id of the signed-in user.
  // @description Answers and hints for Moodle quizzes: the MSE button, a built-in traffic sniffer and the id of the signed-in user.
  // @author       MSE
@@ -6972,13 +8207,23 @@ index 2f684ea..3ee97a0 100644
      },
  
       
-@@ -2278,23 +2718,33 @@ var __ssW=window,__msePageWindow=window;
+@@ -2275,26 +2715,43 @@ var __ssW=window,__msePageWindow=window;
+         type: String(payload.type || ''),
+         options: (payload.options || []).slice(0, 20).map(function (o) { return String(o).slice(0, 300); }),
+         multiple: !!payload.multiple,
++        fields: Array.isArray(payload.fields) ? payload.fields : null,
++        placesCount: Number(payload.placesCount) || 0,
          selects: Array.isArray(payload.selects) ? payload.selects : [],
          textCount: Number(payload.textCount) || 0,
          image: payload.image || null,
 -        prior: payload.prior || null
 +        prior: payload.prior || null,
-+        moodleId: payload.moodleId || null
++        moodleId: payload.moodleId || null,
++        context: (payload.context && typeof payload.context === 'object') ? {
++          course: payload.context.course ? String(payload.context.course).slice(0, 200) : null,
++          quiz: payload.context.quiz ? String(payload.context.quiz).slice(0, 200) : null,
++          headings: Array.isArray(payload.context.headings) ? payload.context.headings.slice(0, 5).map(function (h) { return String(h).slice(0, 150); }) : []
++        } : null
        };
 +      var timeoutMs = Number(payload.timeoutMs || CONFIG.agentTimeoutMs || 120000);
        var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
@@ -7011,7 +8256,7 @@ index 2f684ea..3ee97a0 100644
                if (line.indexOf('event:') === 0) name = line.slice(6).trim();
                if (line.indexOf('data:') === 0) data.push(line.slice(5).trim());
              });
-@@ -2316,7 +2766,24 @@ var __ssW=window,__msePageWindow=window;
+@@ -2316,7 +2773,24 @@ var __ssW=window,__msePageWindow=window;
          }
          return r.text().then(function (raw) {
            var j = null;
@@ -7037,7 +8282,7 @@ index 2f684ea..3ee97a0 100644
            record.response = { status: r.status, json: j, body: j === null ? raw : undefined };
            return { status: r.status, j: j, retryAfter: Number(r.headers.get('retry-after') || 0) };
          });
-@@ -2331,11 +2798,15 @@ var __ssW=window,__msePageWindow=window;
+@@ -2331,11 +2805,15 @@ var __ssW=window,__msePageWindow=window;
            return { ok: false, code: 'rate_limited', ms: ms, retryAfter: j.retry_after || res.retryAfter || 5, message: 'agent is busy, at the limit' };
          }
          if (!j.ok) return { ok: false, code: j.code || 'agent_error', ms: ms, message: j.message || ('the gateway answered ' + res.status) };
@@ -7054,7 +8299,7 @@ index 2f684ea..3ee97a0 100644
        });
      },
      debugEnabled: function () { return lsGet('mse.debug.enabled') === '1'; },
-@@ -2353,12 +2824,24 @@ var __ssW=window,__msePageWindow=window;
+@@ -2353,12 +2831,24 @@ var __ssW=window,__msePageWindow=window;
        var safe = redactDump(dump, key, 0, secrets);
        var json = JSON.stringify(safe);
        if (json.length > 2000000) safe = {clientTruncated:true, preview:json.slice(0,160000)};
@@ -7085,7 +8330,7 @@ index 2f684ea..3ee97a0 100644
      },
      snifAgent: function () { return lastAgentRequest; },
  
-@@ -2369,37 +2852,53 @@ var __ssW=window,__msePageWindow=window;
+@@ -2369,37 +2859,53 @@ var __ssW=window,__msePageWindow=window;
        if (!url) return Promise.reject(new Error('gateway address is not set'));
         
        var body = { stream: !!onChunk, messages: [{ role: 'user', content: String(text || 'ping') }] };
@@ -7162,7 +8407,7 @@ index 2f684ea..3ee97a0 100644
        });
      },
  
-@@ -2421,7 +2920,8 @@ var __ssW=window,__msePageWindow=window;
+@@ -2421,7 +2927,8 @@ var __ssW=window,__msePageWindow=window;
          registered: !!this.meta(),
          meta: this.meta()
        };
@@ -7172,7 +8417,7 @@ index 2f684ea..3ee97a0 100644
    };
  
    function legacyCopy(text) {
-@@ -3633,9 +4133,8 @@ var __ssW=window,__msePageWindow=window;
+@@ -3633,9 +4140,8 @@ var __ssW=window,__msePageWindow=window;
  
    var CONFIG = Object.assign({
      brand: 'MSE',
@@ -7184,7 +8429,7 @@ index 2f684ea..3ee97a0 100644
      posKey: 'mse.pos',
      logKey: 'mse.log',
      width: 300,
-@@ -3644,7 +4143,7 @@ var __ssW=window,__msePageWindow=window;
+@@ -3644,7 +4150,7 @@ var __ssW=window,__msePageWindow=window;
    }, (typeof __MSE_CONFIG__ === 'object' && __MSE_CONFIG__) || {});
  
     
@@ -7193,7 +8438,7 @@ index 2f684ea..3ee97a0 100644
  
     
     
-@@ -3655,25 +4154,48 @@ var __ssW=window,__msePageWindow=window;
+@@ -3655,25 +4161,48 @@ var __ssW=window,__msePageWindow=window;
      shortanswer: { label: 'short answer', kind: 'text' },
      numerical: { label: 'number', kind: 'text' },
      match: { label: 'matching', kind: 'select' },
@@ -7245,7 +8490,7 @@ index 2f684ea..3ee97a0 100644
    function boot() {
      var win = window;
      var doc = document;
-@@ -3691,7 +4213,9 @@ var __ssW=window,__msePageWindow=window;
+@@ -3691,7 +4220,9 @@ var __ssW=window,__msePageWindow=window;
      }
      function norm(s) {
        return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase()
@@ -7256,7 +8501,7 @@ index 2f684ea..3ee97a0 100644
      }
  
       
-@@ -3700,6 +4224,10 @@ var __ssW=window,__msePageWindow=window;
+@@ -3700,6 +4231,10 @@ var __ssW=window,__msePageWindow=window;
      function logAdd(kind, ok, text, extra) {
        var line = { t: Date.now(), kind: kind, ok: ok, text: String(text || '') };
        if (extra && extra.ms != null) line.ms = extra.ms;
@@ -7267,7 +8512,7 @@ index 2f684ea..3ee97a0 100644
        log.push(line);
        if (log.length > 120) log.splice(0, log.length - 120);
        ls.set(CONFIG.logKey, JSON.stringify(log));
-@@ -3729,19 +4257,17 @@ var __ssW=window,__msePageWindow=window;
+@@ -3729,19 +4264,17 @@ var __ssW=window,__msePageWindow=window;
        return s;
      }
      function learnedKey() { return 'mse.id.' + String(win.location.host); }
@@ -7289,7 +8534,7 @@ index 2f684ea..3ee97a0 100644
        }
         
        var candidates = [];
-@@ -3801,11 +4327,7 @@ var __ssW=window,__msePageWindow=window;
+@@ -3801,11 +4334,7 @@ var __ssW=window,__msePageWindow=window;
          var kept = ls.get(learnedKey() + '.name', null);
          if (kept) { out.name = kept; out.nameSource = 'remembered'; }
        }
@@ -7302,7 +8547,7 @@ index 2f684ea..3ee97a0 100644
        return out;
      }
  
-@@ -3879,11 +4401,42 @@ var __ssW=window,__msePageWindow=window;
+@@ -3879,11 +4408,42 @@ var __ssW=window,__msePageWindow=window;
      var LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'];
  
       
@@ -7349,7 +8594,7 @@ index 2f684ea..3ee97a0 100644
          n = n + (c << 5) - c;
        }
        return n;
-@@ -3906,7 +4459,7 @@ var __ssW=window,__msePageWindow=window;
+@@ -3906,7 +4466,7 @@ var __ssW=window,__msePageWindow=window;
        if (!node && input.id) node = doc.querySelector('label[for="' + input.id + '"]');
        if (!node) node = input.closest('label');
        if (!node) {
@@ -7358,7 +8603,7 @@ index 2f684ea..3ee97a0 100644
          node = holder && (holder.querySelector('[data-region="answer-label"], label') || holder);
        }
        if (!node) return String(input.getAttribute('value') || '');
-@@ -3916,7 +4469,12 @@ var __ssW=window,__msePageWindow=window;
+@@ -3916,7 +4476,12 @@ var __ssW=window,__msePageWindow=window;
        Array.prototype.forEach.call(copy.querySelectorAll('.answernumber, .accesshide'), function (x) {
          if (x.parentNode) x.parentNode.removeChild(x);
        });
@@ -7372,7 +8617,7 @@ index 2f684ea..3ee97a0 100644
      }
      function typeOf(block) {
        var cls = String(block.className || '').split(/\s+/);
-@@ -3934,19 +4492,112 @@ var __ssW=window,__msePageWindow=window;
+@@ -3934,19 +4499,112 @@ var __ssW=window,__msePageWindow=window;
          if (m) return m[1];
        }
        var m2 = /^question-(\d+)-/.exec(block.id || '');
@@ -7488,7 +8733,7 @@ index 2f684ea..3ee97a0 100644
        var q = {
          node: block,
          text: text,
-@@ -3955,45 +4606,86 @@ var __ssW=window,__msePageWindow=window;
+@@ -3955,45 +4613,86 @@ var __ssW=window,__msePageWindow=window;
          kind: (TYPE_INFO[type] || {}).kind || null,
          supported: !!TYPE_INFO[type],
          unsupported: UNSUPPORTED[type] || null,
@@ -7595,7 +8840,7 @@ index 2f684ea..3ee97a0 100644
        return q;
      }
  
-@@ -4026,7 +4718,7 @@ var __ssW=window,__msePageWindow=window;
+@@ -4026,7 +4725,7 @@ var __ssW=window,__msePageWindow=window;
      function attemptMeta() {
        var meta = { host: String(win.location.host), courseId: null, quizId: null, attemptId: null, moodleId: null, missing: [] };
        var id = identity();
@@ -7604,10 +8849,11 @@ index 2f684ea..3ee97a0 100644
        if (id.id) meta.moodleId = id.id;
        var bodyCls = (doc.body && doc.body.className) || '';
        var bodyId = (doc.body && doc.body.id) || '';
-@@ -4072,178 +4764,439 @@ var __ssW=window,__msePageWindow=window;
+@@ -4071,179 +4770,492 @@ var __ssW=window,__msePageWindow=window;
+       return meta;
      }
  
-      
+-     
 -    function serviceUrl(q, meta) {
 -      var params = [
 -        'client=' + encodeURIComponent(CONFIG.client),
@@ -7622,7 +8868,11 @@ index 2f684ea..3ee97a0 100644
 -      if (q.questionId) params.push('questionId=' + encodeURIComponent(q.questionId));
 -      return CONFIG.apiBase.replace(/\x2F$/, '') + '/v2/quiz/solution?' + params.join('&');
 -    }
--
++    function pageContext() {
++      var course = null;
++      var quiz = null;
++      var headings = [];
+ 
 -     
 -    var lastSyncRequest = null;
 -    function fetchSolution(q, meta) {
@@ -7631,30 +8881,14 @@ index 2f684ea..3ee97a0 100644
 -        var why = missingSentence(meta);
 -        logAdd('answers', false, why + ' — request not sent');
 -        return Promise.reject(new Error(why));
-+    var ANSWER_CACHE_KEY = 'mse.answers.cache';
-+    function getAnswerCache(identity) {
-+      if (!identity) return null;
-+      try {
-+        var raw = ls.get(ANSWER_CACHE_KEY, null);
-+        if (!raw) return null;
-+        var all = JSON.parse(raw);
-+        return all && all[identity] ? all[identity] : null;
-+      } catch (_) {
-+        return null;
-       }
+-      }
 -      var url = serviceUrl(q, meta);
 -      var params = {};
-+    }
-+    function saveAnswerCache(identity, data) {
-+      if (!identity || !data) return;
        try {
 -        new URL(url).searchParams.forEach(function (value, key) { params[key] = value; });
-+        var raw = ls.get(ANSWER_CACHE_KEY, null);
-+        var all = raw ? JSON.parse(raw) : {};
-+        all[identity] = { answer: data.answer, model: data.model || null, ts: Date.now() };
-+        var keys = Object.keys(all);
-+        if (keys.length > 100) delete all[keys[0]];
-+        ls.set(ANSWER_CACHE_KEY, JSON.stringify(all));
++        headings = Array.prototype.map.call(doc.querySelectorAll('h1, h2, h3'), function (n) {
++          return (n.textContent || '').trim();
++        }).filter(Boolean).slice(0, 5);
        } catch (_) {}
 -      var record = { questionIdentity: q.identity, request: { method: 'GET', url: url, params: params }, response: null };
 -      lastSyncRequest = record;
@@ -7667,7 +8901,6 @@ index 2f684ea..3ee97a0 100644
 -          reject(new Error('база не ответила'));
 -        }, 10000);
 -      });
-+    }
  
 -      var fetchPromise = fetch(url, {
 -        method: 'GET',
@@ -7685,6 +8918,126 @@ index 2f684ea..3ee97a0 100644
 -          return r.text().then(function (body) {
 -            logAdd('answers', false, 'database 400 · check page data', { ms: ms });
 -            throw new Error('answer database: 400 — ' + String(body || '').slice(0, 120));
+-          });
++      try {
++        var cl = doc.querySelector('.breadcrumb a[href*="/course/view.php"], a[href*="/course/view.php"]');
++        if (cl && cl.textContent) course = cl.textContent.trim();
++        if (!course) {
++          var header = doc.querySelector('.page-header-headings h1, .page-header-headings h2, .header-title');
++          if (header && header.textContent) course = header.textContent.trim();
+         }
+-        if (!r.ok) {
+-          logAdd('answers', false, 'answer database: ' + r.status, { ms: ms });
+-          throw new Error('answer database: ' + r.status);
++        if (!course && doc.title) {
++          var parts = doc.title.split(/[:|·•—–-]/).map(function (s) { return s.trim(); }).filter(Boolean);
++          if (parts.length > 1) {
++            course = parts[parts.length - 1];
++          } else if (parts.length === 1) {
++            course = parts[0];
++          }
+         }
+-        return r.json().then(function (json) {
+-          logAdd('answers', true, 'answer database: ' + (Array.isArray(json) ? json.length : 0) + ' records', { ms: ms });
+-          return json;
+-        });
+-      }, function (e) {
+-        if (timer) { win.clearTimeout(timer); timer = null; }
+-        var isTimeout = e && (e.name === 'AbortError' || e.message === 'база не ответила');
+-        var errText = isTimeout ? 'база не ответила' : 'no connection to the answer database';
+-        record.response = { error: isTimeout ? 'timeout' : ((e && e.name) || 'network') };
+-        debugTraffic(record);
+-        logAdd('answers', false, isTimeout ? 'база не ответила' : ('database offline: ' + ((e && e.message) || 'network')), { ms: Date.now() - started });
+-        throw new Error(errText);
+-      });
++      } catch (_) {}
++
++      try {
++        var ql = doc.querySelector('.breadcrumb a[href*="/mod/quiz/view.php"], a[href*="/mod/quiz/view.php"]');
++        if (ql && ql.textContent) quiz = ql.textContent.trim();
++        if (!quiz) {
++          var qh = doc.querySelector('h1, h2');
++          if (qh && qh.textContent && qh.textContent.trim() !== course) {
++            quiz = qh.textContent.trim();
++          }
++        }
++        if (!quiz && doc.title) {
++          var tParts = doc.title.split(/[:|·•—–-]/).map(function (s) { return s.trim(); }).filter(Boolean);
++          if (tParts.length > 1) {
++            quiz = tParts[0];
++          }
++        }
++      } catch (_) {}
+ 
+-      return Promise.race([fetchPromise, timeoutPromise]).catch(function (e) {
+-        if (timer) { win.clearTimeout(timer); timer = null; }
+-        var isTimeout = e && (e.name === 'AbortError' || e.message === 'база не ответила');
+-        if (isTimeout) throw new Error('база не ответила');
+-        throw e;
+-      });
+-    }
+-    function nameOfParam(k) {
+       return {
+-        courseId: 'course',
+-        quizId: 'quiz',
+-        attemptId: 'attempt',
+-        moodleId: 'user id'
+-      }[k] || k;
++        course: course || null,
++        quiz: quiz || null,
++        headings: headings
++      };
+     }
++
+      
+-    function missingSentence(meta) {
+-      var names = meta.missing.map(nameOfParam).join(', ');
+-      return 'page data missing: ' + names;
++    var ANSWER_CACHE_KEY = 'mse.answers.cache';
++    function getAnswerCache(identity) {
++      if (!identity) return null;
++      try {
++        var raw = ls.get(ANSWER_CACHE_KEY, null);
++        if (!raw) return null;
++        var all = JSON.parse(raw);
++        return all && all[identity] ? all[identity] : null;
++      } catch (_) {
++        return null;
++      }
++    }
++    function saveAnswerCache(identity, data) {
++      if (!identity || !data) return;
++      try {
++        var raw = ls.get(ANSWER_CACHE_KEY, null);
++        var all = raw ? JSON.parse(raw) : {};
++        all[identity] = { answer: data.answer, model: data.model || null, ts: Date.now() };
++        var keys = Object.keys(all);
++        if (keys.length > 100) delete all[keys[0]];
++        ls.set(ANSWER_CACHE_KEY, JSON.stringify(all));
++      } catch (_) {}
+     }
+ 
+-     
+-    function toRows(json) {
+-      var rows = [];
+-      var groups = Array.isArray(json) ? json : [json];
+-      groups.forEach(function (g) {
+-        if (!g || typeof g !== 'object') return;
+-        var pool = (g.suggestions || []).concat(g.submissions || []);
+-        pool.forEach(function (s) {
+-          if (!s || s.label == null) return;
+-          var label = String(s.label).trim();
+-          if (!label) return;
+-          var hit = rows.filter(function (r) { return r.label.toLowerCase() === label.toLowerCase(); })[0];
+-          var correctness = typeof s.correctness === 'number' ? s.correctness : 0;
+-          var count = typeof s.count === 'number' ? s.count : 0;
+-          var confidence = typeof s.confidence === 'number' ? s.confidence : null;
+-          if (!hit) rows.push({ label: label, correctness: correctness, count: count, confidence: confidence });
+-          else {
+-            hit.count = Math.max(hit.count, count);
+-            hit.correctness = Math.max(hit.correctness, correctness);
+-            if (confidence != null) hit.confidence = Math.max(hit.confidence || 0, confidence);
+-          }
 +    function applyAgentAnswer(rawAns, model, isCached) {
 +      var q = state.question;
 +      if (!q) return;
@@ -7730,7 +9083,7 @@ index 2f684ea..3ee97a0 100644
 +            agent: true,
 +            agentPick: true
 +          });
-+        });
+         });
 +        state.rows = matchingRows;
 +        setBadge(ansParts.length);
 +        return;
@@ -7749,11 +9102,8 @@ index 2f684ea..3ee97a0 100644
 +          selects.forEach(function (c, index) {
 +            var lbl = c.label || ('Item ' + (index + 1));
 +            currentRows.push({ label: lbl, prompt: lbl, selectIndex: index, correctness: 0 });
-           });
-         }
--        if (!r.ok) {
--          logAdd('answers', false, 'answer database: ' + r.status, { ms: ms });
--          throw new Error('answer database: ' + r.status);
++          });
++        }
 +      }
 +
 +      var unmatched = [];
@@ -7782,68 +9132,8 @@ index 2f684ea..3ee97a0 100644
 +            }
 +          });
 +          if (closest) closest.closestMatch = true;
-         }
--        return r.json().then(function (json) {
--          logAdd('answers', true, 'answer database: ' + (Array.isArray(json) ? json.length : 0) + ' records', { ms: ms });
--          return json;
--        });
--      }, function (e) {
--        if (timer) { win.clearTimeout(timer); timer = null; }
--        var isTimeout = e && (e.name === 'AbortError' || e.message === 'база не ответила');
--        var errText = isTimeout ? 'база не ответила' : 'no connection to the answer database';
--        record.response = { error: isTimeout ? 'timeout' : ((e && e.name) || 'network') };
--        debugTraffic(record);
--        logAdd('answers', false, isTimeout ? 'база не ответила' : ('database offline: ' + ((e && e.message) || 'network')), { ms: Date.now() - started });
--        throw new Error(errText);
++        }
        });
- 
--      return Promise.race([fetchPromise, timeoutPromise]).catch(function (e) {
--        if (timer) { win.clearTimeout(timer); timer = null; }
--        var isTimeout = e && (e.name === 'AbortError' || e.message === 'база не ответила');
--        if (isTimeout) throw new Error('база не ответила');
--        throw e;
--      });
--    }
--    function nameOfParam(k) {
--      return {
--        courseId: 'course',
--        quizId: 'quiz',
--        attemptId: 'attempt',
--        moodleId: 'user id'
--      }[k] || k;
--    }
--     
--    function missingSentence(meta) {
--      var names = meta.missing.map(nameOfParam).join(', ');
--      return 'page data missing: ' + names;
--    }
-+      if (unmatched.length) {
-+        state.agentUnmatched = unmatched.join(' | ');
-+      }
- 
--     
--    function toRows(json) {
--      var rows = [];
--      var groups = Array.isArray(json) ? json : [json];
--      groups.forEach(function (g) {
--        if (!g || typeof g !== 'object') return;
--        var pool = (g.suggestions || []).concat(g.submissions || []);
--        pool.forEach(function (s) {
--          if (!s || s.label == null) return;
--          var label = String(s.label).trim();
--          if (!label) return;
--          var hit = rows.filter(function (r) { return r.label.toLowerCase() === label.toLowerCase(); })[0];
--          var correctness = typeof s.correctness === 'number' ? s.correctness : 0;
--          var count = typeof s.count === 'number' ? s.count : 0;
--          var confidence = typeof s.confidence === 'number' ? s.confidence : null;
--          if (!hit) rows.push({ label: label, correctness: correctness, count: count, confidence: confidence });
--          else {
--            hit.count = Math.max(hit.count, count);
--            hit.correctness = Math.max(hit.correctness, correctness);
--            if (confidence != null) hit.confidence = Math.max(hit.confidence || 0, confidence);
--          }
--        });
--      });
 -      var total = rows.reduce(function (a, r) { return a + (r.count || 0); }, 0);
 -      rows.forEach(function (r) { r.share = total ? Math.round(((r.count || 0) / total) * 100) : null; });
 -      rows.sort(function (a, b) {
@@ -7851,6 +9141,11 @@ index 2f684ea..3ee97a0 100644
 -        return (b.count || 0) - (a.count || 0);
 -      });
 -      return rows.filter(function (r) { return r.correctness > -1; });
++
++      if (unmatched.length) {
++        state.agentUnmatched = unmatched.join(' | ');
++      }
++
 +      state.rows = currentRows;
 +      setBadge(ansParts.length || 1);
      }
@@ -8012,7 +9307,7 @@ index 2f684ea..3ee97a0 100644
 +          }
 +          if (hits.length === 1) { if (!hits[0].input.checked) hits[0].input.click(); return {ok:true, how:'choice'}; }
 +        }
-       }
++      }
 +
 +       
 +      if (interactive.length > 1 && interactive.length === parts.length) {
@@ -8081,8 +9376,8 @@ index 2f684ea..3ee97a0 100644
 +            } catch (_) {}
 +          }
 +        });
-+        return {ok:true, how: interactive.every(function (c) { return c.kind === 'select'; }) ? 'select' : (interactive.every(function (c) { return c.kind === 'text'; }) ? 'text' : 'multi')};
-+      }
++        return {ok:true, how: (interactive.every(function (c) { return c.kind === 'select'; }) && (q.type === 'match' || q.type === 'matching')) ? 'multi' : (interactive.every(function (c) { return c.kind === 'select'; }) ? 'select' : (interactive.every(function (c) { return c.kind === 'text'; }) ? 'text' : 'multi'))};
+       }
 +
 +       
        var selects = q.controls.filter(function (c) { return c.kind === 'select'; });
@@ -8167,7 +9462,7 @@ index 2f684ea..3ee97a0 100644
 +          } catch (_) {}
 +          return {ok:true, how:'text'};
 +        }
-       }
++      }
 +
 +       
 +      if (parts.length === 1) {
@@ -8182,12 +9477,17 @@ index 2f684ea..3ee97a0 100644
 +          if (!anyHits[0].input.checked) anyHits[0].input.click();
 +          return {ok:true, how:'choice'};
 +        }
-+      }
+       }
 +
        return {ok:false, how:null};
      }
  
-@@ -4418,10 +5371,20 @@ var __ssW=window,__msePageWindow=window;
+@@ -4414,14 +5426,25 @@ var __ssW=window,__msePageWindow=window;
+       state.rows = null;
+       state.error = null;
+       state.agent = null;
++      state.agentUnmatched = null;
+       state.t0 = Date.now();
        var all = readQuestions();
        state.question = currentQuestion(all);
        state.meta = attemptMeta();
@@ -8209,7 +9509,7 @@ index 2f684ea..3ee97a0 100644
      }
  
      var rise = 0;
-@@ -4460,20 +5423,30 @@ var __ssW=window,__msePageWindow=window;
+@@ -4460,20 +5483,30 @@ var __ssW=window,__msePageWindow=window;
  
      function head(titleText, sub, leading) {
        var h = el('div', 'ph');
@@ -8249,7 +9549,7 @@ index 2f684ea..3ee97a0 100644
          h.appendChild(chip);
        }
        var mini = el('button', 'mini-status');
-@@ -4564,10 +5537,20 @@ var __ssW=window,__msePageWindow=window;
+@@ -4564,10 +5597,20 @@ var __ssW=window,__msePageWindow=window;
        
  
        if (!br || !br.url() || !br.meta()) { state.tier = 'base'; return Promise.resolve('base'); }
@@ -8271,7 +9571,7 @@ index 2f684ea..3ee97a0 100644
          return state.tier;
        }, function () { state.tier = 'base'; return 'base'; });
      }
-@@ -4608,25 +5591,14 @@ var __ssW=window,__msePageWindow=window;
+@@ -4608,25 +5651,14 @@ var __ssW=window,__msePageWindow=window;
          if (aiAllowed()) appendAi(q);
          return;
        }
@@ -8301,7 +9601,7 @@ index 2f684ea..3ee97a0 100644
            load();
          });
          body.appendChild(N(again, 1));
-@@ -4636,9 +5608,25 @@ var __ssW=window,__msePageWindow=window;
+@@ -4636,9 +5668,25 @@ var __ssW=window,__msePageWindow=window;
        var rows = (state.rows || []).slice();
        if (!rows.length && q.answers.length) rows = q.answers.map(function (answer) { return {label:answer.text, correctness:0}; });
        if (!rows.length && q.controls.some(function (c) { return c.kind === 'select'; })) {
@@ -8330,7 +9630,7 @@ index 2f684ea..3ee97a0 100644
        }
        if (!rows.length) {
          body.appendChild(N(el('div', 'empty', 'no answers yet')));
-@@ -4651,37 +5639,117 @@ var __ssW=window,__msePageWindow=window;
+@@ -4651,37 +5699,121 @@ var __ssW=window,__msePageWindow=window;
            var mark = el('span', 'mark' + (r.agent ? ' agent' : ''));
            a.appendChild(mark);
            a.appendChild(el('span', 'lbl', r.label));
@@ -8364,7 +9664,7 @@ index 2f684ea..3ee97a0 100644
 +                if (r.agent) {
 +                  state.tappedPicks = state.tappedPicks || {};
 +                  state.tappedPicks[r.label] = true;
-+                  if (res.how === 'multi') {
++                  if (res.how === 'multi' || (q.type === 'match' || q.type === 'matching')) {
 +                    (state.rows || []).forEach(function (rowItem) {
 +                      state.tappedPicks[rowItem.label] = true;
 +                    });
@@ -8372,14 +9672,18 @@ index 2f684ea..3ee97a0 100644
 +                  var allDone = state.agentPicks && state.agentPicks.length && state.agentPicks.every(function (p) {
 +                    return state.tappedPicks[p];
 +                  });
-+                  if (allDone || res.how === 'multi') setBadge(0);
++                  if (allDone || res.how === 'multi' || (q.type === 'match' || q.type === 'matching')) setBadge(0);
 +                } else {
 +                  setBadge(0);
 +                }
 +                closePop();
 +              } else {
-+                state.error = 'not in the form';
-+                render();
++                if (q.type === 'match' || q.type === 'matching') {
++                  closePop();
++                } else {
++                  state.error = 'not in the form';
++                  render();
++                }
 +              }
              }, 60);
            });
@@ -8458,7 +9762,7 @@ index 2f684ea..3ee97a0 100644
          return;
        }
        if (ai.state === 'error') {
-@@ -4753,18 +5821,24 @@ var __ssW=window,__msePageWindow=window;
+@@ -4753,18 +5885,24 @@ var __ssW=window,__msePageWindow=window;
      }
  
      function questionImages(q) {
@@ -8486,7 +9790,7 @@ index 2f684ea..3ee97a0 100644
              return new Promise(function (resolve, reject) {
                var reader = new FileReader(); reader.onload = function () { resolve(String(reader.result || '')); };
                reader.onerror = function () { reject(new Error('image unreadable')); }; reader.readAsDataURL(blob);
-@@ -4774,9 +5848,9 @@ var __ssW=window,__msePageWindow=window;
+@@ -4774,9 +5912,9 @@ var __ssW=window,__msePageWindow=window;
          return source.then(function (rawUrl) {
            return downscaleDataUrl(rawUrl, 1024);
          }).then(function (data) {
@@ -8498,7 +9802,7 @@ index 2f684ea..3ee97a0 100644
            return {data:data, label:related ? 'option: ' + related.text : 'question image ' + (index+1)};
          });
        })).then(function (all) {
-@@ -4785,24 +5859,46 @@ var __ssW=window,__msePageWindow=window;
+@@ -4785,26 +5923,55 @@ var __ssW=window,__msePageWindow=window;
        });
      }
  
@@ -8520,8 +9824,13 @@ index 2f684ea..3ee97a0 100644
        }
 -      state.agent = { state: 'running', stage: q.node.querySelector('.qtext img, .answer img') ? 'looking at image' : 'reasoning' };
 +      var attempt = retryCount || 0;
-+      var stageText = attempt > 0 ? 'network retry…' : (q.node.querySelector('.qtext img, .answer img') ? 'looking at image' : 'reasoning');
-+      state.agent = { state: 'running', stage: stageText };
++      if (attempt === 0) {
++        state.agentUnmatched = null;
++        state.error = null;
++        if (state.agentTimer) { win.clearInterval(state.agentTimer); state.agentTimer = null; }
++      }
++      var stageText = attempt > 0 ? 'network retry…' : (q.node && q.node.querySelector('.qtext img, .answer img') ? 'looking at image' : 'reasoning');
++      state.agent = { state: 'running', stage: stageText, text: null, answer: null, reasoning: null, retryIn: null };
        render();
        var t0 = Date.now();
 +      var fields = q.controls.map(function (c, idx) {
@@ -8535,6 +9844,7 @@ index 2f684ea..3ee97a0 100644
 +        if (c.kind === 'place') return { kind: 'place', label: 'Blank ' + (c.placeNo || (idx + 1)) };
 +        return { kind: 'text', label: c.label || null };
 +      });
++      var ctx = pageContext();
        Promise.resolve().then(function () { return questionImages(q); }).then(function (images) { return win.MSEBridge.agent({
          host: state.meta.host,
          question: q.text,
@@ -8547,9 +9857,13 @@ index 2f684ea..3ee97a0 100644
 +        selects: q.controls.filter(function (c) { return c.kind === 'select'; }).map(function (c) { return Array.prototype.filter.call(c.node.options, function (o) { return !isPlaceholderOption(o); }).map(function (o) { return o.textContent.trim(); }); }),
 +        placesCount: q.controls.filter(function (c) { return c.kind === 'place'; }).length,
          textCount: q.controls.filter(function (c) { return c.kind === 'text'; }).length,
-         image: images.length ? images : null
+-        image: images.length ? images : null
++        image: images.length ? images : null,
++        context: ctx
        }, function (stage) {
-@@ -4813,93 +5909,156 @@ var __ssW=window,__msePageWindow=window;
+         if (state.agent && state.agent.state === 'running' && ['reasoning', 'looking at image', 'writing answer'].indexOf(stage) >= 0) {
+           state.agent.stage = stage; if (pop && state.route === 'answers') render();
+@@ -4813,93 +5980,156 @@ var __ssW=window,__msePageWindow=window;
          var ms = Date.now() - t0;
          if (res.ok && res.answer) {
            logAdd('agent', true, 'agent: ' + String(res.answer).slice(0, 40), { ms: ms });
@@ -8576,8 +9890,11 @@ index 2f684ea..3ee97a0 100644
 +          applyAgentAnswer(res.answer, res.model, false);
            render();
 +          debugTraffic({ event: 'agent_response', ok: false, code: res.code, answer: res.answer, model: res.model });
-+          return;
-+        }
+           return;
+         }
+-        if (res.code === 'rate_limited') {
+-          logAdd('agent', false, 'agent is busy (limit hit), retrying', { ms: ms });
+-          startRetry(automatic);
 +        debugTraffic({ event: 'agent_response', ok: false, status: res.status, code: res.code, message: res.message });
 +        var is429 = res.code === 'rate_limited' || res.status === 429;
 +        if (is429) {
@@ -8585,9 +9902,7 @@ index 2f684ea..3ee97a0 100644
 +          startAutoreconnect(5, 'something went wrong');
            return;
          }
--        if (res.code === 'rate_limited') {
--          logAdd('agent', false, 'agent is busy (limit hit), retrying', { ms: ms });
--          startRetry(automatic);
+-        var text = res.code === 'network' || res.code === 'timeout' ? 'request did not go out · check the network'
 +        if ((res.code === 'network' || res.code === 'timeout') && attempt < 2) {
 +          logAdd('agent', false, 'network glitch, retrying (' + (attempt + 1) + '/2)', { ms: ms });
 +          state.agent = { state: 'running', stage: 'network retry…' };
@@ -8595,9 +9910,8 @@ index 2f684ea..3ee97a0 100644
 +          win.setTimeout(function () {
 +            runAgent(automatic, attempt + 1);
 +          }, 800);
-           return;
-         }
--        var text = res.code === 'network' || res.code === 'timeout' ? 'request did not go out · check the network'
++          return;
++        }
 +        var isHttpErr = (res.status >= 400 && res.status < 600);
 +        var text = isHttpErr ? 'something went wrong'
 +          : res.code === 'network' || res.code === 'timeout' ? 'request did not go out · check the network'
@@ -8614,7 +9928,7 @@ index 2f684ea..3ee97a0 100644
 +        if (isHttpErr) {
 +          startAutoreconnect(5, 'something went wrong');
 +        } else {
-+          state.agent = { state: 'error', text: text };
++          state.agent = { state: 'error', text: text, stage: null };
 +          render();
 +        }
        }, function (error) {
@@ -8636,7 +9950,7 @@ index 2f684ea..3ee97a0 100644
 +        } else {
 +          var errText = 'image unsupported: ' + String(error && error.message || 'unavailable');
 +          logAdd('agent', false, errText, { ms: Date.now() - t0 });
-+          state.agent = { state: 'error', text: errText };
++          state.agent = { state: 'error', text: errText, stage: null };
 +          render();
 +        }
        });
@@ -8762,7 +10076,7 @@ index 2f684ea..3ee97a0 100644
      }
  
       
-@@ -4940,22 +6099,34 @@ var __ssW=window,__msePageWindow=window;
+@@ -4940,22 +6170,34 @@ var __ssW=window,__msePageWindow=window;
        var meta = win.MSEBridge ? win.MSEBridge.meta() : null;
        body.appendChild(N(el('div', 'sec', 'account')));
        body.appendChild(N(valueRow('ID', id.id, !!id.id), 1));
@@ -8804,7 +10118,7 @@ index 2f684ea..3ee97a0 100644
        net.appendChild(el('span', 'txt', 'network log'));
        net.appendChild(el('span', 'more', 'open'));
        body.appendChild(N(press(net, function () { state.route = 'net'; render(); }), 1));
-@@ -4963,49 +6134,95 @@ var __ssW=window,__msePageWindow=window;
+@@ -4963,49 +6205,95 @@ var __ssW=window,__msePageWindow=window;
  
      function refreshHeaderModel() {
        var br = win.MSEBridge, url = br && br.url();
@@ -8922,7 +10236,7 @@ index 2f684ea..3ee97a0 100644
          render();
          return null;
        });
-@@ -5025,7 +6242,6 @@ var __ssW=window,__msePageWindow=window;
+@@ -5025,7 +6313,6 @@ var __ssW=window,__msePageWindow=window;
        input.spellcheck = false;
        input.placeholder = 'https:/\/…';
        input.value = br.url() || '';
@@ -8930,7 +10244,7 @@ index 2f684ea..3ee97a0 100644
        input.addEventListener('input', function () {
          var typed = String(input.value || '').trim().replace(/\x2F+$/, '');
          var saved = br.url() || '';
-@@ -5035,79 +6251,104 @@ var __ssW=window,__msePageWindow=window;
+@@ -5035,79 +6322,104 @@ var __ssW=window,__msePageWindow=window;
        body.appendChild(N(el('div', 'sec', 'connection'), 0));
        var frow = el('div', 'frow');
        body.appendChild(N(frow, 0));
@@ -9099,7 +10413,7 @@ index 2f684ea..3ee97a0 100644
      }
  
       
-@@ -5119,27 +6360,36 @@ var __ssW=window,__msePageWindow=window;
+@@ -5119,27 +6431,36 @@ var __ssW=window,__msePageWindow=window;
          var ln = el('div', 'ln ' + (l.ok ? 'ok' : 'warn'));
          ln.appendChild(el('span', 'g'));
          ln.appendChild(el('span', 't', ago(l.t)));
@@ -9144,7 +10458,7 @@ index 2f684ea..3ee97a0 100644
        frow.appendChild(clear);
        body.appendChild(N(frow, 1));
      }
-@@ -5193,6 +6443,34 @@ var __ssW=window,__msePageWindow=window;
+@@ -5193,6 +6514,34 @@ var __ssW=window,__msePageWindow=window;
          method: formEl.getAttribute('method') || 'POST',
          elementsCount: formEl.elements ? formEl.elements.length : 0
        } : null;
@@ -9179,7 +10493,7 @@ index 2f684ea..3ee97a0 100644
        var protocolView = q ? {
          page: null,
          question: q.text,
-@@ -5207,11 +6485,16 @@ var __ssW=window,__msePageWindow=window;
+@@ -5207,51 +6556,48 @@ var __ssW=window,__msePageWindow=window;
          text_inputs: q.controls.filter(function (c) { return c.kind === 'text'; }).map(function (c) { return c.node.value || ''; }),
          images: images.map(function (im) { return im.src; }),
          question_image: images.length ? images[0].src : null,
@@ -9193,11 +10507,15 @@ index 2f684ea..3ee97a0 100644
 +        schema: 'mse-snif-1',
 +        schema_layer: 1,
 +        is_known_layer: isKnown,
++        identity: (q && q.identity) ? q.identity : null,
 +        capturedAt: new Date().toISOString(),
          warning: 'Sensitive: HTML, scripts, URLs and responses can contain session secrets and personal data. Review before sharing.',
          page: { location: String(win.location.href), title: doc.title, headings: Array.prototype.map.call(doc.querySelectorAll('h1,h2,h3'), function (n) { return n.textContent.trim(); }),
            httpHeaders: 'unavailable to page JavaScript', cookieNamesVisibleToJavaScript: cookies, inlineMoodleScripts: scripts },
-@@ -5221,24 +6504,70 @@ var __ssW=window,__msePageWindow=window;
+         meta: attemptMeta(),
++        context: pageContext(),
+         form: formMeta,
+         questions: questionsList,
          question: q ? { html: block.outerHTML, text: q.text, type: q.type, identity: q.identity,
            identityCalculation: questionIdentity.toString(), images: images, backgrounds: backgrounds, inputs: inputs } : null,
          protocol: protocolView,
@@ -9224,59 +10542,33 @@ index 2f684ea..3ee97a0 100644
 +      }
        win.MSEBridge.sendDump('debug', dump);
      }
-     function reportCurrent(button) {
+-    function reportCurrent(button) {
 -      if (!win.MSEBridge) { button.textContent = 'gateway offline'; return; }
 -      button.disabled = true; button.textContent = 'sending…';
 -      var dump = snifDump(); dump.error = state.error || (state.agent && state.agent.text) || null;
 -      win.MSEBridge.sendDump('report', dump).then(function (result) {
 -        button.disabled = false; button.textContent = result.ok ? 'sent' : (result.message || 'failed');
 -      });
-+      if (!win.MSEBridge || !win.MSEBridge.url()) {
-+        button.disabled = false;
-+        button.textContent = 'gateway offline';
-+        win.setTimeout(function () { try { button.textContent = 'Report'; } catch (_) {} }, 3000);
-+        return;
-+      }
-+      button.disabled = true;
-+      button.textContent = 'sending…';
-+      var dump = snifDump();
-+      dump.error = state.error || (state.agent && state.agent.text) || null;
-+
-+      var doneCalled = false;
-+      function done(ok, msg) {
-+        if (doneCalled) return;
-+        doneCalled = true;
-+        button.disabled = false;
-+        button.textContent = ok ? 'sent' : (msg || 'report failed');
-+        win.setTimeout(function () {
-+          try { button.textContent = 'Report'; } catch (_) {}
-+        }, 3000);
-+      }
-+
-+      var timer = win.setTimeout(function () {
-+        done(false, 'report failed');
-+      }, 15000);
-+
-+      try {
-+        win.MSEBridge.sendDump('report', dump).then(function (result) {
-+          win.clearTimeout(timer);
-+          done(result && result.ok, result && result.message);
-+        }, function () {
-+          win.clearTimeout(timer);
-+          done(false, 'report failed');
-+        });
-+      } catch (_) {
-+        win.clearTimeout(timer);
-+        done(false, 'report failed');
-+      }
-     }
-     var snifText = '';
-     function viewSnif() {
-+      if (!snifText) snifText = JSON.stringify(snifDump(), null, 2);
-       body.appendChild(N(el('div', 'sec', 'Snif · local only')));
-       body.appendChild(N(el('div', 'empty', 'May contain session keys and personal data. Review before sharing.')));
-       var copy = el('button', 'btn solid', 'Copy');
-@@ -5263,9 +6592,8 @@ var __ssW=window,__msePageWindow=window;
+-    }
+-    var snifText = '';
+-    function viewSnif() {
+-      body.appendChild(N(el('div', 'sec', 'Snif · local only')));
+-      body.appendChild(N(el('div', 'empty', 'May contain session keys and personal data. Review before sharing.')));
+-      var copy = el('button', 'btn solid', 'Copy');
+-      copy.setAttribute('data-mse', 'snif-copy');
+-      copy.addEventListener('click', function (ev) {
+-        ev.preventDefault();
+-        var dump = snifText;
+-        if (!win.MSEBridge) { toast('copy unavailable'); return; }
+-        win.MSEBridge.copy(dump).then(function (ok) { toast(ok ? 'copied' : 'copy failed'); });
+-      });
+-      body.appendChild(N(copy));
+-      body.appendChild(N(press(el('button', 'btn', 'back'), function () { state.route = 'answers'; render(); })));
+-    }
+ 
+      
+     var body = null;
+@@ -5263,14 +6609,12 @@ var __ssW=window,__msePageWindow=window;
        var sub = null;
        var title = CONFIG.brand;
        var leading = 'info';
@@ -9288,7 +10580,20 @@ index 2f684ea..3ee97a0 100644
        } else if (state.route === 'account') { sub = 'account'; }
        else if (state.route === 'gateway') { sub = 'AI gateway'; leading = 'back'; }
        else if (state.route === 'net') { sub = 'network'; leading = 'back'; }
-@@ -5328,6 +6656,7 @@ var __ssW=window,__msePageWindow=window;
+       else if (state.route === 'status') { sub = 'status'; leading = 'back'; }
+-      else if (state.route === 'snif') { sub = 'Snif'; }
+       pop.appendChild(head(title, sub, leading));
+       body = el('div', 'pb');
+       pop.appendChild(body);
+@@ -5278,7 +6622,6 @@ var __ssW=window,__msePageWindow=window;
+       else if (state.route === 'gateway') viewGateway();
+       else if (state.route === 'net') viewNet();
+       else if (state.route === 'status') viewStatus();
+-      else if (state.route === 'snif') viewSnif();
+       else {
+         viewAnswers();
+       }
+@@ -5328,6 +6671,7 @@ var __ssW=window,__msePageWindow=window;
          if (!q) return false;
          return applyAnswer(q, { label: label });
        },
@@ -9296,7 +10601,7 @@ index 2f684ea..3ee97a0 100644
        agent: function () { return state.agent; },
        runAgent: function () { runAgent(false); return true; },
        log: function () { return log.slice(-40); },
-@@ -5374,6 +6703,7 @@ var __ssW=window,__msePageWindow=window;
+@@ -5374,6 +6718,7 @@ var __ssW=window,__msePageWindow=window;
              : state.agent && state.agent.state === 'error' ? { state: 'error', text: state.agent.text }
              : state.agent && state.agent.state === 'running' ? { state: 'running', text: '' }
              : null,
@@ -9304,7 +10609,7 @@ index 2f684ea..3ee97a0 100644
            tier: state.tier,
            meta: state.meta,
            identity: identity(),
-@@ -5386,7 +6716,8 @@ var __ssW=window,__msePageWindow=window;
+@@ -5386,7 +6731,8 @@ var __ssW=window,__msePageWindow=window;
              supported: state.question.supported,
              identity: state.question.identity,
              questionId: state.question.questionId,
@@ -9328,14 +10633,14 @@ index d0a98e4..f1c4fde 100644
  
  # the installer runs from a pipe above, so it may not be able to read stdin: give it an empty one
 diff --git a/package.json b/package.json
-index ae78558..534be7d 100644
+index ae78558..ede5089 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,6 +1,6 @@
  {
    "name": "mse",
 -  "version": "2.8.0",
-+  "version": "2.16.0",
++  "version": "2.17.0",
    "private": true,
    "description": "MSE — Moodle answer panel (userscript) and the gateway/router stack behind it",
    "license": "UNLICENSED",
@@ -9925,7 +11230,7 @@ index c8d31bf..66355e8 100644
  
      /* 3. the registration is pending, and the agent refuses until the owner allows the id */
 diff --git a/tests/onefile.test.js b/tests/onefile.test.js
-index 3d567b7..e394d76 100644
+index 3d567b7..29afe3b 100644
 --- a/tests/onefile.test.js
 +++ b/tests/onefile.test.js
 @@ -17,9 +17,9 @@ const src = fs.readFileSync(path.join(ART, 'mse.user.js'), 'utf8');
@@ -9935,9 +11240,9 @@ index 3d567b7..e394d76 100644
 -  assert.match(src, /^\/\/ @version\s+2\.8\.0$/m);
 -  assert.equal(report.version, '2.8.0');
 -  assert.equal(require('../package.json').version, '2.8.0');
-+  assert.match(src, /^\/\/ @version\s+2\.16\.0$/m);
-+  assert.equal(report.version, '2.16.0');
-+  assert.equal(require('../package.json').version, '2.16.0');
++  assert.match(src, /^\/\/ @version\s+2\.17\.0$/m);
++  assert.equal(report.version, '2.17.0');
++  assert.equal(require('../package.json').version, '2.17.0');
    assert.equal((src.match(/==UserScript==/g) || []).length, 1, 'exactly one userscript header');
    assert.equal((src.match(/==\/UserScript==/g) || []).length, 1, 'exactly one userscript footer');
    assert.equal((src.match(/^\s*\/\/\s*@require\b/gm) || []).length, 0, 'no @require');
@@ -10271,7 +11576,7 @@ index 0000000..8d87627
 +  }
 +});
 diff --git a/tests/router.test.js b/tests/router.test.js
-index 2e87aee..1664799 100644
+index 2e87aee..c557168 100644
 --- a/tests/router.test.js
 +++ b/tests/router.test.js
 @@ -45,7 +45,7 @@ const key = (n) => 'mse_' + String(n).repeat(48);
@@ -10288,7 +11593,7 @@ index 2e87aee..1664799 100644
    const st = await (await get('/admin/state', admin)).json();
    assert.equal(st.quota, 50);
 -  assert.equal(st.version, '2.8.0');
-+  assert.equal(st.version, '2.16.0');
++  assert.equal(st.version, '2.17.0');
    assert.ok(Array.isArray(st.log) && st.log.length > 0, 'the log tells what happened');
    assert.equal(st.backend, 'tailscale');
  });

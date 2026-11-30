@@ -115,33 +115,68 @@ class g:
     dots = glyph("2026")
 
 
+# ==============================================================================
+# TUI COLOR PALETTE CONFIGURATION
+# owner will replace / владелец заменит
+# Единая точка настройки цветов TUI: смена палитры = правка одного словаря.
+# Все цвета TUI берутся ТОЛЬКО из PALETTE.
+# ==============================================================================
+PALETTE = {
+    "reset": "\033[0m",
+    "bold": "1",
+    "dim": "2",
+    "frame": "38;5;110",          # soft blue frame
+    "frame_active": "38;5;153",   # lighter blue when the screen has focus
+    "frame_dim": "38;5;60",       # dim blue for idle rules
+    "title": "1;38;5;153",        # pale blue title
+    "subtitle": "38;5;117",
+    "accent": "38;5;117",         # light blue accent
+    "good": "38;5;116",           # calm cyan-green, only for "ok"
+    "warn": "38;5;180",           # muted amber
+    "bad": "38;5;167",            # muted coral
+    "muted": "38;5;103",
+    "subtle": "38;5;60",
+    "text": "38;5;189",
+    "bright": "1;38;5;195",
+    "chip": "48;5;17;38;5;189",
+    "keycap": "1;48;5;24;38;5;195",
+    "badge_ok": "1;48;5;23;38;5;152",
+    "badge_warn": "1;48;5;58;38;5;223",
+    "badge_bad": "1;48;5;52;38;5;217",
+    "badge_info": "1;48;5;24;38;5;195",
+    "row_focus": "48;5;17",
+    "key": "38;5;153",
+    "cursor": "1;38;5;153",
+}
+
+
 class theme:
-    """Light, unsaturated blue: the accent is a soft sky blue, surfaces are a deep navy blue (never black)."""
-    reset = "\033[0m"
-    bold = "1"
-    dim = "2"
-    frame = "38;5;110"          # soft blue frame
-    frame_active = "38;5;153"   # lighter blue when the screen has focus
-    frame_dim = "38;5;60"       # dim blue for idle rules
-    title = "1;38;5;153"        # pale blue title
-    subtitle = "38;5;117"
-    accent = "38;5;117"         # light blue accent
-    good = "38;5;116"           # calm cyan-green, only for "ok"
-    warn = "38;5;180"           # muted amber
-    bad = "38;5;167"            # muted coral
-    muted = "38;5;103"
-    subtle = "38;5;60"
-    text = "38;5;189"
-    bright = "1;38;5;195"
-    chip = "48;5;17;38;5;189"
-    keycap = "1;48;5;24;38;5;195"
-    badge_ok = "1;48;5;23;38;5;152"
-    badge_warn = "1;48;5;58;38;5;223"
-    badge_bad = "1;48;5;52;38;5;217"
-    badge_info = "1;48;5;24;38;5;195"
-    row_focus = "48;5;17"
-    key = "38;5;153"
-    cursor = "1;38;5;153"
+    """TUI theme colors mapped directly from PALETTE (all references use PALETTE)."""
+    reset = PALETTE["reset"]
+    bold = PALETTE["bold"]
+    dim = PALETTE["dim"]
+    frame = PALETTE["frame"]
+    frame_active = PALETTE["frame_active"]
+    frame_dim = PALETTE["frame_dim"]
+    title = PALETTE["title"]
+    subtitle = PALETTE["subtitle"]
+    accent = PALETTE["accent"]
+    good = PALETTE["good"]
+    warn = PALETTE["warn"]
+    bad = PALETTE["bad"]
+    muted = PALETTE["muted"]
+    subtle = PALETTE["subtle"]
+    text = PALETTE["text"]
+    bright = PALETTE["bright"]
+    chip = PALETTE["chip"]
+    keycap = PALETTE["keycap"]
+    badge_ok = PALETTE["badge_ok"]
+    badge_warn = PALETTE["badge_warn"]
+    badge_bad = PALETTE["badge_bad"]
+    badge_info = PALETTE["badge_info"]
+    row_focus = PALETTE["row_focus"]
+    key = PALETTE["key"]
+    cursor = PALETTE["cursor"]
 
 
 def color_enabled() -> bool:
@@ -1757,7 +1792,7 @@ class Setup:
             paint("2", theme.accent, theme.bold) + paint(" " + g.half + " ", theme.muted) + paint("Gateway Domain", theme.title),
             [
                 RadioOption("cf_named", "Cloudflared (Named Tunnel — постоянный)", "Персональный tunnel через Cloudflare-аккаунт: постоянный домен", "stable"),
-                RadioOption("cf_quick", "Cloudflared (Quick Tunnel — временный)", "Быстрый старт на *.trycloudflare.com (адрес временный, сменится при рестарте)", "quick"),
+                RadioOption("cf", "Cloudflared (Quick Tunnel — временный)", "Быстрый старт на *.trycloudflare.com (адрес временный, сменится при рестарте)", "quick"),
                 RadioOption("ts", "Tailscale (Funnel — ts.net)", "Persistent HTTPS *.ts.net address (prompts for auth key on demand)", "stable"),
                 RadioOption("doctor", "Tunnel Doctor & Diagnostics", "Проверка DNS, 443 latency, соответствия портов, логов дропов edge-кэша", "doctor"),
                 RadioOption("off", "Turn off Tunnel", "Stop the active tunnel process or funnel", "safe"),
