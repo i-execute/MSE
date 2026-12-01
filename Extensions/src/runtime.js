@@ -1422,6 +1422,20 @@ function createSyncShareRuntime(env) {
   }
   /* The few places where the original pages say something that is not true for a userscript. */
   function patchPage(path, fd) {
+    if (path === POPUP_PAGE) {
+      var monoStyle = fd.createElement('style');
+      monoStyle.textContent = [
+        ':root { --bs-primary: #ffffff!important; --bs-primary-rgb: 255,255,255!important; --bs-blue: #ffffff!important; }',
+        '.info-btn { color: #f2f4f8!important; }',
+        'i.icon-active { color: #ffffff!important; }',
+        'i.icon-inactive { color: #626877!important; }',
+        '.btn-primary { background-color: #2a2e3b!important; border-color: rgba(255,255,255,0.3)!important; color: #ffffff!important; }',
+        '.btn-primary:hover { background-color: #3a4052!important; border-color: #ffffff!important; color: #ffffff!important; }',
+        'a { color: #ffffff!important; }',
+        'a:hover { color: #c8cdd8!important; }'
+      ].join('\n');
+      try { fd.head.appendChild(monoStyle); } catch (e) {}
+    }
     /* without the consent gate there is no consent page: its menu entry is not shown either
        (a CSS rule, because the popup re-renders its dropdown after start) */
     if (path === POPUP_PAGE && !CONFIG.consentGate) {

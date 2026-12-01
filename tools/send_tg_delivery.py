@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send MSE 2.18.0 delivery files and summary to Telegram owner.
+"""Send MSE 2.18.1 delivery files and summary to Telegram owner.
 Usage:
     python3 tools/send_tg_delivery.py
 """
@@ -20,7 +20,8 @@ CHAT_ID = os.environ.get("MSE_OWNER_ID") or os.environ.get("TELEGRAM_CHAT_ID") o
 
 
 def make_delivery_zip() -> Path:
-    zip_path = ARTIFACTS / "MSE-2.18.0.zip"
+    zip_path = ARTIFACTS / "mse-2.18.1.zip"
+    root_zip_path = ROOT / "mse-2.18.1.zip"
     include_dirs = [
         "Extensions/src",
         "Extensions/tools",
@@ -29,38 +30,37 @@ def make_delivery_zip() -> Path:
         "tests",
         "tools",
         "scripts",
-        "skills",
     ]
     include_files = [
         "Storage/artifacts/mse.user.js",
         "Storage/artifacts/build-report.json",
-        "Storage/artifacts/mse-2.18.0.patch",
+        "Storage/artifacts/mse-2.18.1.patch",
         "Storage/get.sh",
         "Agents.md",
         "package.json",
-        "package-lock.json",
         "README.md",
-        "RELEASE_2.18.0.md",
+        "RELEASE_2.18.1.md",
         "LICENSE",
     ]
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for rel in include_files:
-            p = ROOT / rel
-            if p.exists():
-                zf.write(p, rel)
-            else:
-                print(f"Warning: file {rel} not found", file=sys.stderr)
-        for dir_rel in include_dirs:
-            dp = ROOT / dir_rel
-            if not dp.exists():
-                continue
-            for p in dp.rglob("*"):
-                if p.is_file():
-                    if "__pycache__" in p.parts or ".pytest_cache" in p.parts or p.name.endswith(".pyc"):
-                        continue
-                    rel = p.relative_to(ROOT)
-                    zf.write(p, str(rel))
-    print(f"Created complete delivery zip: {zip_path} ({zip_path.stat().st_size} bytes)")
+    for target in [zip_path, root_zip_path]:
+        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zf:
+            for rel in include_files:
+                p = ROOT / rel
+                if p.exists():
+                    zf.write(p, rel)
+                else:
+                    print(f"Warning: file {rel} not found", file=sys.stderr)
+            for dir_rel in include_dirs:
+                dp = ROOT / dir_rel
+                if not dp.exists():
+                    continue
+                for p in dp.rglob("*"):
+                    if p.is_file():
+                        if "__pycache__" in p.parts or ".pytest_cache" in p.parts or p.name.endswith(".pyc"):
+                            continue
+                        rel = p.relative_to(ROOT)
+                        zf.write(p, str(rel))
+    print(f"Created delivery zips: {zip_path} and {root_zip_path} ({zip_path.stat().st_size} bytes)")
     return zip_path
 
 
@@ -118,42 +118,27 @@ def main():
         print("Delivery archive created successfully at:", zip_path)
         return 0
 
-    report_text = """<b>MSE 2.18.0 Full Kit Delivered</b>
+    report_text = """<b>MSE 2.18.1 Extension Hotfix Kit Delivered</b>
 
-<b>Ключевые изменения релиза 2.18.0:</b>
-• <b>Лаконичный установщик и тихий режим</b>:
-  - <code>install.sh</code> и <code>get.sh</code> выводят ровно 5 строк на чистой установке (англ. язык).
-  - Прогресс-сообщения подавлены по умолчанию; активируются флагом <code>VERBOSE=1</code> / <code>--verbose</code>.
-  - Нулевые интерактивные паузы в неинтерактивном режиме.
-• <b>Англоязычный интерфейс и чистота i18n</b>:
-  - 100% английский язык во всех компонентах сервера (<code>get.sh</code>, <code>install.sh</code>, <code>mse-tunnel.sh</code>, <code>mse_setup.py</code>, <code>bot/*</code>).
-  - Полный аудит: 0 кириллических символов вне палитры <code>mse_setup.py</code>.
-  - Кнопки заявок в Telegram: <b>Approve</b> / <b>Decline</b>.
-• <b>Telegram-бот: тумблер эмодзи и отказ от table</b>:
-  - По умолчанию <code>MSE_EMOJI=0</code>: 0 эмодзи-символов в разметке экранов.
-  - Данные форматируются компактными строками <code>Key: value</code> без тегов <code>&lt;table&gt;</code>.
-  - Динамическая версия в футере экранов из <code>/health</code> или <code>/opt/mse/VERSION</code>.
-• <b>Очистка от Named Tunnel</b>:
-  - Полное удаление Cloudflared Named Tunnel (<code>cf_named</code>) из <code>Server/stack/</code>.
-  - Поддерживаются Quick Tunnel и Tailscale Funnel / Serve.
-  - Пропуск запроса <code>TAILSCALE_KEY</code> при активном Cloudflared.
-• <b>Quick Tunnel: бэкофф и дедупликация</b>:
-  - Ступенчатый бэкофф: 0s → 60s → 120s → 300s → 900s.
-  - Дедупликация смены URL: не более 1 оповещения за 30 минут.
-  - Ровно 1 сообщение о недоступности при 429 ошибках Cloudflare.
-• <b>Монохромная тема расширения (White Glow)</b>:
-  - Удалена неоновая синяя палитра (<code>#38bdf8</code>, <code>56,189,248</code>).
-  - Восстановлены белые свечения и акцент <code>--accent:#ffffff</code>.
-  - Скрипт <code>mse.user.js</code> пересобран для 2.18.0.
-• <b>AI-раннер agy_call.py и мост agy-upstream.js</b>:
-  - Автономный Python-раннер с regex-парсингом прокси (пароли с двоеточиями).
-  - Форсирование IPv4 (<code>AF_INET</code>) против сбоев PySocks.
-  - Атомарное сохранение токена и прямое подключение при пустом прокси.
-  - Документация в <code>Agents.md</code>.
+<b>Ключевые исправления 2.18.1:</b>
+• <b>Bug 1: Настройка Gateway URL и ключа устройства</b>:
+  - Полнофункциональное поле ввода «Gateway URL» в настройках расширения.
+  - Автоматическая нормализация (срез слэшей, удаление пробелов, автоподстановка <code>https://</code>).
+  - Свободный ввод без блокировок хоста (поддержка Tailscale Funnel <code>*.ts.net</code>, IP, кастомных портов).
+  - Прямая кнопка <b>Save</b>, моментально сохраняющая URL в хранилище и мост без перезагрузки страницы.
+  - Поле «Device key» с кнопкой копирования и редактирования.
+  - Живой статус подключения (<code>GET {gateway}/health</code>) с выводом <code>MSE &lt;version&gt; · online</code>.
+  - Нулевой хардкод активных эндпоинтов; вывод «Gateway not configured — open settings» при незаданном адресе.
+• <b>Bug 2: Строгий монохром (True Monochrome UI)</b>:
+  - Полный переход всех интерфейсов (overlay, popup, context menu) на чёрно-бело-серую палитру.
+  - Полная зачистка вендорных бандлов и стилей от запрещённой палитры (синий/голубой/зелёный/фиолетовый).
+  - Автоматизированный аудит с 0 находок запрещённых цветов.
 
 <b>Аудит и тесты:</b>
 • <code>python3 scripts/audit.py --strict</code>: <b>0 hits</b> (clean).
 • <code>npm test</code>: <b>23/23 pass</b>.
+• <code>node --test tests/mse_2181_gateway_and_monochrome.test.js</code>: <b>6/6 pass</b>.
+• <code>python3 tests/mse_2181_features.py</code>: <b>5/5 pass</b>.
 • <code>python3 tests/mse_218_features.py</code>: <b>7/7 pass</b>."""
 
     print(f"Sending message to chat {CHAT_ID}...")
@@ -164,11 +149,11 @@ def main():
     print("Message sent successfully.")
 
     files_to_send = [
-        (zip_path, "MSE 2.18.0 — Полный архив проекта"),
-        (ARTIFACTS / "mse.user.js", "MSE 2.18.0 — Пользовательский скрипт (Userscript)"),
-        (ARTIFACTS / "mse-2.18.0.patch", "MSE 2.18.0 — Git Patch"),
-        (ROOT / "RELEASE_2.18.0.md", "MSE 2.18.0 — Описание релиза"),
-        (ROOT / "Agents.md", "MSE 2.18.0 — Руководство по AI-бэкендам"),
+        (zip_path, "MSE 2.18.1 — Полный архив проекта"),
+        (ARTIFACTS / "mse.user.js", "MSE 2.18.1 — Пользовательский скрипт (Userscript)"),
+        (ARTIFACTS / "mse-2.18.1.patch", "MSE 2.18.1 — Git Patch"),
+        (ROOT / "RELEASE_2.18.1.md", "MSE 2.18.1 — Описание релиза"),
+        (ROOT / "Agents.md", "MSE 2.18.1 — Руководство по AI-бэкендам"),
     ]
 
     for p, caption in files_to_send:

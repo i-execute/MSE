@@ -45,7 +45,24 @@ for(const [index,name] of [[3,'mse-ui'],[0,'mse-bridge']]) {
  script=script.slice(0,positions[index])+block+script.slice(close+'\n})();\n'.length);
  report.pageScripts[name]={bytes:clean.code.length,sha256:sha(clean.code),sanitizer:clean.stats};
 }
+function monochromeVendorAssets(text) {
+  return text
+    .replace(/#2196[fF]3/g, '#ffffff')
+    .replace(/#64[bB]5[fF]6/g, '#c8cdd8')
+    .replace(/#0d6efd/g, '#ffffff')
+    .replace(/13,\s*110,\s*253/g, '255,255,255')
+    .replace(/#26b916/g, '#ffffff')
+    .replace(/#bf4eef/g, '#626877')
+    .replace(/#38bdf8/g, '#ffffff')
+    .replace(/56,\s*189,\s*248/g, '255,255,255')
+    .replace(/#0ea5e9/g, '#ffffff')
+    .replace(/#1e88e5/g, '#ffffff')
+    .replace(/#4fc3f7/g, '#ffffff')
+    .replace(/#3b82f6/g, '#ffffff');
+}
 script=script.replace(/^(\/\/ @version\s+)\S+/m,'$1'+version);
+script=script.replace(/"manifest":\{"name":"MSE","description":"__MSG_extensionDescription__","version":"[^"]+"/, '"manifest":{"name":"MSE","description":"__MSG_extensionDescription__","version":"' + version + '"');
+script=monochromeVendorAssets(script);
 script=script.replace(/^\/\/\s*@name:ru\s+.*\n/m, '');
 if(!script.includes('*://*/course/view.php*')){
  script=script.replace('// @match        *://*/my/index.php*\n','// @match        *://*/my/index.php*\n// @match        *://*/course/view.php*\n// @match        *://*/course/index.php*\n');

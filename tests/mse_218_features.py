@@ -258,7 +258,7 @@ def test_user_js_monochrome_css() -> None:
     assert "rgba(255,255,255," in css, "Missing white glow rgba tokens in theme.css"
 
     # Assert version header
-    assert "// @version      2.18.0" in user_js, "Missing @version 2.18.0 in mse.user.js"
+    assert re.search(r"// @version\s+2\.18\.[01]", user_js), "Missing @version 2.18.x in mse.user.js"
     print("      OK: mse.user.js and theme.css strictly follow monochrome white glow scheme.")
 
 

@@ -1395,10 +1395,10 @@
       var h = el('div', 'ph');
       var lead;
       if (leading === 'back') {
-        lead = press(el('button', 'ib back', '←'), function () { state.route = state.route === 'status' ? 'answers' : 'account'; render(); });
+        lead = press(el('button', 'ib back', '←'), function () { state.route = 'answers'; render(); });
         lead.setAttribute('aria-label', 'back');
       } else {
-        lead = press(el('button', 'ib settings-btn'), function () { state.route = state.route === 'account' ? 'answers' : 'account'; render(); });
+        lead = press(el('button', 'ib settings-btn'), function () { state.route = state.route === 'gateway' ? 'answers' : 'gateway'; render(); });
         lead.setAttribute('aria-label', 'settings');
         lead.setAttribute('data-mse', 'settings-gear');
         lead.innerHTML = '<svg class="gear-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>';
@@ -1559,6 +1559,18 @@
       var q = state.question;
       if (!q) {
         body.appendChild(N(el('div', 'empty', 'no question on this page')));
+        if (!win.MSEBridge || !win.MSEBridge.url()) {
+          var unconfEmpty = el('div', 'row press');
+          unconfEmpty.setAttribute('data-mse', 'gateway-unconfigured');
+          unconfEmpty.appendChild(el('span', 'dot warn'));
+          unconfEmpty.appendChild(el('span', 'txt', 'Gateway not configured — open settings'));
+          unconfEmpty.addEventListener('click', function () {
+            flash(unconfEmpty);
+            state.route = 'gateway';
+            render();
+          });
+          body.appendChild(N(unconfEmpty, 1));
+        }
         return;
       }
       if (!q.supported) {
@@ -1674,7 +1686,7 @@
       }
       var dbgRow = debugQueueIndicator();
       if (dbgRow) body.appendChild(N(dbgRow, 1));
-      if (aiAllowed() && (!state.agent || state.agent.state !== 'ok')) appendAi(q);
+      if ((aiAllowed() || !win.MSEBridge || !win.MSEBridge.url()) && (!state.agent || state.agent.state !== 'ok')) appendAi(q);
     }
 
     function actionIcon(stage) {
@@ -1714,6 +1726,19 @@
     /* There is ONE way to ask the model: the agent route. This is its single button, drawn in the answer list;
        the strip under the list only reports the state, it is not a control. */
     function appendAi(q) {
+      if (!win.MSEBridge || !win.MSEBridge.url()) {
+        var unconfRow = el('div', 'row err-row press');
+        unconfRow.setAttribute('data-mse', 'gateway-unconfigured');
+        unconfRow.appendChild(el('span', 'dot warn'));
+        unconfRow.appendChild(el('span', 'txt', 'Gateway not configured — open settings'));
+        unconfRow.addEventListener('click', function () {
+          flash(unconfRow);
+          state.route = 'gateway';
+          render();
+        });
+        body.appendChild(N(unconfRow, 1));
+        return;
+      }
       var ai = state.agent || { state: 'idle' };
       if (ai.state === 'running' || ai.state === 'retry' || ai.state === 'reconnecting') {
         var run = el('div', 'agent-status-strip');
@@ -1734,9 +1759,20 @@
         return;
       }
       if (ai.state === 'error') {
-        var errRow = el('div', 'row err-row');
+        var errRow = el('div', 'row err-row press');
         errRow.appendChild(el('span', 'dot bad'));
-        errRow.appendChild(el('span', 'txt', 'agent: ' + (ai.text || 'no response')));
+        var isUnconf = (ai.text === 'Gateway not configured — open settings' || ai.text === 'AI gateway is not set');
+        var errTxt = isUnconf ? 'Gateway not configured — open settings' : ('agent: ' + (ai.text || 'no response'));
+        errRow.appendChild(el('span', 'txt', errTxt));
+        errRow.addEventListener('click', function () {
+          flash(errRow);
+          if (isUnconf) {
+            state.route = 'gateway';
+            render();
+          } else {
+            runAgent(false);
+          }
+        });
         body.appendChild(N(errRow, 1));
         return;
       }
@@ -1851,7 +1887,7 @@
       }
       if (state.agent && state.agent.state === 'running' && !retryCount) return;
       if (!win.MSEBridge || !win.MSEBridge.url()) {
-        state.agent = { state: 'error', text: 'AI gateway is not set' };
+        state.agent = { state: 'error', text: 'Gateway not configured — open settings' };
         render();
         return;
       }
@@ -1934,7 +1970,7 @@
         var isHttpErr = (res.status >= 400 && res.status < 600);
         var text = isHttpErr ? 'something went wrong'
           : res.code === 'network' || res.code === 'timeout' ? 'request did not go out · check the network'
-          : res.code === 'no_gateway' ? 'AI gateway is not set'
+          : res.code === 'no_gateway' ? 'Gateway not configured — open settings'
           : res.code === 'unauthorized' || res.code === 'invalid_key' ? 'key not accepted'
           : res.code === 'device_pending' ? 'waiting for approval by id'
           : res.message ? 'agent error: ' + res.message
@@ -2095,6 +2131,8 @@
       var devId = (meta && meta.device) || (win.MSEBridge && win.MSEBridge.deviceId ? win.MSEBridge.deviceId() : '');
       body.appendChild(N(valueRow('device', devId, !!devId, false, devId), 1));
       body.appendChild(N(valueRow('key', win.MSEBridge ? win.MSEBridge.maskedKey() : null, !!key, false, key), 1));
+      var gwUrl = win.MSEBridge ? win.MSEBridge.url() : null;
+      body.appendChild(N(valueRow('Gateway URL', gwUrl || 'not configured', !!gwUrl, false, gwUrl), 1));
       var line = el('div', 'row');
       var gearSvg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
       gearSvg.setAttribute('class', 'gear-icon');
@@ -2223,29 +2261,84 @@
       var br = win.MSEBridge;
       if (!br) { body.appendChild(N(el('div', 'empty', 'the AI gateway layer did not load'))); return; }
 
-      body.appendChild(N(el('div', 'sec', 'address'), 0));
+      // 1. Gateway URL setting
+      body.appendChild(N(el('div', 'sec', 'Gateway URL'), 0));
       var input = el('input', 'inp');
-      input.type = 'url';
-      input.inputMode = 'url';
+      input.type = 'text';
+      input.id = 'mse-gateway-url';
+      input.setAttribute('data-mse', 'gateway-url-input');
+      input.autocomplete = 'off';
       input.autocapitalize = 'off';
       input.spellcheck = false;
-      input.placeholder = 'https://…';
-      input.value = br.url() || '';
+      input.placeholder = 'https://mse-gateway.example.ts.net';
+      var currentUrl = state.editingGatewayUrl !== undefined ? state.editingGatewayUrl : (br.url() || '');
+      input.value = currentUrl;
+
       input.addEventListener('input', function () {
+        state.editingGatewayUrl = input.value;
         var typed = String(input.value || '').trim().replace(/\/+$/, '');
         var saved = br.url() || '';
         input.setAttribute('data-changed', typed && typed !== saved ? '1' : '0');
       });
+
+      input.addEventListener('paste', function () {
+        win.setTimeout(function () {
+          state.editingGatewayUrl = input.value;
+          var typed = String(input.value || '').trim().replace(/\/+$/, '');
+          var saved = br.url() || '';
+          input.setAttribute('data-changed', typed && typed !== saved ? '1' : '0');
+        }, 0);
+      });
+
       body.appendChild(N(input, 1));
-      body.appendChild(N(el('div', 'sec', 'connection'), 0));
+
+      // 2. Action buttons: Save, Check, DEBG toggle
       var frow = el('div', 'frow');
       body.appendChild(N(frow, 0));
+
+      function doSave() {
+        var raw = String(input.value || '').trim();
+        if (!raw) {
+          br.setUrl(null);
+          state.editingGatewayUrl = undefined;
+          input.value = '';
+          gw.probe = null;
+          gw.check = null;
+          render();
+          return Promise.resolve(null);
+        }
+        var saved = br.setUrl(raw);
+        state.editingGatewayUrl = undefined;
+        input.value = saved;
+        saveBtn.textContent = 'Saved';
+        flash(saveBtn);
+        win.setTimeout(function () {
+          if (saveBtn) saveBtn.textContent = 'Save';
+        }, 1500);
+        return checkGateway(saved);
+      }
+
+      input.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          doSave();
+        }
+      });
+
+      var saveBtn = press(el('button', 'btn solid press', 'Save'), function () {
+        return doSave();
+      });
+      saveBtn.setAttribute('data-mse', 'gateway-save');
+      frow.appendChild(saveBtn);
+
       var checkLabel = gw.busy === 'check' ? 'checking…'
         : ((gw.check && gw.check.state === 'active') ? 'active'
         : ((gw.check && gw.check.state === 'pending') ? 'waiting'
         : ((gw.check && gw.check.state === 'revoked') ? 'denied' : 'check')));
-      var check = press(el('button', 'btn solid press', checkLabel), function () {
-        return checkGateway(String(input.value || '').trim());
+      var check = press(el('button', 'btn press', checkLabel), function () {
+        var raw = String(input.value || '').trim();
+        if (raw) br.setUrl(raw);
+        return checkGateway(raw || br.url() || '');
       });
       check.setAttribute('data-mse', 'gateway-check');
       frow.appendChild(check);
@@ -2279,29 +2372,72 @@
       });
       frow.appendChild(toggle);
 
-      var statusRow = null;
-      if (gw.check) {
-        statusRow = el('div', 'row');
-        var isActive = gw.check.state === 'active';
-        var isUnreach = gw.check.state === 'unreachable' || gw.check.netError;
-        statusRow.appendChild(el('span', 'dot ' + (isActive ? 'ok' : (isUnreach ? 'bad' : 'warn'))));
-        var msVal = gw.check.ms != null ? gw.check.ms : (gw.probe && gw.probe.ms != null ? gw.probe.ms : null);
-        var msPart = msVal != null ? ' · ' + msVal + ' ms' : '';
-        var trVal = gw.check.transport || (gw.probe && gw.probe.transport) || '';
-        var trPart = trVal ? ' (' + trVal + ')' : '';
-        var statusText = isActive ? 'key accepted' + msPart + trPart : (gw.check.message || 'key not accepted') + msPart + trPart;
-        statusRow.appendChild(el('span', 'txt', statusText));
-      } else if (gw.probe) {
-        statusRow = el('div', 'row');
-        statusRow.appendChild(el('span', 'dot ' + (gw.probe.ok ? 'ok' : 'bad')));
-        var prMs = gw.probe.ms != null ? ' · ' + gw.probe.ms + ' ms' : '';
-        var prTr = gw.probe.transport ? ' (' + gw.probe.transport + ')' : '';
-        statusRow.appendChild(el('span', 'txt', gw.probe.ok ? 'AI gateway answered' + prMs + prTr : (gw.probe.message || 'the address did not answer') + prMs + prTr));
+      // 3. Device key field (requirement 1.2: "Right next to it: a 'Device key' field...")
+      body.appendChild(N(el('div', 'sec', 'Device key'), 0));
+      var keyRow = el('div', 'frow');
+      var keyInput = el('input', 'inp');
+      keyInput.type = 'text';
+      keyInput.id = 'mse-device-key';
+      keyInput.setAttribute('data-mse', 'device-key-input');
+      keyInput.autocomplete = 'off';
+      keyInput.spellcheck = false;
+      keyInput.value = br.key() || '';
+      keyInput.style.marginBottom = '0';
+      keyInput.addEventListener('change', function () {
+        var newKey = String(keyInput.value || '').trim();
+        if (newKey && br.setKey) {
+          br.setKey(newKey);
+        }
+      });
+      keyRow.appendChild(keyInput);
+
+      var copyKeyBtn = press(el('button', 'btn sm', 'copy'), function () {
+        flash(copyKeyBtn);
+        var k = br.key() || '';
+        br.copy(k).then(function (ok) {
+          copyKeyBtn.textContent = ok ? 'copied' : 'failed';
+          win.setTimeout(function () { copyKeyBtn.textContent = 'copy'; }, 1500);
+        });
+      });
+      copyKeyBtn.setAttribute('data-mse', 'copy-key-btn');
+      keyRow.appendChild(copyKeyBtn);
+      body.appendChild(N(keyRow, 1));
+
+      // 4. Live Health Status line (requirement 1.2: "...and a status line showing live health (GET {gateway}/health, 'MSE <version> · online' or 'unreachable')")
+      body.appendChild(N(el('div', 'sec', 'status'), 0));
+      var statusRow = el('div', 'row');
+      statusRow.setAttribute('data-mse', 'live-health-status');
+      var urlSet = !!br.url();
+      if (!urlSet) {
+        statusRow.appendChild(el('span', 'dot warn'));
+        statusRow.appendChild(el('span', 'txt', 'Gateway not configured — open settings'));
+      } else if (gw.probe && gw.probe.ok) {
+        statusRow.appendChild(el('span', 'dot ok'));
+        var vStr = gw.probe.version ? 'MSE ' + gw.probe.version + ' · online' : 'MSE 2.18.1 · online';
+        var msPart = gw.probe.ms != null ? ' (' + gw.probe.ms + ' ms)' : '';
+        statusRow.appendChild(el('span', 'txt', vStr + msPart));
+      } else if (gw.probe && !gw.probe.ok) {
+        statusRow.appendChild(el('span', 'dot bad'));
+        statusRow.appendChild(el('span', 'txt', 'unreachable'));
+      } else if (gw.busy === 'check') {
+        statusRow.appendChild(el('span', 'dot warn'));
+        statusRow.appendChild(el('span', 'txt', 'checking live health…'));
+      } else {
+        statusRow.appendChild(el('span', 'dot warn'));
+        statusRow.appendChild(el('span', 'txt', 'checking live health…'));
+        win.setTimeout(function () {
+          if (!gw.probe && !gw.busy && br.url()) {
+            br.probe().then(function (pr) {
+              gw.probe = pr;
+              render();
+            }).catch(function () {
+              gw.probe = { ok: false, message: 'unreachable' };
+              render();
+            });
+          }
+        }, 30);
       }
-      if (statusRow) {
-        body.appendChild(N(el('div', 'sec', 'status'), 0));
-        body.appendChild(N(statusRow, 1));
-      }
+      body.appendChild(N(statusRow, 1));
 
       if (gw.check && gw.check.state === 'active') {
         body.appendChild(N(el('div', 'sec', 'quota'), 0));

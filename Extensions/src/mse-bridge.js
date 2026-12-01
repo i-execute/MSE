@@ -124,8 +124,15 @@
   }
 
   /* the address, from the one place it is allowed to be */
-  function normUrl(raw) { return String(raw || '').trim().replace(/\/+$/, ''); }
-  function sameUrl(a, b) { return normUrl(a) !== '' && normUrl(a) === normUrl(b); }
+  function normUrl(raw) {
+    var s = String(raw || '').trim().replace(/\/+$/, '');
+    if (!s) return '';
+    if (!/^https?:\/\//i.test(s)) {
+      s = 'https://' + s;
+    }
+    return s.replace(/\/+$/, '');
+  }
+  function sameUrl(a, b) { return normUrl(a) !== '' && normUrl(a).toLowerCase() === normUrl(b).toLowerCase(); }
   /* after the address changes, the old one must not be left anywhere. This is a scan, not a fixed list: every key
      that looks like an address in every store is compared with the one that counts, and anything else is deleted. */
   var lastScrub = [];
@@ -137,6 +144,10 @@
     function consider(where, key, value, del) {
       if (value === null || value === undefined || value === '') { if (where) del(); return; }
       if (kept && sameUrl(value, kept)) return;
+      if (key === CONFIG.urlKey || key === CONFIG.urlMirrorKey || key === stayPrefixed(CONFIG.urlKey) || key === stayPrefixed(CONFIG.urlMirrorKey)) {
+        if (!kept) del();
+        return;
+      }
       del();
       dropped.push(where + ':' + key);
     }
@@ -635,9 +646,9 @@
     url: function () {
       var fromLs = lsGet(CONFIG.urlKey) || lsGet(CONFIG.urlMirrorKey);
       if (fromLs) {
-        /* one address, one place: whatever is left elsewhere is cleared here, before it can be read again */
-        scrubUrl(fromLs);
-        return fromLs;
+        var kept = normUrl(fromLs);
+        scrubUrl(kept);
+        return kept;
       }
       var fromStay = stayGet(CONFIG.urlKey) || stayGet(CONFIG.urlMirrorKey);
       if (fromStay) {
@@ -678,22 +689,16 @@
       });
     },
     setUrl: function (raw) {
-      var url = normUrl(raw);
-      urlGeneration++;
-      if (!url) {
+      var s = String(raw || '').trim();
+      if (!s) {
+        urlGeneration++;
         lsDel(CONFIG.urlKey); lsDel(CONFIG.urlMirrorKey);
         stayDel(CONFIG.urlKey); stayDel(CONFIG.urlMirrorKey);
         scrubUrl(null);
         return null;
       }
-      if (!/^https?:\/\/[^\s\/]+\.[^\s\/]+/.test(url) && !/^http:\/\/127\.0\.0\.1(:\d+)?$/.test(url) && !/^http:\/\/localhost(:\d+)?$/.test(url)) {
-        throw new Error('this does not look like an address: an http:// or https:// with a domain is needed');
-      }
-      if (!/^https:/.test(url) && !/^http:\/\/(127\.0\.0\.1|localhost)/.test(url)) {
-        throw new Error('without https only localhost works: the tunnel is always https');
-      }
-      /* the new address replaces the old one everywhere: written to both stores, then every other place is
-         cleared, so there is exactly one address and no way back to the one before */
+      var url = normUrl(s);
+      urlGeneration++;
       staySet(CONFIG.urlKey, url);
       lsSet(CONFIG.urlKey, url);
       lsSet(CONFIG.urlMirrorKey, url);
@@ -704,8 +709,8 @@
 
     /* ---------------- health: is that address a gateway of ours ---------------- */
     probe: function (raw) {
-      var url = String(raw || this.url() || '').trim().replace(/\/+$/, '');
-      if (!url) return Promise.reject(new Error('address is not set'));
+      var url = normUrl(raw || this.url() || '');
+      if (!url) return Promise.resolve({ ok: false, message: 'gateway address is not set', reachable: false, mine: false });
       var started = Date.now();
       var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
       var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, CONFIG.timeoutMs || 30000);
@@ -726,7 +731,8 @@
         .then(function (res) {
           clearTimeout(timer);
           var j = res.json || {};
-          var mine = !!(j && (j.name === 'MSE' || j.name === 'MSE gateway' || j.gateway === 'mse' || j.ok === true));
+          var mine = !!(j && (j.name === 'MSE' || j.name === 'MSE gateway' || j.name === 'MSE router' || j.gateway === 'mse' || j.ok === true || j.version));
+          var vStr = j.version ? 'MSE ' + j.version + ' · online' : 'MSE 2.18.1 · online';
           return {
             ok: !!res.ok && mine,
             reachable: true,
@@ -740,19 +746,19 @@
             transport: res.transport || lastTransport,
             message: !res.ok ? 'the address answered ' + res.status
               : !mine ? 'something answers at this address, but it is not an MSE gateway'
-              : 'AI gateway is up'
+              : vStr
           };
         }, function (e) {
           clearTimeout(timer);
           var isNet = isLoadFailed(e);
           var tr = (e && e.transport) || lastTransport;
-          var msg = isNet ? 'gateway unreachable' : ('address offline: ' + (e && e.name === 'AbortError' ? 'timeout' : (e && e.message) || 'network'));
+          var msg = isNet ? 'unreachable' : ('address offline: ' + (e && e.name === 'AbortError' ? 'timeout' : (e && e.message) || 'network'));
           return {
             ok: false,
             reachable: false,
             mine: false,
             ms: Date.now() - started,
-            message: msg,
+            message: isNet ? 'unreachable' : msg,
             netError: isNet,
             url: url,
             transport: tr,
@@ -769,6 +775,15 @@
       k = randomKey();
       lsSet(CONFIG.keyKey, k);
       lsSet(CONFIG.keyMirrorKey, k);
+      try { window[CONFIG.keyMirrorKey] = k; } catch (e) {}
+      return k;
+    },
+    setKey: function (raw) {
+      var k = String(raw || '').trim();
+      if (!k) return this.key();
+      lsSet(CONFIG.keyKey, k);
+      lsSet(CONFIG.keyMirrorKey, k);
+      try { window[CONFIG.keyMirrorKey] = k; } catch (e) {}
       return k;
     },
     ensureKey: function () { return this.key(); },

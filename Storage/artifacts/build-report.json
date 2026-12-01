@@ -1,5 +1,5 @@
 {
-  "version": "2.18.0",
+  "version": "2.18.1",
   "brand": "MSE",
   "base": "2.22.0",
   "bundles": {
@@ -18,7 +18,7 @@
     "quiz_attempt": {
       "file": "js/quiz_attempt.js",
       "bytes": 109916,
-      "sha256": "08394ea42d3e43e708179c909f1143f125704e7620240b3ffe3ed553cac3b9f5",
+      "sha256": "38fda57ceb734b358213b56d97c4a00b6a8ed74ae0f2925225d893958128ffa2",
       "assets": []
     },
     "quiz_overview": {
@@ -215,13 +215,13 @@
   },
   "pageScripts": {
     "mse-ui": {
-      "bytes": 143453,
-      "sha256": "63c5f8ca14d52e09227cc75832c3f47c88b84b6bca2299ab5fcd56b8df5cac70",
+      "bytes": 148183,
+      "sha256": "52ee65a3f6251a88a56c1ad8d343632d5982b3a2af970a39a937ecce443c8ab1",
       "sanitizer": {
-        "comments": 81,
+        "comments": 85,
         "strings": 9,
         "templates": 0,
-        "regexps": 17,
+        "regexps": 18,
         "windowRefs": 0,
         "windowProps": 0
       }
@@ -239,13 +239,13 @@
       }
     },
     "mse-bridge": {
-      "bytes": 50229,
-      "sha256": "664838538eaa200d8e8f8cee51d813e6f7836aed3de551d8be5c3bb760af3204",
+      "bytes": 50669,
+      "sha256": "e3bc8d0aaa16093fbbb1fd4fbce6d18b119252552a2da002143465c4b6ab99bb",
       "sanitizer": {
-        "comments": 30,
+        "comments": 28,
         "strings": 2,
         "templates": 0,
-        "regexps": 12,
+        "regexps": 9,
         "windowRefs": 48,
         "windowProps": 0
       }
@@ -267,12 +267,12 @@
     "scripts": 1,
     "headers": 1,
     "requires": 0,
-    "bytes": 1721980
+    "bytes": 1727999
   },
   "userscript": {
     "file": "Storage/artifacts/mse.user.js",
-    "bytes": 1726088,
-    "sha256": "25d01f23972d78da68ee06e1634cf1d2f72c0e48c2bde3bdb524f93d8284e2c7"
+    "bytes": 1732125,
+    "sha256": "3aad1995af7f9a8557efe3373fa0ee3e75e7e66e7a15bb359f4a03da94d931a1"
   },
   "sanitizer": {
     "comments": 68,
