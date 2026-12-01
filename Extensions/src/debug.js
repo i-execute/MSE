@@ -450,30 +450,30 @@
       '.tabs button{flex:0 0 auto}',
       'button{font:inherit;color:inherit;background:#1e2433;border:1px solid #2f374b;border-radius:10px;padding:7px 11px;cursor:pointer;-webkit-appearance:none;appearance:none}',
       'button:active{transform:scale(.985)}',
-      'button.on{background:linear-gradient(145deg,#667eea,#4aa3f0);border-color:transparent;font-weight:600}',
-      'button.primary{background:linear-gradient(145deg,#667eea,#4aa3f0);border-color:transparent;font-weight:600}',
+      'button.on{background:#2a2e3b;border-color:rgba(255,255,255,.4);color:#ffffff;font-weight:600}',
+      'button.primary{background:#2a2e3b;border-color:rgba(255,255,255,.4);color:#ffffff;font-weight:600}',
       'button.ghost{background:transparent}',
       'button.icon{width:36px;height:36px;padding:0;display:flex;align-items:center;justify-content:center;font-size:18px}',
       '.bar{display:flex;gap:7px;flex-wrap:wrap;padding:9px 14px;border-bottom:1px solid #262b3a;align-items:center}',
       '.stats{flex:1 1 100%;font-size:12.5px;color:#9aa3ba;line-height:1.45}',
       '.body{flex:1 1 auto;overflow:auto;-webkit-overflow-scrolling:touch;padding:10px 14px calc(env(safe-area-inset-bottom,0px) + 18px)}',
       '.card{border:1px solid #2b3247;border-radius:12px;background:#171b28;padding:10px 12px;margin:0 0 10px}',
-      '.card h2{margin:0 0 6px;font-size:13.5px;font-weight:650;color:#cbd6ff;letter-spacing:.1px}',
+      '.card h2{margin:0 0 6px;font-size:13.5px;font-weight:650;color:#ffffff;letter-spacing:.1px}',
       '.row{display:flex;gap:8px;font-size:12.5px;line-height:1.4;padding:2px 0}',
       '.row .k{color:#8d96ad;flex:0 0 40%}',
       '.row .v{color:#e9edf7;flex:1 1 auto;min-width:0;word-break:break-word}',
       '.note{font-size:11.5px;color:#7d869c;line-height:1.45;margin-top:6px}',
-      '.hit{font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#9fe6b4;word-break:break-all}',
-      '.hit b{color:#ffd479;font-weight:600}',
+      '.hit{font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#f2f4f8;word-break:break-all}',
+      '.hit b{color:#ffffff;font-weight:700}',
       '.entry{border-bottom:1px solid #212736;padding:7px 0;font-size:12px}',
       '.entry:last-child{border-bottom:0}',
       '.entry .l1{display:flex;gap:8px;align-items:baseline}',
-      '.entry .m{font-weight:650;font-size:11px;color:#93a0c0;flex:0 0 auto}',
-      '.entry .u{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#dfe6f6}',
+      '.entry .m{font-weight:650;font-size:11px;color:#c8cdd8;flex:0 0 auto}',
+      '.entry .u{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#f2f4f8}',
       '.entry .s{flex:0 0 auto;font-size:11px;color:#7d869c}',
       '.entry .meta{color:#6f788e;font-size:11px;margin-top:2px;display:flex;gap:8px;flex-wrap:wrap}',
       '.entry .b{color:#9aa3ba;font:11px/1.35 ui-monospace,Menlo,monospace;max-height:52px;overflow:hidden;word-break:break-all;margin-top:3px}',
-      '.ok{color:#7ee0a0}.bad{color:#ff8f8f}.warn{color:#ffd479}',
+      '.ok{color:#ffffff}.bad{color:#888888;font-weight:600}.warn{color:#eab308}',
       'input[type=text]{font:inherit;color:#e9edf7;background:#0f1219;border:1px solid #2f374b;border-radius:10px;padding:9px 11px;width:100%;-webkit-appearance:none;appearance:none}',
       '.empty{color:#6f788e;font-size:12.5px;padding:14px 4px;text-align:center}',
       '.mini{font-size:11.5px;color:#8d96ad}'
@@ -910,7 +910,7 @@
     fabBtn.setAttribute('style', 'all:initial;display:flex;align-items:center;justify-content:center;width:46px;height:46px;border-radius:50%;' +
       'background:rgba(18,21,31,.92);border:1px solid rgba(255,255,255,.16);box-shadow:0 8px 22px rgba(0,0,0,.35);cursor:pointer;' +
       '-webkit-appearance:none;appearance:none;');
-    fabBtn.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#9ec1ff" stroke-width="2" ' +
+    fabBtn.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" ' +
       'stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l5-6 4 4 3-3 6 5"></path><circle cx="7" cy="7" r="2"></circle></svg>';
     fabRoot.appendChild(fabBtn);
 

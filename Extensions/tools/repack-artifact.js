@@ -47,6 +47,34 @@ for(const [index,name] of [[3,'mse-ui'],[0,'mse-bridge']]) {
 }
 function monochromeVendorAssets(text) {
   return text
+    // Bootstrap CSS custom properties
+    .replace(/--bs-blue:\s*#[0-9a-fA-F]+/g, '--bs-blue:#ffffff')
+    .replace(/--bs-indigo:\s*#[0-9a-fA-F]+/g, '--bs-indigo:#c8cdd8')
+    .replace(/--bs-purple:\s*#[0-9a-fA-F]+/g, '--bs-purple:#c8cdd8')
+    .replace(/--bs-pink:\s*#[0-9a-fA-F]+/g, '--bs-pink:#c8cdd8')
+    .replace(/--bs-red:\s*#[0-9a-fA-F]+/g, '--bs-red:#888888')
+    .replace(/--bs-orange:\s*#[0-9a-fA-F]+/g, '--bs-orange:#c8cdd8')
+    .replace(/--bs-yellow:\s*#[0-9a-fA-F]+/g, '--bs-yellow:#c8cdd8')
+    .replace(/--bs-green:\s*#[0-9a-fA-F]+/g, '--bs-green:#ffffff')
+    .replace(/--bs-teal:\s*#[0-9a-fA-F]+/g, '--bs-teal:#c8cdd8')
+    .replace(/--bs-cyan:\s*#[0-9a-fA-F]+/g, '--bs-cyan:#c8cdd8')
+    .replace(/--bs-primary:\s*#[0-9a-fA-F]+/g, '--bs-primary:#ffffff')
+    .replace(/--bs-secondary:\s*#[0-9a-fA-F]+/g, '--bs-secondary:#c8cdd8')
+    .replace(/--bs-success:\s*#[0-9a-fA-F]+/g, '--bs-success:#ffffff')
+    .replace(/--bs-info:\s*#[0-9a-fA-F]+/g, '--bs-info:#c8cdd8')
+    .replace(/--bs-warning:\s*#[0-9a-fA-F]+/g, '--bs-warning:#c8cdd8')
+    .replace(/--bs-danger:\s*#[0-9a-fA-F]+/g, '--bs-danger:#888888')
+    .replace(/--bs-primary-rgb:\s*[\d,\s]+/g, '--bs-primary-rgb:255,255,255')
+    .replace(/--bs-success-rgb:\s*[\d,\s]+/g, '--bs-success-rgb:255,255,255')
+    .replace(/--bs-info-rgb:\s*[\d,\s]+/g, '--bs-info-rgb:200,205,216')
+    .replace(/--bs-warning-rgb:\s*[\d,\s]+/g, '--bs-warning-rgb:200,205,216')
+    .replace(/--bs-danger-rgb:\s*[\d,\s]+/g, '--bs-danger-rgb:136,136,136')
+    .replace(/--bs-link-color:\s*#[0-9a-fA-F]+/g, '--bs-link-color:#ffffff')
+    .replace(/--bs-link-hover-color:\s*#[0-9a-fA-F]+/g, '--bs-link-hover-color:#c8cdd8')
+    .replace(/--bs-link-color-rgb:\s*[\d,\s]+/g, '--bs-link-color-rgb:255,255,255')
+    .replace(/--bs-link-hover-color-rgb:\s*[\d,\s]+/g, '--bs-link-hover-color-rgb:200,205,216')
+    .replace(/--bs-focus-ring-color:\s*rgba\([^)]+\)/g, '--bs-focus-ring-color:rgba(255,255,255,.25)')
+    // Hex colors
     .replace(/#2196[fF]3/g, '#ffffff')
     .replace(/#64[bB]5[fF]6/g, '#c8cdd8')
     .replace(/#0d6efd/g, '#ffffff')
@@ -58,7 +86,18 @@ function monochromeVendorAssets(text) {
     .replace(/#0ea5e9/g, '#ffffff')
     .replace(/#1e88e5/g, '#ffffff')
     .replace(/#4fc3f7/g, '#ffffff')
-    .replace(/#3b82f6/g, '#ffffff');
+    .replace(/#3b82f6/g, '#ffffff')
+    .replace(/#667eea/g, '#3a4052')
+    .replace(/#5b8def/g, '#ffffff')
+    .replace(/#4aa3f0/g, '#ffffff')
+    .replace(/#7ee0a0/g, '#ffffff')
+    .replace(/#9fe6b4/g, '#c8cdd8')
+    .replace(/#9ec1ff/g, '#ffffff')
+    .replace(/#cbd6ff/g, '#ffffff')
+    .replace(/#dfe6f6/g, '#f2f4f8')
+    .replace(/#f4f6ff/g, '#12141a')
+    .replace(/#eef1fa/g, '#1c1f28')
+    .replace(/#ffd479/g, '#eab308');
 }
 script=script.replace(/^(\/\/ @version\s+)\S+/m,'$1'+version);
 script=script.replace(/"manifest":\{"name":"MSE","description":"__MSG_extensionDescription__","version":"[^"]+"/, '"manifest":{"name":"MSE","description":"__MSG_extensionDescription__","version":"' + version + '"');

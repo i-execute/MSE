@@ -732,7 +732,7 @@
           clearTimeout(timer);
           var j = res.json || {};
           var mine = !!(j && (j.name === 'MSE' || j.name === 'MSE gateway' || j.name === 'MSE router' || j.gateway === 'mse' || j.ok === true || j.version));
-          var vStr = j.version ? 'MSE ' + j.version + ' · online' : 'MSE 2.18.1 · online';
+          var vStr = j.version ? 'MSE ' + j.version + ' · online' : 'MSE 2.18.2 · online';
           return {
             ok: !!res.ok && mine,
             reachable: true,
@@ -941,8 +941,16 @@
       var url = self.url();
       if (!url) return Promise.resolve({ ok: false, code: 'no_gateway', message: 'gateway is not configured' });
       var started = Date.now();
+      if (typeof onStage === 'function') onStage('querying agent…');
+      var hasReceivedStage = false;
+      var stageTimer = setTimeout(function () {
+        if (!hasReceivedStage && typeof onStage === 'function') {
+          onStage('reasoning…');
+        }
+      }, 450);
       var body = {
         host: String(payload.host || ''),
+        identity: (payload.identity != null && Number.isFinite(Number(payload.identity))) ? Number(payload.identity) : null,
         question: String(payload.question || '').slice(0, 4000),
         type: String(payload.type || ''),
         options: (payload.options || []).slice(0, 20).map(function (o) { return String(o).slice(0, 300); }),
@@ -989,10 +997,22 @@
             });
             var value; try { value = JSON.parse(data.join('\n')); } catch (_) { return; }
             if (name === 'stage' && typeof onStage === 'function') onStage(value.stage);
+            if (name === 'stage' && typeof onStage === 'function') {
+              hasReceivedStage = true;
+              var stg = value.stage;
+              if (stg === 'reasoning') stg = 'reasoning…';
+              else if (stg === 'writing answer') stg = 'writing answer…';
+              else if (stg === 'looking at image') stg = 'looking at image…';
+              onStage(stg);
+            }
             if (name === 'result') result = value;
           }
           function read() {
             return reader.read().then(function (part) {
+              if (!hasReceivedStage && typeof onStage === 'function') {
+                hasReceivedStage = true;
+                onStage('reasoning…');
+              }
               pending += decoder.decode(part.value || new Uint8Array(), {stream:!part.done});
               var blocks = pending.split(/\r?\n\r?\n/); pending = blocks.pop(); blocks.forEach(handle);
               if (!part.done) return read();
@@ -1015,7 +1035,14 @@
                 if (line.indexOf('data:') === 0) data.push(line.slice(5).trim());
               });
               var value; try { value = JSON.parse(data.join('\n')); } catch (_) { return; }
-              if (name === 'stage' && typeof onStage === 'function') onStage(value.stage);
+              if (name === 'stage' && typeof onStage === 'function') {
+                hasReceivedStage = true;
+                var stg = value.stage;
+                if (stg === 'reasoning') stg = 'reasoning…';
+                else if (stg === 'writing answer') stg = 'writing answer…';
+                else if (stg === 'looking at image') stg = 'looking at image…';
+                onStage(stg);
+              }
               if (name === 'result') result = value;
             });
             if (result) j = result;
@@ -1028,6 +1055,8 @@
         });
       }).then(function (res) {
         clearTimeout(timer);
+        clearTimeout(stageTimer);
+        if (typeof onStage === 'function') onStage('writing answer…');
         var j = res.j || {};
         var ms = Date.now() - started;
         if (res.status === 503 && !j.ok) {
@@ -1044,6 +1073,7 @@
         return { ok: true, code: 'ok', ms: ms, answer: j.answer || null, matched: j.matched || null, confidence: j.confidence == null ? null : j.confidence, model: j.model || null, reasoning: j.reasoning ? String(j.reasoning).slice(0, 400) : null };
       }, function (e) {
         clearTimeout(timer);
+        clearTimeout(stageTimer);
         record.response = { error: (e && e.name) || 'network' };
         return { ok: false, code: (e && e.name === 'AbortError') ? 'timeout' : 'network', ms: Date.now() - started, message: (e && e.name === 'AbortError') ? ('the agent did not answer in ' + Math.round(timeoutMs / 1000) + ' s') : 'the request did not go out: ' + ((e && e.message) || 'network') };
       });

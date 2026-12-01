@@ -1,5 +1,5 @@
 {
-  "version": "2.18.1",
+  "version": "2.18.2",
   "brand": "MSE",
   "base": "2.22.0",
   "bundles": {
@@ -215,11 +215,11 @@
   },
   "pageScripts": {
     "mse-ui": {
-      "bytes": 148183,
-      "sha256": "52ee65a3f6251a88a56c1ad8d343632d5982b3a2af970a39a937ecce443c8ab1",
+      "bytes": 155054,
+      "sha256": "0a1d35e49cdc26196b214f394326f5904b91f85fea17738cd63d0870ce5d9539",
       "sanitizer": {
-        "comments": 85,
-        "strings": 9,
+        "comments": 89,
+        "strings": 11,
         "templates": 0,
         "regexps": 18,
         "windowRefs": 0,
@@ -239,8 +239,8 @@
       }
     },
     "mse-bridge": {
-      "bytes": 50669,
-      "sha256": "e3bc8d0aaa16093fbbb1fd4fbce6d18b119252552a2da002143465c4b6ab99bb",
+      "bytes": 52099,
+      "sha256": "f835a4288d2c92997a15ea03dd4f103a30312bea2cf77eb35bf0a61df5d37055",
       "sanitizer": {
         "comments": 28,
         "strings": 2,
@@ -267,12 +267,12 @@
     "scripts": 1,
     "headers": 1,
     "requires": 0,
-    "bytes": 1727999
+    "bytes": 1741041
   },
   "userscript": {
     "file": "Storage/artifacts/mse.user.js",
-    "bytes": 1732125,
-    "sha256": "3aad1995af7f9a8557efe3373fa0ee3e75e7e66e7a15bb359f4a03da94d931a1"
+    "bytes": 1745205,
+    "sha256": "184d97e6c407ca678a3dc0e92d58b3c8758a8a8a54390fb8322d264a63c64e9a"
   },
   "sanitizer": {
     "comments": 68,

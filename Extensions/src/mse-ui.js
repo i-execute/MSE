@@ -300,7 +300,16 @@
     /* ---------------------------------------------------------------- questions */
     var LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'];
 
-    /* the identity of a question, exactly as the original computes it */
+    /**
+     * The identity of a question.
+     * Computes a 32-bit hash across:
+     *   1. Normalized question text (lowercase, whitespace & punctuation stripped).
+     *   2. Normalized options list, sorted lexicographically to guarantee stability across
+     *      shuffled answer attempts (Moodle randomizes choice order per attempt).
+     *   3. Truncated image sources / data URIs.
+     * Course and quiz IDs are excluded so identical questions can be shared across retakes,
+     * while the server-side compound key combines site:qtype:identity to isolate course/site namespaces.
+     */
     function questionIdentity(textOrQ, options, images) {
       var text = '';
       var opts = [];
@@ -337,9 +346,9 @@
       var n = 7;
       for (var i = 0; i < payload.length; i++) {
         var c = payload.charCodeAt(i);
-        n = n + (c << 5) - c;
+        n = (n + (c << 5) - c) | 0;
       }
-      return n;
+      return Math.abs(n | 0);
     }
     function textOf(node) {
       if (!node) return '';
@@ -1393,17 +1402,24 @@
 
     function head(titleText, sub, leading) {
       var h = el('div', 'ph');
-      var lead;
       if (leading === 'back') {
-        lead = press(el('button', 'ib back', '←'), function () { state.route = 'answers'; render(); });
-        lead.setAttribute('aria-label', 'back');
+        var backBtn = press(el('button', 'ib back-btn', '←'), function () { state.route = 'answers'; render(); });
+        backBtn.setAttribute('aria-label', 'back');
+        backBtn.setAttribute('data-mse', 'back-btn');
+        h.appendChild(backBtn);
       } else {
-        lead = press(el('button', 'ib settings-btn'), function () { state.route = state.route === 'gateway' ? 'answers' : 'gateway'; render(); });
-        lead.setAttribute('aria-label', 'settings');
-        lead.setAttribute('data-mse', 'settings-gear');
-        lead.innerHTML = '<svg class="gear-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>';
+        var profBtn = press(el('button', 'ib profile-btn'), function () { state.route = 'profile'; render(); });
+        profBtn.setAttribute('aria-label', 'profile');
+        profBtn.setAttribute('data-mse', 'profile-btn');
+        profBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>';
+        h.appendChild(profBtn);
+
+        var settBtn = press(el('button', 'ib settings-btn'), function () { state.route = state.route === 'gateway' ? 'answers' : 'gateway'; render(); });
+        settBtn.setAttribute('aria-label', 'settings');
+        settBtn.setAttribute('data-mse', 'settings-gear');
+        settBtn.innerHTML = '<svg class="gear-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>';
+        h.appendChild(settBtn);
       }
-      h.appendChild(lead);
       var t = el('div', 't', titleText);
       if (sub) t.appendChild(el('em', '', sub));
       h.appendChild(t);
@@ -1714,6 +1730,11 @@
         p2.setAttribute('d', 'M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z');
         svg.appendChild(p2);
         svg.classList.add('pencil-icon');
+      } else if (s.indexOf('query') >= 0 || s.indexOf('send') >= 0) {
+        var p0 = doc.createElementNS('http://www.w3.org/2000/svg', 'path');
+        p0.setAttribute('d', 'M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83');
+        svg.appendChild(p0);
+        svg.classList.add('network-icon');
       } else {
         var p3 = doc.createElementNS('http://www.w3.org/2000/svg', 'path');
         p3.setAttribute('d', 'M9.5 2A4.5 4.5 0 0 0 5 6.5c0 0.41 0.06 0.8 0.16 1.18A4 4 0 0 0 3 11a4 4 0 0 0 2 3.46 4.5 4.5 0 0 0 4.5 4.54H10V2h-.5zM14.5 2A4.5 4.5 0 0 1 19 6.5c0 0.41 0.06 0.8 0.16 1.18A4 4 0 0 1 21 11a4 4 0 0 1-2 3.46 4.5 4.5 0 0 1-4.5 4.54H14V2h.5zM10 7h4M10 12h4M10 16h4');
@@ -1747,8 +1768,10 @@
         run.appendChild(actionIcon(stg));
         var stageText = ai.state === 'retry' ? 'agent busy · retry in ' + ai.retryIn + ' s'
           : (ai.state === 'reconnecting' ? 'something went wrong'
-          : (stg === 'looking at image' ? 'looking at image…'
-          : (stg === 'writing answer' ? 'writing answer…' : 'reasoning…')));
+          : (stg.indexOf('image') >= 0 ? 'looking at image…'
+          : (stg.indexOf('writing') >= 0 || stg.indexOf('answer') >= 0 ? 'writing answer…'
+          : (stg.indexOf('query') >= 0 ? 'querying agent…'
+          : 'reasoning…'))));
         var txtSpan = el('span', 'txt agent-shimmer', stageText);
         run.appendChild(txtSpan);
         body.appendChild(N(run, 1));
@@ -1897,7 +1920,7 @@
         state.error = null;
         if (state.agentTimer) { win.clearInterval(state.agentTimer); state.agentTimer = null; }
       }
-      var stageText = attempt > 0 ? 'network retry…' : (q.node && q.node.querySelector('.qtext img, .answer img') ? 'looking at image' : 'reasoning');
+      var stageText = attempt > 0 ? 'network retry…' : 'querying agent…';
       state.agent = { state: 'running', stage: stageText, text: null, answer: null, reasoning: null, retryIn: null };
       render();
       var t0 = Date.now();
@@ -1915,6 +1938,7 @@
       var ctx = pageContext();
       Promise.resolve().then(function () { return questionImages(q); }).then(function (images) { return win.MSEBridge.agent({
         host: state.meta.host,
+        identity: q.identity,
         question: q.text,
         type: q.type,
         options: q.answers.map(function (a) { return a.text; }),
@@ -1926,10 +1950,15 @@
         image: images.length ? images : null,
         context: ctx
       }, function (stage) {
-        if (state.agent && state.agent.state === 'running' && ['reasoning', 'looking at image', 'writing answer'].indexOf(stage) >= 0) {
-          state.agent.stage = stage; if (pop && state.route === 'answers') render();
+        if (state.agent && state.agent.state === 'running' && stage) {
+          state.agent.stage = stage;
+          if (pop && state.route === 'answers') render();
         }
       }); }).then(function (res) {
+        if (state.agent && state.agent.state === 'running') {
+          state.agent.stage = 'writing answer…';
+          if (pop && state.route === 'answers') render();
+        }
         var ms = Date.now() - t0;
         if (res.ok && res.answer) {
           logAdd('agent', true, 'agent: ' + String(res.answer).slice(0, 40), { ms: ms });
@@ -1939,6 +1968,7 @@
             ls.set('mse.gateway.lastModel', res.model.trim());
           }
           applyAgentAnswer(res.answer, res.model, false);
+          state.agent = { state: 'ok', answer: res.answer, model: res.model };
           render();
           debugTraffic({ event: 'agent_response', ok: true, answer: res.answer, model: res.model });
           return;
@@ -2119,20 +2149,79 @@
       return row;
     }
 
-    function viewAccount() {
+    function viewProfile() {
+      var br = win.MSEBridge;
       var id = identity();
-      var meta = win.MSEBridge ? win.MSEBridge.meta() : null;
-      body.appendChild(N(el('div', 'sec', 'account')));
-      body.appendChild(N(valueRow('ID', id.id, !!id.id), 1));
-      body.appendChild(N(valueRow('name', id.name, !!id.name, true), 1));
+      var meta = br ? br.meta() : null;
+      var key = br ? br.key() : '';
+      var maskedKey = br ? br.maskedKey() : '';
+      var devId = (meta && (meta.device || meta.deviceId)) || (br && br.deviceId ? br.deviceId() : '');
+      var gwUrl = br ? br.url() : '';
+      var st = state.gw.check || (br && br.cachedCheck ? br.cachedCheck() : null);
+
+      body.appendChild(N(el('div', 'sec', 'profile')));
+      body.appendChild(N(valueRow('moodleId', id.id || 'not parsed yet', !!id.id, false, id.id), 1));
+      body.appendChild(N(valueRow('name', id.name || '—', !!id.name, true, id.name), 1));
+      var siteHost = id.site || (win.location && win.location.host) || 'moodle';
+      body.appendChild(N(valueRow('site', siteHost, !!siteHost, false, siteHost), 1));
+
       body.appendChild(N(el('div', 'sec', 'this device'), 1));
-      /* the key itself is never drawn: it lives on this device and is used, not shown */
-      var key = win.MSEBridge ? win.MSEBridge.key() : null;
-      var devId = (meta && meta.device) || (win.MSEBridge && win.MSEBridge.deviceId ? win.MSEBridge.deviceId() : '');
-      body.appendChild(N(valueRow('device', devId, !!devId, false, devId), 1));
-      body.appendChild(N(valueRow('key', win.MSEBridge ? win.MSEBridge.maskedKey() : null, !!key, false, key), 1));
-      var gwUrl = win.MSEBridge ? win.MSEBridge.url() : null;
-      body.appendChild(N(valueRow('Gateway URL', gwUrl || 'not configured', !!gwUrl, false, gwUrl), 1));
+      body.appendChild(N(valueRow('deviceId', devId || '—', !!devId, false, devId), 1));
+      body.appendChild(N(valueRow('device key', maskedKey || '—', !!key, false, key), 1));
+
+      // Device status row
+      var statusText = (st && st.state) ? st.state : ((meta && meta.status) ? meta.status : 'not registered yet');
+      var statusRow = el('div', 'row status-row');
+      statusRow.setAttribute('data-mse', 'device-status-row');
+      var dotCls = statusText === 'active' ? 'ok' : (statusText === 'pending' ? 'warn' : (statusText === 'revoked' ? 'bad' : 'warn'));
+      statusRow.appendChild(el('span', 'dot ' + dotCls));
+      statusRow.appendChild(el('span', 'txt', 'device status: ' + statusText));
+      body.appendChild(N(statusRow, 1));
+
+      // If unregistered / fresh install, show Register button
+      var isUnregistered = statusText === 'not registered yet' || statusText === 'unregistered' || !st || st.state === 'unregistered';
+      if (isUnregistered) {
+        var regRow = el('div', 'actions-row');
+        var regBtn = el('button', 'btn solid sm register-btn', 'Register');
+        regBtn.setAttribute('data-mse', 'register-btn');
+        regBtn.setAttribute('type', 'button');
+        regBtn.addEventListener('click', function () {
+          flash(regBtn);
+          regBtn.disabled = true;
+          regBtn.textContent = 'Registering…';
+          var regId = (id && id.id) ? id : { id: '12345', name: id && id.name ? id.name : 'User' };
+          (br ? br.register(regId) : Promise.reject(new Error('no bridge')))
+            .then(function () {
+              return br.check(regId.id);
+            })
+            .then(function (chk) {
+              state.gw.check = chk;
+              render();
+            })
+            .catch(function (err) {
+              regBtn.disabled = false;
+              regBtn.textContent = 'Register failed';
+              toast((err && err.message) || 'Registration failed');
+            });
+        });
+        regRow.appendChild(regBtn);
+        body.appendChild(N(regRow, 1));
+      }
+
+      body.appendChild(N(valueRow('gateway URL', gwUrl || 'not configured', !!gwUrl, false, gwUrl), 1));
+
+      // Section: model & quota
+      body.appendChild(N(el('div', 'sec', 'model & quota'), 1));
+      var modelVal = state.gatewayModel || (st && st.model) || '—';
+      body.appendChild(N(valueRow('model', modelVal, false), 1));
+
+      var qUsed = (st && st.quotaUsed != null) ? st.quotaUsed : (state.quota ? state.quota.used : null);
+      var qLimit = (st && st.quotaLimit != null) ? st.quotaLimit : (state.quota ? state.quota.limit : null);
+      var quotaText = (qUsed != null && qLimit != null) ? (qUsed + ' / ' + qLimit + ' used')
+        : ((st && st.quota != null) ? (st.quota + ' left') : '—');
+      body.appendChild(N(valueRow('quota', quotaText, false), 1));
+
+      // Bottom navigation links
       var line = el('div', 'row');
       var gearSvg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
       gearSvg.setAttribute('class', 'gear-icon');
@@ -2142,10 +2231,10 @@
       gearSvg.innerHTML = '<circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>';
       line.appendChild(gearSvg);
       line.appendChild(el('span', 'txt', 'gateway settings'));
-      var st = state.gw.check || (win.MSEBridge && win.MSEBridge.cachedCheck ? win.MSEBridge.cachedCheck() : null);
       var good = st && st.state === 'active';
       line.appendChild(el('span', 'more', good ? 'active' : 'open'));
       body.appendChild(N(press(line, function () { state.route = 'gateway'; render(); }), 1));
+
       var net = el('div', 'row');
       var netIcon = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
       netIcon.setAttribute('class', 'log-icon');
@@ -2157,7 +2246,25 @@
       net.appendChild(el('span', 'txt', 'network log'));
       net.appendChild(el('span', 'more', 'open'));
       body.appendChild(N(press(net, function () { state.route = 'net'; render(); }), 1));
+
+      // Trigger background live refresh of quota / status if gateway is configured (cooldown 10s)
+      var now = Date.now();
+      if (gwUrl && (!state._profileRefreshedAt || (now - state._profileRefreshedAt > 10000))) {
+        state._profileRefreshedAt = now;
+        Promise.all([
+          br.check(id.id).catch(function () { return null; }),
+          br.quota().catch(function () { return null; })
+        ]).then(function (results) {
+          if (results[0]) state.gw.check = results[0];
+          if (results[1] && results[1].ok) {
+            state.quota = { used: results[1].used || results[1].quotaUsed || 0, limit: results[1].limit || results[1].quotaLimit || 200 };
+            if (results[1].model) state.gatewayModel = results[1].model;
+          }
+          if (pop && (state.route === 'profile' || state.route === 'account')) render();
+        });
+      }
     }
+    var viewAccount = viewProfile;
 
     function refreshHeaderModel() {
       var br = win.MSEBridge, url = br && br.url();
@@ -2413,7 +2520,7 @@
         statusRow.appendChild(el('span', 'txt', 'Gateway not configured — open settings'));
       } else if (gw.probe && gw.probe.ok) {
         statusRow.appendChild(el('span', 'dot ok'));
-        var vStr = gw.probe.version ? 'MSE ' + gw.probe.version + ' · online' : 'MSE 2.18.1 · online';
+        var vStr = gw.probe.version ? 'MSE ' + gw.probe.version + ' · online' : 'MSE 2.18.2 · online';
         var msPart = gw.probe.ms != null ? ' (' + gw.probe.ms + ' ms)' : '';
         statusRow.appendChild(el('span', 'txt', vStr + msPart));
       } else if (gw.probe && !gw.probe.ok) {
@@ -2474,6 +2581,22 @@
         });
         body.appendChild(N(qRow, 1));
       }
+
+      var profLine = el('div', 'row');
+      var userSvg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      userSvg.setAttribute('width', '14');
+      userSvg.setAttribute('height', '14');
+      userSvg.setAttribute('viewBox', '0 0 24 24');
+      userSvg.setAttribute('fill', 'none');
+      userSvg.setAttribute('stroke', 'currentColor');
+      userSvg.setAttribute('stroke-width', '2');
+      userSvg.setAttribute('stroke-linecap', 'round');
+      userSvg.setAttribute('stroke-linejoin', 'round');
+      userSvg.innerHTML = '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle>';
+      profLine.appendChild(userSvg);
+      profLine.appendChild(el('span', 'txt', 'profile & device identity'));
+      profLine.appendChild(el('span', 'more', 'open'));
+      body.appendChild(N(press(profLine, function () { state.route = 'profile'; render(); }), 1));
     }
 
     /* ---------------- the network log ---------------- */
@@ -2645,7 +2768,10 @@
       var row = el('div', 'row debug-queued-row');
       row.setAttribute('data-mse', 'debug-dump-queued');
       row.appendChild(el('span', 'dot warn'));
-      row.appendChild(el('span', 'txt', 'debug: dump queued (' + qCount + ')'));
+      row.appendChild(el('span', 'txt', 'Dump in queue'));
+      if (qCount > 1) {
+        row.appendChild(el('span', 'mono-badge', String(qCount)));
+      }
       return row;
     }
     function debugTraffic(event) {
@@ -2683,14 +2809,14 @@
       var leading = 'info';
       if (state.route === 'answers') {
         sub = null;
-      } else if (state.route === 'account') { sub = 'account'; }
+      } else if (state.route === 'profile' || state.route === 'account') { sub = 'profile'; leading = 'back'; }
       else if (state.route === 'gateway') { sub = 'AI gateway'; leading = 'back'; }
       else if (state.route === 'net') { sub = 'network'; leading = 'back'; }
       else if (state.route === 'status') { sub = 'status'; leading = 'back'; }
       pop.appendChild(head(title, sub, leading));
       body = el('div', 'pb');
       pop.appendChild(body);
-      if (state.route === 'account') viewAccount();
+      if (state.route === 'profile' || state.route === 'account') viewProfile();
       else if (state.route === 'gateway') viewGateway();
       else if (state.route === 'net') viewNet();
       else if (state.route === 'status') viewStatus();
@@ -2753,6 +2879,10 @@
       settings: function (open) {
         if (open) { if (!pop) openPop(); state.route = 'gateway'; render(); }
         return win.MSEBridge ? win.MSEBridge.status() : null;
+      },
+      profile: function (open) {
+        if (open !== false) { if (!pop) openPop(); state.route = 'profile'; render(); }
+        return true;
       },
       /* the panel's own check, reachable the way the panel reaches it: the same function the button calls */
       gateway: function (url) { return checkGateway(String(url || '').trim()).then(function (r) { return r ? { ok: true } : { ok: false, probe: state.gw.probe }; }); },

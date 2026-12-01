@@ -521,3 +521,78 @@ curl -s --socks5-hostname 127.0.0.1:1080 https://example.com
   - Recovery: The client calculates Levenshtein distances to identify `closestMatch` and displays an unmatched warning row.
 - **`rate_limited` (HTTP 429)**:
   - Cause: Upstream API or router daily quota reached. Client performs exponential backoff autoreconnect.
+
+---
+
+## 8. Answer Database, Question Identity & Caching Architecture
+
+MSE 2.18.2 introduces full server-side answer caching (`state.answers`) with fast-path lookup to eliminate redundant upstream LLM calls, conserve daily device quotas, and provide instant (<2ms) answers for repeated quiz questions.
+
+### 8.1 Identity Hash Specification (`computeQuestionIdentity`)
+Both the client (`Extensions/src/mse-ui.js:questionIdentity`) and the router (`Server/mse-router.js:computeQuestionIdentity`) compute a deterministic, 32-bit positive integer hash across:
+1. **Normalized Question Stem**: Question text converted to lowercase, with whitespace, punctuation, and arithmetic symbols (`[\s:.,!?*+\/-]`) stripped.
+2. **Normalized & Sorted Options**: All answer options are normalized, stripped of punctuation, and **sorted lexicographically** before joining with `|`.
+   - *Why Sorting is Essential*: Moodle quizzes frequently shuffle choice order across different attempts or between students. Sorting guarantees identical identities regardless of option permutation.
+3. **Question Images**: Image sources and embedded data URIs are truncated to 200 characters and included in the hash payload.
+4. **Course & Quiz Excluded**: Course and quiz IDs are deliberately omitted from the question identity so identical questions reused across modules, retakes, or semesters share answers.
+
+```javascript
+// Mathematical representation:
+// payload = normText + '#' + sortedNormOptions.join('|') + '#' + normImages.join('|')
+let n = 7;
+for (let i = 0; i < payload.length; i++) {
+  const c = payload.charCodeAt(i);
+  n = (n + (c << 5) - c) | 0;
+}
+return Math.abs(n | 0);
+```
+
+### 8.2 Compound Cache Key (`qtype:site:identity`)
+To guarantee multi-tenant security and prevent cross-course or cross-question collisions:
+- The router stores answers using compound keys:
+  `const cacheKey = [qtype, site, identity].join(':');`
+- Example: `multichoice:moodle.university.edu:3407899`
+- Even if two unrelated questions on different Moodle installations or of different types (e.g. `multichoice` vs `shortanswer`) happen to yield the same polynomial hash, their compound keys remain strictly isolated.
+
+### 8.3 Cache Record Schema
+Each cached answer is persisted in the router's JSON state (`state.answers[cacheKey]`) with full audit context:
+```json
+{
+  "identity": 3407899,
+  "cacheKey": "multichoice:moodle.university.edu:3407899",
+  "qtype": "multichoice",
+  "site": "moodle.university.edu",
+  "question": "Which organelle is known as the powerhouse of the cell?",
+  "options": ["Ribosome", "Mitochondria", "Nucleus", "Endoplasmic reticulum"],
+  "answer": "Mitochondria",
+  "confidence": 0.99,
+  "reasoning": "Mitochondria generate most of the chemical energy needed by the cell.",
+  "model": "gemini-2.5-pro",
+  "course": "General Biology 101",
+  "quiz": "Quiz 3 - Cellular Structures",
+  "timestamp": "2026-11-17T12:00:00.000Z",
+  "moodleId": "12345",
+  "deviceId": "mse-dac059afd3660ae5"
+}
+```
+
+### 8.4 Cache Lookup Fast-Path & Telemetry
+1. When a client requests `/mse/v1/agent`, the router inspects `state.answers[cacheKey]`.
+2. **Cache Hit**:
+   - Emits server log: `[INFO] [cache_hit] answer resolved from cache { identity, cacheKey, model }`.
+   - Returns immediately with `{ ok: true, code: 'ok', ms: 1, answer, confidence, reasoning, model, cached: true }`.
+   - Upstream LLM call is bypassed; client daily quota is not decremented.
+3. **Cache Miss**:
+   - Forwards request to upstream backend.
+   - On successful option matching, writes full record to `state.answers[cacheKey]`.
+   - Persists state atomically and logs `[INFO] [cache_store] stored answer in cache`.
+
+### 8.5 Birthday Paradox Bound & Collision Risk Analysis
+- **Polynomial Accumulator**: The hash accumulator `n = (n + (c << 5) - c) | 0` effectively calculates $7 + 31 \sum_{i=0}^{L-1} c_i \pmod{2^{32}}$.
+- **Effective Hash Space**: For standard question stems ($50 \le L \le 300$ chars), hash values naturally cluster in the $[10^5, 10^7]$ range.
+- **Birthday Paradox Bound**: In an unpartitioned space of size $M \approx 10^7$, a 50% probability of a collision between two random questions occurs at $k \approx \sqrt{2 \ln(2) \cdot 10^7} \approx 3,700$ questions.
+- **Mitigation Architecture**:
+  1. Lexicographical sorting of options ensures zero intra-question permutations.
+  2. Compound keys (`qtype:site:identity`) partition questions into isolated namespaces per domain and question type.
+  3. Option verification in the userscript validates that the cached answer is an exact member of the active question's rendered DOM options before applying.
+

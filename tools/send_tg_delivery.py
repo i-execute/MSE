@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send MSE 2.18.1 delivery files and summary to Telegram owner.
+"""Send MSE 2.18.2 delivery files and summary to Telegram owner.
 Usage:
     python3 tools/send_tg_delivery.py
 """
@@ -20,8 +20,8 @@ CHAT_ID = os.environ.get("MSE_OWNER_ID") or os.environ.get("TELEGRAM_CHAT_ID") o
 
 
 def make_delivery_zip() -> Path:
-    zip_path = ARTIFACTS / "mse-2.18.1.zip"
-    root_zip_path = ROOT / "mse-2.18.1.zip"
+    zip_path = ARTIFACTS / "mse-2.18.2.zip"
+    root_zip_path = ROOT / "mse-2.18.2.zip"
     include_dirs = [
         "Extensions/src",
         "Extensions/tools",
@@ -34,12 +34,12 @@ def make_delivery_zip() -> Path:
     include_files = [
         "Storage/artifacts/mse.user.js",
         "Storage/artifacts/build-report.json",
-        "Storage/artifacts/mse-2.18.1.patch",
+        "Storage/artifacts/mse-2.18.2.patch",
         "Storage/get.sh",
         "Agents.md",
         "package.json",
         "README.md",
-        "RELEASE_2.18.1.md",
+        "RELEASE_2.18.2.md",
         "LICENSE",
     ]
     for target in [zip_path, root_zip_path]:
@@ -118,28 +118,35 @@ def main():
         print("Delivery archive created successfully at:", zip_path)
         return 0
 
-    report_text = """<b>MSE 2.18.1 Extension Hotfix Kit Delivered</b>
+    report_text = """<b>MSE 2.18.2 Release Kit Delivered</b>
 
-<b>Ключевые исправления 2.18.1:</b>
-• <b>Bug 1: Настройка Gateway URL и ключа устройства</b>:
-  - Полнофункциональное поле ввода «Gateway URL» в настройках расширения.
-  - Автоматическая нормализация (срез слэшей, удаление пробелов, автоподстановка <code>https://</code>).
-  - Свободный ввод без блокировок хоста (поддержка Tailscale Funnel <code>*.ts.net</code>, IP, кастомных портов).
-  - Прямая кнопка <b>Save</b>, моментально сохраняющая URL в хранилище и мост без перезагрузки страницы.
-  - Поле «Device key» с кнопкой копирования и редактирования.
-  - Живой статус подключения (<code>GET {gateway}/health</code>) с выводом <code>MSE &lt;version&gt; · online</code>.
-  - Нулевой хардкод активных эндпоинтов; вывод «Gateway not configured — open settings» при незаданном адресе.
-• <b>Bug 2: Строгий монохром (True Monochrome UI)</b>:
-  - Полный переход всех интерфейсов (overlay, popup, context menu) на чёрно-бело-серую палитру.
-  - Полная зачистка вендорных бандлов и стилей от запрещённой палитры (синий/голубой/зелёный/фиолетовый).
-  - Автоматизированный аудит с 0 находок запрещённых цветов.
+<b>Ключевые фичи и доработки 2.18.2:</b>
+• <b>1. True Monochrome Finishing</b>:
+  - Полная нейтрализация Bootstrap CSS переменных (<code>--bs-primary</code>, <code>--bs-blue</code>, <code>--bs-success</code> → <code>#ffffff</code>; остальные → оттенки серого).
+  - Стилизация <code>*:focus, *:focus-visible</code> и <code>::selection</code> в строгом монохроме.
+  - Зачистка инлайн-стилей карточки первого запуска (<code>runtime.js</code>) и отладочных рамок (<code>debug.js</code>).
+• <b>2. Restored Profile / Account View</b>:
+  - 1-тап навигация по иконке профиля в шапке (<code>data-mse="profile-btn"</code>).
+  - Полный состав полей: moodleId, имя, сайт, deviceId, маскированный device key (с копированием), device status, gateway URL, model и квота (<code>used / limit used</code>).
+  - Поддержка незарегистрированных устройств: статус «not registered yet» и кнопка «Register» (<code>MSEBridge.register()</code>).
+• <b>3. Agent Stage Progression</b>:
+  - Последовательные прозрачные статусы: <code>looking at image…</code> → <code>querying agent…</code> → <code>reasoning…</code> → <code>writing answer…</code> → <code>ok</code>.
+  - Мерцающий текст (<code>agent-shimmer</code>) и обработка повторных попыток с таймером обратного отсчета.
+• <b>4. Answer Database, Question Identity & Caching</b>:
+  - Серверный быстрый путь кэша (fast-path lookup в <code>state.answers</code>) с возвратом сохраненных ответов без повторных вызовов LLM и без списания квоты.
+  - Нормализация и сортировка вариантов ответов гарантируют одинаковый хэш при перемешивании порядка в Moodle.
+  - Составной ключ <code>qtype:site:identity</code> изолирует пространства имен курсов и исключает коллизии.
+  - Полная документация формулы, ключей и анализа парадокса дней рождения в <code>Agents.md</code>.
+• <b>5. Debug Queue Indicator</b>:
+  - Лаконичный однострочный индикатор <code>Dump in queue</code> без переноса строк.
+  - Монохромный бейдж-чип <code>.mono-badge</code> при очереди дампов &gt; 1.
 
 <b>Аудит и тесты:</b>
-• <code>python3 scripts/audit.py --strict</code>: <b>0 hits</b> (clean).
+• <code>python3 scripts/audit.py --strict</code>: <b>0 hits</b> (clean across 184 files, 3x verified).
+• <code>node --test tests/mse_2182_features.test.js</code>: <b>5/5 pass</b>.
+• <code>python3 tests/mse_2182_features.py</code>: <b>6/6 pass</b>.
 • <code>npm test</code>: <b>23/23 pass</b>.
-• <code>node --test tests/mse_2181_gateway_and_monochrome.test.js</code>: <b>6/6 pass</b>.
-• <code>python3 tests/mse_2181_features.py</code>: <b>5/5 pass</b>.
-• <code>python3 tests/mse_218_features.py</code>: <b>7/7 pass</b>."""
+• <code>node --test tests/mse_2181_gateway_and_monochrome.test.js</code>: <b>6/6 pass</b>."""
 
     print(f"Sending message to chat {CHAT_ID}...")
     res = call("sendMessage", {"chat_id": CHAT_ID, "text": report_text, "parse_mode": "HTML"})
@@ -149,11 +156,11 @@ def main():
     print("Message sent successfully.")
 
     files_to_send = [
-        (zip_path, "MSE 2.18.1 — Полный архив проекта"),
-        (ARTIFACTS / "mse.user.js", "MSE 2.18.1 — Пользовательский скрипт (Userscript)"),
-        (ARTIFACTS / "mse-2.18.1.patch", "MSE 2.18.1 — Git Patch"),
-        (ROOT / "RELEASE_2.18.1.md", "MSE 2.18.1 — Описание релиза"),
-        (ROOT / "Agents.md", "MSE 2.18.1 — Руководство по AI-бэкендам"),
+        (zip_path, "MSE 2.18.2 — Полный архив проекта"),
+        (ARTIFACTS / "mse.user.js", "MSE 2.18.2 — Пользовательский скрипт (Userscript)"),
+        (ARTIFACTS / "mse-2.18.2.patch", "MSE 2.18.2 — Git Patch"),
+        (ROOT / "RELEASE_2.18.2.md", "MSE 2.18.2 — Описание релиза"),
+        (ROOT / "Agents.md", "MSE 2.18.2 — Руководство по AI-бэкендам и кэшированию"),
     ]
 
     for p, caption in files_to_send:

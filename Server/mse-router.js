@@ -48,7 +48,7 @@ process.env.GOYGRAM_VAULT = process.env.GOYGRAM_VAULT || VAULT_FILE;
 process.env.MSE_BOT_VAULT = process.env.MSE_BOT_VAULT || VAULT_FILE;
 const PORT = Number(process.env.MSE_PORT);
 const HOST = process.env.MSE_HOST || '127.0.0.1';
-const VERSION = '2.18.0';
+const VERSION = '2.18.2';
 const UPSTREAM_HOST = process.env.MSE_UPSTREAM_HOST || '127.0.0.1';
 const UPSTREAM_PORT = Number(process.env.MSE_UPSTREAM_PORT);
 const UPSTREAM_TLS = String(process.env.MSE_UPSTREAM_TLS || '') === '1';
@@ -151,7 +151,7 @@ ensureDataDir();
 
 /* settings that the owner changes from the panel are part of the state too: without them a restart silently
    put the quota back to the value from the environment */
-let state = { devices: {}, allow: [], log: [], applications: [], dumpNotifications: [], settings: {} };
+let state = { devices: {}, allow: [], log: [], applications: [], dumpNotifications: [], settings: {}, answers: {} };
 function loadState() {
   try {
     const raw = fs.readFileSync(STATE_FILE, 'utf8');
@@ -163,7 +163,8 @@ function loadState() {
         log: Array.isArray(parsed.log) ? parsed.log : [],
         applications: Array.isArray(parsed.applications) ? parsed.applications : [],
         dumpNotifications: Array.isArray(parsed.dumpNotifications) ? parsed.dumpNotifications : [],
-        settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}
+        settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {},
+        answers: parsed.answers && typeof parsed.answers === 'object' ? parsed.answers : {}
       };
       if (Number.isFinite(PORT) && PORT > 0) state.settings.msePort = PORT;
       if (Number.isFinite(UPSTREAM_PORT) && UPSTREAM_PORT > 0) state.settings.upstreamPort = UPSTREAM_PORT;
@@ -951,6 +952,44 @@ function upstreamJson(method, pathname, payload, onContent, abortEmitter) {
   });
 }
 
+/**
+ * Computes a stable 32-bit positive integer identity for a question across quiz attempts.
+ * Shuffled choices are sorted to produce identical hashes across attempts.
+ */
+function computeQuestionIdentity(textOrQ, options, images) {
+  let text = '';
+  let opts = [];
+  let imgs = [];
+  if (textOrQ && typeof textOrQ === 'object') {
+    text = textOrQ.text || textOrQ.question || '';
+    opts = textOrQ.options || (textOrQ.answers ? textOrQ.answers.map((a) => (a.text || '') + (a.imgSrc ? '::' + a.imgSrc : '')) : []);
+    imgs = textOrQ.images || textOrQ.image || [];
+  } else {
+    text = String(textOrQ || '');
+    if (Array.isArray(options)) opts = options;
+    if (Array.isArray(images)) imgs = images;
+  }
+  const normText = text.trim().toLowerCase().replace(/[\s:.,!?*+\/-]/g, '');
+  const normOpts = opts.map((o) => {
+    const str = (typeof o === 'string') ? o : (o && (o.text || o.label || o.data || o.src) || '');
+    return String(str || '').trim().toLowerCase().replace(/[\s:.,!?*+\/-]/g, '');
+  }).sort().join('|');
+  const normImgs = imgs.map((im) => {
+    const src = (typeof im === 'string') ? im : (im && (im.src || im.data || im.url || im.alt) || '');
+    return String(src || '').trim().slice(0, 200);
+  }).join('|');
+  let payload = normText;
+  if (normOpts || normImgs) {
+    payload += '#' + normOpts + '#' + normImgs;
+  }
+  let n = 7;
+  for (let i = 0; i < payload.length; i++) {
+    const c = payload.charCodeAt(i);
+    n = (n + (c << 5) - c) | 0;
+  }
+  return Math.abs(n | 0);
+}
+
 async function handleAgent(req, res, rec) {
   const left = quotaOf(rec);
   res.setHeader('x-quota-left', String(left));
@@ -966,6 +1005,37 @@ async function handleAgent(req, res, rec) {
     serverLog('warn', 'agent_bad_request', 'question is required', { deviceId: rec.deviceId });
     return oaiError(req, res, 400, 'question is required', 'bad_request');
   }
+
+  // Answer database identity & cache lookup fast path
+  const qtype = String(body.type || 'multichoice').toLowerCase();
+  const site = String(body.site || body.host || rec.site || 'default').toLowerCase();
+  const identity = (body.identity != null && Number.isFinite(Number(body.identity))) ? Math.abs(Number(body.identity) | 0) : computeQuestionIdentity(body.question, body.options, body.image);
+  const cacheKey = [qtype, site, identity].join(':');
+
+  if (state.answers && state.answers[cacheKey]) {
+    const cached = state.answers[cacheKey];
+    if (cached && cached.answer) {
+      serverLog('info', 'cache_hit', 'answer resolved from cache', {
+        deviceId: rec.deviceId,
+        moodleId: rec.moodleId,
+        identity,
+        cacheKey,
+        model: cached.model
+      });
+      note('agent cache_hit ' + String(body.question).slice(0, 40), rec);
+      return send(req, res, 200, {
+        ok: true,
+        code: 'ok',
+        ms: 1,
+        answer: cached.answer,
+        confidence: cached.confidence != null ? cached.confidence : 1.0,
+        reasoning: cached.reasoning || null,
+        model: cached.model || 'cached',
+        cached: true
+      });
+    }
+  }
+
   if (body.image) {
     const totalBytes = Array.isArray(body.image) ? body.image.reduce((n, x) => n + String(x && x.data ? x.data.length : 0), 0) : 0;
     if (!Array.isArray(body.image)) {
@@ -1270,6 +1340,34 @@ async function handleAgent(req, res, rec) {
   if (isFuzzyMatched) {
     resPayload.matched = 'fuzzy';
   }
+
+  // Answer database: cache answer with full context
+  if (!state.answers) state.answers = {};
+  state.answers[cacheKey] = {
+    identity: Number(identity),
+    cacheKey,
+    qtype,
+    site,
+    question: String(body.question || '').slice(0, 2000),
+    options: options.slice(0, 50),
+    answer: resPayload.answer,
+    confidence: resPayload.confidence,
+    reasoning: resPayload.reasoning,
+    model: resPayload.model,
+    course: (body.context && body.context.course) ? String(body.context.course).slice(0, 200) : null,
+    quiz: (body.context && body.context.quiz) ? String(body.context.quiz).slice(0, 200) : null,
+    timestamp: new Date().toISOString(),
+    moodleId: rec.moodleId || null,
+    deviceId: rec.deviceId || null
+  };
+  saveState();
+  serverLog('info', 'cache_store', 'stored answer in cache', {
+    deviceId: rec.deviceId,
+    identity,
+    cacheKey,
+    model: resPayload.model
+  });
+
   return reply(200, resPayload);
 }
 
@@ -1699,4 +1797,4 @@ if (require.main === module) {
   console.log('  state     :', STATE_FILE);
   });
 }
-module.exports = { VERSION, server, CFG, state: () => state, deviceIdOf, registerDevice, deviceByKey, ADMIN_TOKEN, handler, refreshModels, get modelsReady() { return modelsReady; }, handleAgent, buildAgentPrompt, matchOption, findBestMatch, normOpt, levenshteinDist };
+module.exports = { VERSION, server, CFG, state: () => state, deviceIdOf, registerDevice, deviceByKey, ADMIN_TOKEN, handler, refreshModels, get modelsReady() { return modelsReady; }, handleAgent, buildAgentPrompt, matchOption, findBestMatch, normOpt, levenshteinDist, computeQuestionIdentity };
