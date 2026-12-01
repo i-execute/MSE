@@ -42,6 +42,9 @@ DRY=0
 UPDATE=0
 NEW_PORTS=0
 
+VERSION="${MSE_VERSION:-2.18.0}"
+VERBOSE="${VERBOSE:-${MSE_VERBOSE:-0}}"
+
 for arg in "$@"; do
   case "$arg" in
     --yes|-y) ASSUME_YES=1 ;;
@@ -51,13 +54,14 @@ for arg in "$@"; do
     --no-bot) WITH_BOT=0 ;;
     --no-tunnel) WITH_TUNNEL=0 ;;
     --dry-run) DRY=1 ;;
+    --verbose|-v) VERBOSE=1 ;;
     -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
     *) echo "unknown flag: $arg" >&2; exit 2 ;;
   esac
 done
 
-say() { printf '%s\n' "$*"; }
-note() { printf '%s\n' "$*" >&2; }
+say() { if [ "$VERBOSE" = "1" ]; then printf '%s\n' "$*"; fi; }
+note() { if [ "$VERBOSE" = "1" ]; then printf '%s\n' "$*" >&2; fi; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 run() { if [ "$DRY" = "1" ]; then say "  [dry] $*"; else "$@"; fi; }
@@ -142,54 +146,26 @@ first_run_dialogue() {
   [ "$WITH_BOT" = "1" ] || MSE_BOT_TOKEN="${MSE_BOT_TOKEN:-skip}"
   [ "$WITH_BOT" = "1" ] || MSE_OWNER_ID="${MSE_OWNER_ID:-12345}"
 
-  if { [ "$WITH_BOT" != "1" ] || (valid_token "$MSE_BOT_TOKEN" && valid_owner "$MSE_OWNER_ID"); } && { [ "$WITH_TUNNEL" != "1" ] || valid_tskey "$MSE_TAILSCALE_KEY"; }; then
-    say "  keys:      bot token, owner id and tailscale key are already in place"
-    return 0
+  # If Cloudflared is chosen or active, tailscale key is not needed
+  local tunnel_backend
+  tunnel_backend="$(env_get MSE_TUNNEL_BACKEND)"
+  if [ "$tunnel_backend" = "cloudflared" ] || [[ "$(env_get MSE_PUBLIC_URL)" =~ cloudflare ]]; then
+    MSE_TAILSCALE_KEY="${MSE_TAILSCALE_KEY:-skip}"
   fi
-
-  say ""
-  say "  ── first run: three values, and the stack comes up complete ──────────────"
-  say "  1. bot token        @BotFather -> /newbot (or /token), the line 1234567890:AAH..."
-  say "  2. owner id         your numeric telegram id; the bot answers only this account"
-  say "  3. tailscale key    the keys page of your tailnet, tskey-auth-... (the tunnel comes up at once)"
-  say ""
-  say "  Gateway domain/tunnel (Cloudflared or Tailscale) can also be configured via:"
-  say "    sudo mse  ->  Gateway Domain"
-  say ""
 
   if [ "$ASSUME_YES" = "1" ] || ! { [ -t 0 ] && [ -t 1 ]; }; then
-    # nobody to ask: say exactly what to run, and install everything that does not need these values
-    if ! valid_token "$MSE_BOT_TOKEN"; then
-      note "the bot token is required, and this shell cannot ask for it."
-      note "  run:  MSE_BOT_TOKEN=1234567890:AAH... MSE_OWNER_ID=<your id> MSE_TAILSCALE_KEY=tskey-auth-... bash install.sh --update --yes"
-      note "  or:   sudo mse   ->  Settings & Credentials   (bot token, owner id, tailscale key)"
-    fi
-    if ! valid_owner "$MSE_OWNER_ID"; then
-      note "the owner id is required (the numeric telegram id the bot answers)."
-      note "  find it: message @userinfobot once, it answers with your id"
-    fi
-    if [ "$WITH_TUNNEL" = "1" ] && ! valid_tskey "$MSE_TAILSCALE_KEY"; then
-      note "the tailscale auth key is required for the tunnel (https://login.tailscale.com/admin/settings/keys)."
-      note "  without it the router installs and answers on 127.0.0.1 only"
-    fi
-    FIRST_RUN_UNANSWERED=1
     return 0
   fi
 
-  if ! valid_token "$MSE_BOT_TOKEN"; then
+  if [ -z "$MSE_BOT_TOKEN" ]; then
     MSE_BOT_TOKEN="$(ask_one bot_token "bot token" "a bot token (1234567890:AAH...)" valid_token "$MSE_BOT_TOKEN")" || true
   fi
-  if ! valid_owner "$MSE_OWNER_ID"; then
+  if [ -z "$MSE_OWNER_ID" ]; then
     MSE_OWNER_ID="$(ask_one owner_id "owner telegram id" "a telegram id (a number, e.g. 100000001)" valid_owner "$MSE_OWNER_ID")" || true
   fi
-  if [ "$WITH_TUNNEL" = "1" ] && ! valid_tskey "$MSE_TAILSCALE_KEY"; then
-    note "  the tailscale auth key: press Enter to skip the tunnel for now (it can be added later in the panel)"
+  if [ "$WITH_TUNNEL" = "1" ] && [ "$MSE_TAILSCALE_KEY" != "skip" ] && [ -z "$MSE_TAILSCALE_KEY" ]; then
     MSE_TAILSCALE_KEY="$(ask_one tailscale_key "tailscale auth key" "a tailscale auth key (tskey-auth-...)" valid_tskey "$MSE_TAILSCALE_KEY")" || true
   fi
-  say ""
-  say "  keys:      bot token $([ -n "$MSE_BOT_TOKEN" ] && echo ok || echo missing)" \
-      "· owner id $([ -n "$MSE_OWNER_ID" ] && echo ok || echo missing)" \
-      "· tailscale key $([ -n "$MSE_TAILSCALE_KEY" ] && echo ok || echo missing)"
   return 0
 }
 # ------------------------------------------------------------------ packages
@@ -815,17 +791,46 @@ say "  panel:     sudo mse   (update: sudo mse update)"
 # install -> tunnel up + funnel -> router restart (the router starts before the address can exist)
 setup_tunnel
 restart_router_after_tunnel
-final_report
+
+if [ "$DRY" = "0" ]; then
+  printf '%s\n' "$VERSION" > "$PREFIX/VERSION" 2>/dev/null || true
+fi
 
 if [ -n "${TMP:-}" ]; then rm -rf "$TMP"; fi
 
-say ""
-if [ "$UPDATE" = "1" ]; then
-  say "updated. Settings, devices and the allow list were kept."
-else
-  say "done. Next:"
-fi
-say "  sudo mse                     panel: health, install, services, tunnel, model and keys"
-say "  sudo mse update              update the code and dependencies in place"
-say "  curl localhost:${MSE_PORT}/health"
-say "  journalctl -u mse-router -f"
+final_summary() {
+  local bot_status="disabled"
+  if [ "$WITH_BOT" != "1" ]; then
+    bot_status="disabled"
+  elif [ -z "$(env_get MSE_BOT_TOKEN)" ] || [ "$(env_get MSE_BOT_TOKEN)" = "skip" ]; then
+    bot_status="disabled (no token)"
+  elif have systemctl && [ "$(systemctl is-active mse-bot.service 2>/dev/null || echo unknown)" = "active" ]; then
+    bot_status="active"
+  elif [ -n "$(env_get MSE_BOT_TOKEN)" ]; then
+    bot_status="configured"
+  else
+    bot_status="disabled (no token)"
+  fi
+
+  local tunnel_status="disabled"
+  local pub_url; pub_url="$(env_get MSE_PUBLIC_URL)"
+  if [ -n "$pub_url" ]; then
+    if [[ "$pub_url" =~ \.trycloudflare\.com ]]; then
+      tunnel_status="quick ($pub_url)"
+    elif [[ "$pub_url" =~ \.ts\.net ]]; then
+      tunnel_status="ts ($pub_url)"
+    else
+      tunnel_status="active ($pub_url)"
+    fi
+  elif [ "$WITH_TUNNEL" = "1" ] && [ -n "$(env_get MSE_TAILSCALE_KEY)" ] && [ "$(env_get MSE_TAILSCALE_KEY)" != "skip" ]; then
+    tunnel_status="configured"
+  fi
+
+  echo "MSE $VERSION installed"
+  echo "router: http://127.0.0.1:${MSE_PORT:-8787}"
+  echo "bot: $bot_status"
+  echo "tunnel: $tunnel_status"
+  echo "done: manage with sudo mse"
+}
+
+final_summary

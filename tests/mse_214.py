@@ -48,6 +48,7 @@ def test_1_port_preservation():
         # Run install.sh in dry-run mode without --new-ports
         test_env = {
             "PATH": os.environ["PATH"],
+            "VERBOSE": "1",
             "MSE_STATE_DIR": str(state_dir),
             "MSE_ENV_DIR": str(env_dir),
             "MSE_ENV_FILE": str(env_file),
@@ -116,7 +117,7 @@ Nov 20 12:00:04 server tailscaled[100]: normal traffic
         report = json.loads(res.stdout)
 
         assert report["ok"] is False, "Expected ok=False due to edge drops"
-        assert "ts.net-edge протух, сделай funnel reset" in report["verdict"]
+        assert "ts.net edge is stale, run funnel reset" in report["verdict"]
         assert "no rules matched" in report["diagnosis"]
         assert report["checks"]["drops_count"] == 2
         assert report["checks"]["tls_eof_count"] == 1
@@ -134,7 +135,7 @@ Nov 20 12:00:04 server tailscaled[100]: normal traffic
             capture_output=True,
             text=True
         )
-        assert "ts.net-edge протух, сделай funnel reset" in res_hr.stdout
+        assert "ts.net edge is stale, run funnel reset" in res_hr.stdout
         assert "sudo mse-tunnel.sh funnel-reset 34851" in res_hr.stdout
     print("  -> Passed: Tunnel doctor parses journal drops, reports edge failure and treatment command.")
 

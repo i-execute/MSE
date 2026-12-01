@@ -118,8 +118,8 @@ class g:
 # ==============================================================================
 # TUI COLOR PALETTE CONFIGURATION
 # owner will replace / владелец заменит
-# Единая точка настройки цветов TUI: смена палитры = правка одного словаря.
-# Все цвета TUI берутся ТОЛЬКО из PALETTE.
+# Single configuration point for TUI colors: changing palette = editing one dict.
+# All TUI colors are taken ONLY from PALETTE.
 # ==============================================================================
 PALETTE = {
     "reset": "\033[0m",
@@ -1458,6 +1458,23 @@ class Stack:
     def installed(self) -> bool:
         return (self.prefix / "mse-router.js").is_file()
 
+    def version(self) -> str:
+        ver_file = self.prefix / "VERSION"
+        if ver_file.is_file():
+            try:
+                v = ver_file.read_text(encoding="utf-8").strip()
+                if v:
+                    return v
+            except Exception:
+                pass
+        try:
+            body = http_json(f"http://127.0.0.1:{self.port}/health", timeout=1)
+            if body.get("version"):
+                return str(body["version"])
+        except Exception:
+            pass
+        return "2.18.0"
+
     def probe_router(self) -> tuple[str, str]:
         try:
             health = http_json(f"http://127.0.0.1:{self.port}/health")
@@ -1543,7 +1560,7 @@ class Setup:
             host = socket.gethostname().split(".")[0] or "server"
         except Exception:  # noqa: BLE001
             host = "server"
-        return paint(user + "@" + host, theme.muted)
+        return paint(user + "@" + host + " · v" + self.stack.version(), theme.muted)
 
     def pill_for(self, kind: str) -> str:
         return {"up": pill("up", theme.badge_ok), "warn": pill("warn", theme.badge_warn),
@@ -1655,6 +1672,20 @@ class Setup:
                 out[key] = str(value).strip()
         return out
 
+    def is_cloudflared_active(self) -> bool:
+        url = self.env.get("MSE_PUBLIC_URL", "")
+        if "trycloudflare.com" in url or "cloudflare" in url:
+            return True
+        tb_file = Path(self.state_dir) / "tunnel.json"
+        if tb_file.is_file():
+            try:
+                data = json.loads(tb_file.read_text(encoding="utf-8"))
+                if data.get("backend") == "cloudflared":
+                    return True
+            except Exception:
+                pass
+        return False
+
     def missing_keys(self) -> list[str]:
         """What the first run would still have to ask for: shown before the install, not discovered halfway."""
         missing = []
@@ -1662,8 +1693,9 @@ class Setup:
             missing.append("bot token (BotFather)")
         if not str(self.credentials.get("OWNER_ID") or self.env.get("MSE_OWNER_ID", "")).strip():
             missing.append("owner id (@userinfobot)")
-        if not str(self.credentials.get("TAILSCALE_KEY") or self.env.get("MSE_TAILSCALE_KEY", "")).strip():
-            missing.append("tailscale key (login.tailscale.com/admin/settings/keys)")
+        if not self.is_cloudflared_active():
+            if not str(self.credentials.get("TAILSCALE_KEY") or self.env.get("MSE_TAILSCALE_KEY", "")).strip():
+                missing.append("tailscale key (login.tailscale.com/admin/settings/keys)")
         return missing
 
     def installer_argv(self) -> list[str]:
@@ -1791,10 +1823,9 @@ class Setup:
         sub = Menu(
             paint("2", theme.accent, theme.bold) + paint(" " + g.half + " ", theme.muted) + paint("Gateway Domain", theme.title),
             [
-                RadioOption("cf_named", "Cloudflared (Named Tunnel — постоянный)", "Персональный tunnel через Cloudflare-аккаунт: постоянный домен", "stable"),
-                RadioOption("cf", "Cloudflared (Quick Tunnel — временный)", "Быстрый старт на *.trycloudflare.com (адрес временный, сменится при рестарте)", "quick"),
+                RadioOption("cf", "Cloudflared (Quick Tunnel — temporary)", "Fast start on *.trycloudflare.com (dynamic address, changes on restart)", "quick"),
                 RadioOption("ts", "Tailscale (Funnel — ts.net)", "Persistent HTTPS *.ts.net address (prompts for auth key on demand)", "stable"),
-                RadioOption("doctor", "Tunnel Doctor & Diagnostics", "Проверка DNS, 443 latency, соответствия портов, логов дропов edge-кэша", "doctor"),
+                RadioOption("doctor", "Tunnel Doctor & Diagnostics", "Verify DNS, 443 latency, port match, edge cache drop logs", "doctor"),
                 RadioOption("off", "Turn off Tunnel", "Stop the active tunnel process or funnel", "safe"),
                 RadioOption("status", "Status", "Show active tunnel backend, mode, and public address", "info"),
             ],
@@ -1812,42 +1843,17 @@ class Setup:
         self.limit = width()
         ok = False
         text = ""
-        if cmd == "cf_named":
-            token_field = Field("CF_TOKEN", "tunnel token", True, self.env.get("MSE_CF_TOKEN", ""), "Cloudflare Zero Trust tunnel token (eyJh...)")
-            domain_field = Field("CF_DOMAIN", "gateway domain", False, self.env.get("MSE_CF_DOMAIN", "") or self.env.get("MSE_PUBLIC_URL", ""), "Permanent domain, e.g. gateway.mycorp.com")
-            editor = FieldEditor(
-                paint("CF", theme.accent, theme.bold) + paint(" " + g.half + " ", theme.muted) + paint("Cloudflared Named Tunnel", theme.title),
-                [token_field, domain_field],
-                subtitle="Enter your Cloudflare tunnel token and domain (or Esc to cancel).",
-            )
-            if not editor.ask() or not token_field.value.strip() or not domain_field.value.strip():
-                return False
-            token_val = token_field.value.strip()
-            domain_val = domain_field.value.strip()
-            if not domain_val.startswith("http://") and not domain_val.startswith("https://"):
-                domain_val = "https://" + domain_val
-            with Spinner("installing & starting named cloudflared") as spin:
-                try:
-                    subprocess.run([script, "cloudflared-install"], capture_output=True, text=True, timeout=120)
-                    out = subprocess.run([script, "cloudflared-named", token_val, domain_val, self.stack.port], capture_output=True, text=True, timeout=60)
-                    ok = out.returncode == 0
-                    text = (out.stdout or "").strip() or (out.stderr or "").strip()
-                    if ok:
-                        self.env["MSE_CF_TOKEN"] = token_val
-                        self.env["MSE_CF_DOMAIN"] = domain_val
-                        self.env["MSE_PUBLIC_URL"] = domain_val
-                except (OSError, subprocess.SubprocessError) as exc:
-                    ok, text = False, str(exc)
-                spin.close(OK if ok else BAD, "named cloudflared")
-        elif cmd in ("cf_quick", "cf"):
+        if cmd in ("cf_quick", "cf"):
             with Spinner("installing & starting quick cloudflared") as spin:
                 try:
                     subprocess.run([script, "cloudflared-install"], capture_output=True, text=True, timeout=120)
                     out = subprocess.run([script, "cloudflared", self.stack.port], capture_output=True, text=True, timeout=60)
                     ok = out.returncode == 0
-                    text = (out.stdout or "").strip() or (out.stderr or "").strip()
+                    raw = (out.stdout or "").strip() or (out.stderr or "").strip()
                     if ok:
-                        text = text + "\n[!] Внимание: адрес trycloudflare.com временный. При смене URL бот пришлет уведомление."
+                        text = "URL:\n" + raw + "\n\nNotice: trycloudflare.com provides a temporary dynamic URL that changes on restart. Bot will notify on URL change."
+                    else:
+                        text = raw
                 except (OSError, subprocess.SubprocessError) as exc:
                     ok, text = False, str(exc)
                 spin.close(OK if ok else BAD, "quick cloudflared")
@@ -1922,8 +1928,9 @@ class Setup:
             Field("OWNER_ID", "owner id", False, self.contrib_or("OWNER_ID"), "Your numeric Telegram id (the person the bot answers)"),
             Field("API_ID", "api id", False, self.contrib_or("API_ID"), "my.telegram.org → App api_id (optional, for the MTProto transport)"),
             Field("API_HASH", "api hash", True, self.contrib_or("API_HASH"), "my.telegram.org → App api_hash (optional, masked)"),
-            Field("TAILSCALE_KEY", "tailscale key", True, self.contrib_or("TAILSCALE_KEY"), "tskey-auth-… (or empty and log in by link)"),
         ]
+        if not self.is_cloudflared_active():
+            fields.append(Field("TAILSCALE_KEY", "tailscale key", True, self.contrib_or("TAILSCALE_KEY"), "tskey-auth-… (or empty and log in by link)"))
         editor = FieldEditor(
             paint("4", theme.accent, theme.bold) + paint(" " + g.half + " ", theme.muted) + paint("Settings & Credentials", theme.title),
             fields,
@@ -1932,15 +1939,17 @@ class Setup:
         )
         if not editor.ask():
             return False
-        self.settings["MODEL"] = fields[0].value.strip()
-        self.settings["QUOTA"] = fields[1].value.strip()
-        self.settings["DUMP_QUOTA"] = fields[2].value.strip()
-        self.settings["UPSTREAM_PORT"] = fields[3].value.strip()
-        self.credentials["BOT_TOKEN"] = fields[4].value.strip()
-        self.credentials["OWNER_ID"] = fields[5].value.strip()
-        self.credentials["API_ID"] = fields[6].value.strip()
-        self.credentials["API_HASH"] = fields[7].value.strip()
-        self.credentials["TAILSCALE_KEY"] = fields[8].value.strip()
+        f_map = {f.name: f.value.strip() for f in fields}
+        self.settings["MODEL"] = f_map.get("MODEL", "")
+        self.settings["QUOTA"] = f_map.get("QUOTA", "")
+        self.settings["DUMP_QUOTA"] = f_map.get("DUMP_QUOTA", "")
+        self.settings["UPSTREAM_PORT"] = f_map.get("UPSTREAM_PORT", "")
+        self.credentials["BOT_TOKEN"] = f_map.get("BOT_TOKEN", "")
+        self.credentials["OWNER_ID"] = f_map.get("OWNER_ID", "")
+        self.credentials["API_ID"] = f_map.get("API_ID", "")
+        self.credentials["API_HASH"] = f_map.get("API_HASH", "")
+        if "TAILSCALE_KEY" in f_map:
+            self.credentials["TAILSCALE_KEY"] = f_map["TAILSCALE_KEY"]
         if self.dry_run:
             self.notes.append("dry run: the settings were not written")
             return True
@@ -1953,8 +1962,9 @@ class Setup:
             "MSE_OWNER_ID": self.credentials["OWNER_ID"],
             "MSE_API_ID": self.credentials["API_ID"],
             "MSE_API_HASH": self.credentials["API_HASH"],
-            "MSE_TAILSCALE_KEY": self.credentials["TAILSCALE_KEY"],
         }
+        if "TAILSCALE_KEY" in f_map:
+            updates["MSE_TAILSCALE_KEY"] = self.credentials["TAILSCALE_KEY"]
         try:
             env_write(self.stack.env_file, updates)
         except OSError as exc:
@@ -2083,7 +2093,7 @@ class Setup:
     # ------------------------------------------------------------------ run
     def run(self) -> int:
         if "--version" in self.argv:
-            write(paint("MSE setup 2.0 · " + TITLE, theme.accent))
+            write(paint(f"MSE setup {self.stack.version()} · " + TITLE, theme.accent))
             return 0
         if not has_tty():
             self.show_health()

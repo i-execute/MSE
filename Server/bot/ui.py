@@ -9,7 +9,20 @@ import re
 from html import escape
 from typing import Any, Iterable
 
-from goygram.rich import Rich
+try:
+    from goygram.rich import Rich
+except ImportError:  # pragma: no cover
+    class Rich:  # type: ignore[no-redef]
+        """Stand-in for goygram.rich.Rich when goygram is not installed."""
+        def __init__(self) -> None:
+            self._parts: list[str] = []
+
+        def add(self, part: str) -> None:
+            if part:
+                self._parts.append(str(part))
+
+        def build(self) -> str:
+            return "\n".join(self._parts)
 
 from . import icons
 
@@ -84,11 +97,12 @@ def ico(name: object, tail: str = " ") -> str:
 
 
 def glyph(name: object, tail: str = " ") -> str:
-    """Always return at least the Unicode emoji, with custom emoji when pack is on."""
-    if _ICONS_ON:
-        mark = icons.markup(name)
-        if mark:
-            return mark + tail
+    """Return custom emoji or unicode when icons on, empty when icons off."""
+    if not _ICONS_ON:
+        return ""
+    mark = icons.markup(name)
+    if mark:
+        return mark + tail
     alt = icons.unicode(name)
     return alt + tail if alt else ""
 
@@ -214,12 +228,12 @@ def long_block(title: str, text: str, limit: int = 3500) -> str:
 
 def status_line(connected: bool, running: bool, installed: bool) -> str:
     if not connected:
-        return chip_html(ico("fail", " ") + esc("не подключен"))
+        return chip_html(ico("fail", " ") + esc("disconnected"))
     if not installed:
-        return chip_html(ico("warn", " ") + esc("не установлен"))
+        return chip_html(ico("warn", " ") + esc("not installed"))
     if running:
-        return chip_html(ico("ok", " ") + esc("работает"))
-    return chip_html(ico("stop", " ") + esc("остановлен"))
+        return chip_html(ico("ok", " ") + esc("running"))
+    return chip_html(ico("stop", " ") + esc("stopped"))
 
 
 # ------------------------------------------------------------------ buttons
@@ -301,7 +315,7 @@ def input_row(label: str, ident: str, ctx: object = "-", icon: str = "tag") -> s
 
     buttons: list[str] = [inline_button(label, inline.prefill(ident, ctx), icon=icon)]
     if inline.has_options(ident):
-        buttons.append(inline_button("выбрать", inline.list_query(ident, ctx), icon="compass"))
+        buttons.append(inline_button("select", inline.list_query(ident, ctx), icon="compass"))
     return row(*buttons)
 
 
@@ -350,13 +364,9 @@ def screen(
 
 
 def table(pairs: Iterable[Any], headers: tuple[str, str] | None = None) -> str:
-    head = ""
+    lines: list[str] = []
     if headers:
-        head = (
-            f'<tr><th align="left"><span style="color: {PALETTE["cornflower"]}">{esc(headers[0])}</span></th>'
-            f'<th align="right"><span style="color: {PALETTE["cornflower"]}">{esc(headers[1])}</span></th></tr>'
-        )
-    cells = []
+        lines.append(f'<b><span style="color: {PALETTE["cornflower"]}">{esc(headers[0])} · {esc(headers[1])}</span></b>')
     for item in pairs:
         if isinstance(item, (list, tuple)):
             values = list(item)
@@ -366,11 +376,11 @@ def table(pairs: Iterable[Any], headers: tuple[str, str] | None = None) -> str:
         else:
             icon, key, value = "", str(item), ""
         icon_part = ico(icon, " ") if icon else ""
-        cells.append(
-            f'<tr><td align="left">{icon_part}<span style="color: {PALETTE["lavender"]}">{esc(key)}</span></td>'
-            f'<td align="right">{value}</td></tr>'
-        )
-    return f'<table bordered="false" striped="false">{head}{"".join(cells)}</table>'
+        if value is not None and str(value) != "":
+            lines.append(f'{icon_part}<b><span style="color: {PALETTE["lavender"]}">{esc(key)}:</span></b> {value}')
+        else:
+            lines.append(f'{icon_part}<b><span style="color: {PALETTE["lavender"]}">{esc(key)}</span></b>')
+    return f'<p>{"<br>".join(lines)}</p>'
 
 
 def facts(pairs: Iterable[Any], icon: str = "") -> str:

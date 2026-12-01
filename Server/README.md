@@ -31,19 +31,19 @@ Flags: none of this is meant to be typed by hand on a fresh machine — `Storage
 `mse-server.js` is the older 1.0 gateway (no proxying); the tests keep it working as a reference.
 
 
-## Диагностика 2.6
+## Diagnostics 2.6
 
-POST `/mse/v1/dump` требует активный ключ устройства. Квота — 50 дампов в сутки на устройство; результат до 256 KiB, большие снимки усечены с `truncated`. Данные лежат в `$MSE_DATA_DIR/dumps` (на установке `/var/lib/mse/dumps`, при ручном запуске `~/.local/share/mse/dumps`; каталог 0700, файлы 0600), сохраняется до 100. Список и чтение доступны только через админ API, бот уведомляет владельца и выдаёт файл. Дампы не помещать в git.
+POST `/mse/v1/dump` requires an active device key. Quota is configurable (default unlimited or 50 dumps/day per device); payloads are up to 256 KiB, larger snapshots are marked `truncated`. Data is stored in `$MSE_DATA_DIR/dumps` (`/var/lib/mse/dumps` on installed servers, `~/.local/share/mse/dumps` on manual runs; directory 0700, files 0600), preserving up to 100 dumps. Listing and reading are restricted to admin API; bot notifies the owner and delivers files. Never commit dumps to git.
 
-Регистрация нового ключа всегда ожидает отдельного решения владельца; существующая привязка ключа к ID неизменна. Первая заявка содержит Moodle ID, заявленный клиентом: это не криптографическое подтверждение с сервера Moodle, владелец должен проверять заявку перед одобрением.
+New key registration always awaits explicit owner approval; existing key-to-ID binding is immutable. Initial application contains the Moodle ID claimed by the client: this is not a cryptographic assertion from Moodle server, so the owner must verify the application before approving.
 
-Удаляются известные секретные поля, видимые cookie и значения скрытых/парольных полей; произвольные секреты в текстах и HTML невозможно гарантированно распознать автоматически. Дампы могут содержать личные данные.
+Known sensitive fields, visible cookies, and hidden/password field values are sanitized; arbitrary secrets inside question texts or HTML cannot be reliably identified automatically. Dumps may contain personal user data.
 
 ## AI backend (AI_PROXY, SOCKS5 & Geo-block)
 
-Для подключения к AI-бэкендам (Google Antigravity, OpenAI, Claude и др.):
-* `AI_PROXY` — параметр SOCKS5 прокси для AI-бэкенда (формат: `socks5://<host>:<port>`, например `socks5://127.0.0.1:1080`).
-* По умолчанию: пусто (прямое соединение).
-* Датацентровые IP провайдеров (например, Google) могут блокироваться с ошибкой `User location is not supported` — в таком случае требуется указать `AI_PROXY`.
-* Проверка geo-блока: проверка ответа модели напрямую и через SOCKS5 (`curl --socks5-hostname <host>:<port> ...`).
-* Память про ШТАММ: python-хелпер бэкенда использует PySocks (пакет `pysocks` в venv) и требует IPv4-only getaddrinfo (PySocks не поддерживает IPv6).
+Connecting to AI backends (OpenAI, Claude, etc.):
+* `AI_PROXY` — SOCKS5 proxy setting for AI backend (format: `socks5://<host>:<port>`, e.g. `socks5://127.0.0.1:1080`).
+* Default: empty (direct connection).
+* Datacenter IPs of upstream providers may be blocked with `User location is not supported` error — in such cases configure `AI_PROXY`.
+* Geo-block check: verify model response directly vs through SOCKS5 (`curl --socks5-hostname <host>:<port> ...`).
+* Upstream python runner uses PySocks (`pysocks` package in venv) and requires IPv4-only getaddrinfo (PySocks does not support IPv6).

@@ -730,10 +730,10 @@ class Bot:
 
         try:
             await asyncio.to_thread(send_file)
-            await self.deliver_raw(chat_id, f"Архив отправлен: {len(dump_items)} дампов + журнал логов.")
+            await self.deliver_raw(chat_id, f"Archive sent: {len(dump_items)} dumps + logs journal.")
         except Exception as exc:  # noqa: BLE001
             log.warning("send_all_dumps_and_logs failed: %s", exc)
-            await self.deliver_raw(chat_id, f"Ошибка отправки архива: {exc}")
+            await self.deliver_raw(chat_id, f"Error sending archive: {exc}")
 
     # ------------------------------------------------------------------ callbacks
     async def on_callback(self, evt: object) -> None:
@@ -750,7 +750,7 @@ class Bot:
                 await self.toast(evt, "refreshed")
                 await self.home(chat_id, msg_id)
             elif data == "dump:all":
-                await self.toast(evt, "собираю дампы и логи…")
+                await self.toast(evt, "collecting dumps and logs…")
                 await self.send_all_dumps_and_logs(chat_id)
             elif data == "dump:list":
                 await self.toast(evt, "")
@@ -881,36 +881,48 @@ class Bot:
                 last_reported = self.reported_requests.get(dev_id, 0)
                 if reqs >= step and (reqs // step) > (last_reported // step):
                     self.reported_requests[dev_id] = reqs
-                    dev_name = str(dev.get("name") or "Пользователь")
+                    dev_name = str(dev.get("name") or "User")
                     m_id = str(dev.get("moodleId") or "—")
                     milestone = (reqs // step) * step
-                    msg = f"👤 {dev_name} (Moodle ID: {m_id}) выполнил {milestone} запросов к AI"
+                    icon_prefix = (ui.ico("user", " ") if ui.icons_on() else "")
+                    msg = f"{icon_prefix}{dev_name} (Moodle ID: {m_id}) completed {milestone} AI requests"
                     await self.deliver_raw(OWNER_ID, msg)
 
     async def announce(self, item: dict[str, Any]) -> None:
         moodle_id = str(item.get("moodleId") or "?")
         name = str(item.get("name") or "").strip() or "a new device"
         dev_id = str(item.get("deviceId") or "")
+        site = str(item.get("site") or "—")
         cb_approve = f"dev:approve:{dev_id}:{moodle_id}" if moodle_id != "?" else f"dev:approve:{dev_id}"
         cb_revoke = f"dev:revoke:{dev_id}:{moodle_id}" if moodle_id != "?" else f"dev:revoke:{dev_id}"
+        
+        # Read dynamic router version
+        version = "2.18.0"
+        try:
+            h = await asyncio.to_thread(self.gw.health)
+            if h.get("version"):
+                version = str(h["version"])
+        except Exception:
+            pass
+
         rich = screens.screen(
             "new request",
-            ui.muted("someone is waiting for you"),
+            ui.muted("waiting for approval"),
             [
                 ui.table([
-                    ("users", "Студент", ui.bold(name)),
+                    ("users", "Student", ui.bold(name)),
                     ("tag", "Moodle ID", ui.code(moodle_id)),
-                    ("world", "Сайт", ui.code(item.get("site") or "—")),
-                    ("server", "Устройство", ui.code(dev_id[:16])),
-                ], ("Параметр", "Значение")),
-                ui.quote(ui.muted("add this user to the answer database, or decline request"), "decision"),
+                    ("world", "Site", ui.code(site)),
+                    ("server", "Device", ui.code(dev_id[:16])),
+                ]),
+                ui.quote(ui.muted("/approve or /revoke — add this user to answer database or decline request"), "decision"),
             ],
             [
-                ui.row(ui.button("Принять", cb_approve, icon="ok"),
-                       ui.button("Отклонить", cb_revoke, icon="fail")),
+                ui.row(ui.button("Approve", cb_approve, icon="ok"),
+                       ui.button("Decline", cb_revoke, style="danger", icon="fail")),
                 ui.row(ui.button("all requests", "dev:pending", icon="bell")),
             ],
-            footer=ui.muted("version 2.14.1 · MSE Notification"),
+            footer=ui.muted(f"version {version} · MSE Notification"),
             icon="bell",
         )
         try:

@@ -20,7 +20,6 @@
 #   mse-tunnel.sh funnel-reset [port]     reset serve/funnel mappings and restart tailscaled
 #   mse-tunnel.sh doctor [--json]         diagnose DNS, edge 443, port match, and journal drops
 #   mse-tunnel.sh watchdog [--once]       auto-recover tunnel on 3 consecutive /health failures
-#   mse-tunnel.sh cloudflared-named <tok> run permanent Cloudflare tunnel using account token
 #   mse-tunnel.sh cloudflared [port]      run temporary Cloudflare quick-tunnel
 #   mse-tunnel.sh off                     stop the funnel, keep the node in the tailnet
 #   mse-tunnel.sh status [--json]         what is on, and which address it answers on
@@ -74,6 +73,130 @@ cmd_notify_bot() {
   fi
 }
 
+cmd_notify_url_change() {
+  local url="$1"
+  local now
+  now="$(date +%s)"
+  mkdir -p "$STATE_DIR" 2>/dev/null || true
+  local should_notify
+  should_notify="$(python3 - "$STATE_DIR/tunnel-notify.json" "$url" "$now" <<'PY' 2>/dev/null || echo 0
+import json, sys
+path, url, now = sys.argv[1], sys.argv[2], int(sys.argv[3])
+try:
+    data = json.load(open(path))
+except Exception:
+    data = {}
+last_url = str(data.get("last_url") or "")
+last_at = int(data.get("last_notified_at", 0))
+
+# Rules:
+# - Dedupe by URL: if identical to last notified, stay silent
+# - URL change notified at most once per 30 minutes (1800s)
+if url == last_url:
+    print(0)
+    sys.exit(0)
+
+if (now - last_at) < 1800:
+    print(0)
+    sys.exit(0)
+
+data["last_url"] = url
+data["last_notified_at"] = now
+data["rate_limited_notified"] = False
+json.dump(data, open(path, "w"), indent=1)
+print(1)
+PY
+)"
+  if [ "$should_notify" = "1" ]; then
+    cmd_notify_bot "Gateway URL updated (Cloudflare Quick Tunnel — temporary):
+$url"
+  fi
+}
+
+cmd_notify_rate_limit() {
+  mkdir -p "$STATE_DIR" 2>/dev/null || true
+  local should_notify
+  should_notify="$(python3 - "$STATE_DIR/tunnel-notify.json" <<'PY' 2>/dev/null || echo 0
+import json, sys
+path = sys.argv[1]
+try:
+    data = json.load(open(path))
+except Exception:
+    data = {}
+if data.get("rate_limited_notified"):
+    print(0)
+else:
+    data["rate_limited_notified"] = True
+    json.dump(data, open(path, "w"), indent=1)
+    print(1)
+PY
+)"
+  if [ "$should_notify" = "1" ]; then
+    cmd_notify_bot "tunnel: down (rate-limited)"
+  fi
+}
+
+backoff_check() {
+  local now
+  now="$(date +%s)"
+  mkdir -p "$STATE_DIR" 2>/dev/null || true
+  local delay
+  delay="$(python3 - "$STATE_DIR/tunnel-backoff.json" "$now" <<'PY' 2>/dev/null || echo 0
+import json, sys
+path, now = sys.argv[1], int(sys.argv[2])
+try:
+    data = json.load(open(path))
+    fails = int(data.get("failures", 0))
+    last_at = int(data.get("last_fail_at", 0))
+    if fails <= 0:
+        print(0)
+    else:
+        # Schedule: 1m -> 2m -> 5m -> 15m cap
+        delays = [0, 60, 120, 300]
+        schedule_delay = delays[fails] if fails < len(delays) else 900
+        remaining = max(0, schedule_delay - (now - last_at))
+        print(remaining)
+except Exception:
+    print(0)
+PY
+)"
+  if [ "$delay" -gt 0 ]; then
+    note "tunnel: backoff active, waiting ${delay}s before re-provisioning"
+    return 1
+  fi
+  return 0
+}
+
+backoff_fail() {
+  local now
+  now="$(date +%s)"
+  mkdir -p "$STATE_DIR" 2>/dev/null || true
+  python3 - "$STATE_DIR/tunnel-backoff.json" "$now" <<'PY' 2>/dev/null || true
+import json, sys
+path, now = sys.argv[1], int(sys.argv[2])
+try:
+    data = json.load(open(path))
+except Exception:
+    data = {}
+fails = int(data.get("failures", 0)) + 1
+data["failures"] = fails
+data["last_fail_at"] = now
+json.dump(data, open(path, "w"), indent=1)
+PY
+}
+
+backoff_reset() {
+  mkdir -p "$STATE_DIR" 2>/dev/null || true
+  python3 - "$STATE_DIR/tunnel-backoff.json" <<'PY' 2>/dev/null || true
+import json, sys
+path = sys.argv[1]
+try:
+    json.dump({"failures": 0, "last_fail_at": 0}, open(path, "w"), indent=1)
+except Exception:
+    pass
+PY
+}
+
 cmd_cf_install() {
   local arch
   case "$(uname -m)" in
@@ -107,7 +230,6 @@ cmd_cf_run() {
   local port="${1:-$GATEWAY_PORT}"
   [ -n "$port" ] || die "MSE_PORT is not configured"
   note "warning: trycloudflare.com provides a temporary dynamic URL that changes on restart"
-  note "for a permanent address, use: mse-tunnel.sh cloudflared-named <token> <domain>"
   local cf_path
   cf_path="$(command -v "$CF_BIN" 2>/dev/null || true)"
   if [ -z "$cf_path" ]; then
@@ -115,6 +237,11 @@ cmd_cf_run() {
     [ -x "/opt/mse/bin/cloudflared" ] && cf_path="/opt/mse/bin/cloudflared"
   fi
   [ -n "$cf_path" ] || die "cloudflared is not installed: mse-tunnel.sh cloudflared-install"
+
+  if ! backoff_check; then
+    return 1
+  fi
+
   mkdir -p "$STATE_DIR" 2>/dev/null || true
   local log_file="$STATE_DIR/cloudflared.log"
   pkill -f "cloudflared tunnel" 2>/dev/null || true
@@ -125,66 +252,36 @@ cmd_cf_run() {
       url="$(cat "$TMP_REASON")"
       [ -n "$url" ] && break
     fi
+    if grep -qiE "429|too many requests|rate[- ]limit" "$log_file" 2>/dev/null; then
+      break
+    fi
     sleep 1
     waited=$((waited+1))
   done
-  [ -n "$url" ] || die "cloudflared did not provide a URL within ${max_wait}s"
+
+  if [ -z "$url" ]; then
+    backoff_fail
+    if grep -qiE "429|too many requests|rate[- ]limit" "$log_file" 2>/dev/null; then
+      cmd_notify_rate_limit
+      die "cloudflared provisioning rate-limited (HTTP 429)"
+    fi
+    die "cloudflared did not provide a URL within ${max_wait}s"
+  fi
+
+  backoff_reset
   local prev_url
   prev_url="$(env_get MSE_PUBLIC_URL)"
   write_state_cf "cloudflared-quick" "$port" "$url"
   if [ "$prev_url" != "$url" ]; then
-    cmd_notify_bot "🌐 Gateway URL updated (Cloudflare Quick Tunnel — temporary):
-$url"
+    cmd_notify_url_change "$url"
+    if [ -f "$ENV_FILE" ]; then
+      env_set MSE_PUBLIC_URL "$url"
+    fi
+    if have systemctl && systemctl is-active mse-router.service >/dev/null 2>&1; then
+      systemctl restart mse-router.service >/dev/null 2>&1 || true
+    fi
   fi
   say "$url"
-}
-
-cmd_cf_named() {
-  local token="${1:-$(env_get MSE_CF_TOKEN)}"
-  local domain="${2:-$(env_get MSE_CF_DOMAIN)}"
-  local port="${3:-$GATEWAY_PORT}"
-  [ -n "$token" ] || die "Cloudflare tunnel token required (pass as argument or set MSE_CF_TOKEN)"
-  [ -n "$port" ] || die "MSE_PORT is not configured"
-
-  if [ -z "$domain" ]; then
-    domain="$(env_get MSE_PUBLIC_URL)"
-  fi
-  if [ -n "$domain" ] && [[ ! "$domain" =~ ^https?:// ]]; then
-    domain="https://$domain"
-  fi
-  [ -n "$domain" ] || die "Tunnel domain required (e.g. gateway.example.com or https://gateway.example.com)"
-
-  local cf_path
-  cf_path="$(command -v "$CF_BIN" 2>/dev/null || true)"
-  if [ -z "$cf_path" ]; then
-    [ -x "/usr/local/bin/cloudflared" ] && cf_path="/usr/local/bin/cloudflared"
-    [ -x "/opt/mse/bin/cloudflared" ] && cf_path="/opt/mse/bin/cloudflared"
-  fi
-  if [ -z "$cf_path" ]; then
-    cmd_cf_install
-    cf_path="/usr/local/bin/cloudflared"
-    [ -x "$cf_path" ] || cf_path="/opt/mse/bin/cloudflared"
-  fi
-  [ -n "$cf_path" ] && [ -x "$cf_path" ] || die "cloudflared binary not found"
-
-  mkdir -p "$STATE_DIR" 2>/dev/null || true
-  local log_file="$STATE_DIR/cloudflared-named.log"
-  pkill -f "cloudflared tunnel" 2>/dev/null || true
-  nohup "$cf_path" tunnel --no-autoupdate run --token "$token" >"$log_file" 2>&1 &
-  sleep 2
-
-  if ! pgrep -f "cloudflared tunnel" >/dev/null 2>&1; then
-    note "warning: cloudflared process did not stay running, see $log_file"
-  fi
-
-  local prev_url
-  prev_url="$(env_get MSE_PUBLIC_URL)"
-  write_state_cf "cloudflared-named" "$port" "$domain" "$token"
-  if [ "$prev_url" != "$domain" ]; then
-    cmd_notify_bot "🌐 Gateway URL updated (Cloudflare Named Tunnel — permanent):
-$domain"
-  fi
-  say "$domain"
 }
 
 cmd_cf_off() {
@@ -623,7 +720,15 @@ cmd_watchdog() {
       ts funnel --bg --yes "$port" >/dev/null 2>&1 || ts funnel --bg "$port" >/dev/null 2>&1 || true
     fi
 
+    local prev_status="unknown"
+    if [ -f "$watchdog_state_file" ]; then
+      prev_status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status","unknown"))' "$watchdog_state_file" 2>/dev/null || echo unknown)"
+    fi
+
     if [ "$router_ok" = "1" ] && [ "$ts_ok" = "1" ] && [ "$serve_ok" = "1" ]; then
+      if [ "$prev_status" = "fail" ] || [ "$prev_status" = "down" ]; then
+        log_to_router "tunnel watchdog: state changed (down -> up)"
+      fi
       python3 - "$watchdog_state_file" "0" "ok" "$now_ts" <<'PY' 2>/dev/null || true
 import json,sys
 path,fails,status,at=sys.argv[1:5]
@@ -633,6 +738,9 @@ PY
     fi
 
     local fails=$((prev_fails + 1))
+    if [ "$prev_status" = "ok" ]; then
+      log_to_router "tunnel watchdog: state changed (up -> down)"
+    fi
     python3 - "$watchdog_state_file" "$fails" "fail" "$now_ts" <<'PY' 2>/dev/null || true
 import json,sys
 path,fails,status,at=sys.argv[1:5]
@@ -640,21 +748,12 @@ json.dump({"failures":int(fails),"status":status,"at":at}, open(path,"w"), inden
 PY
 
     if [ "$fails" -ge 3 ]; then
-      log_to_router "tunnel watchdog: recovered"
       local backend="tailscale"
       if [ -f "$TUNNEL_BACKEND_FILE" ]; then
         backend="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("backend","tailscale"))' "$TUNNEL_BACKEND_FILE" 2>/dev/null || echo tailscale)"
       fi
       if [ "$backend" = "cloudflared" ]; then
-        local mode="cloudflared-quick"
-        if [ -f "$TUNNEL_BACKEND_FILE" ]; then
-          mode="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("mode","cloudflared-quick"))' "$TUNNEL_BACKEND_FILE" 2>/dev/null || echo cloudflared-quick)"
-        fi
-        if [ "$mode" = "cloudflared-named" ]; then
-          cmd_cf_named "$(env_get MSE_CF_TOKEN)" "$(env_get MSE_CF_DOMAIN)" "$GATEWAY_PORT" >/dev/null 2>&1 || true
-        else
-          cmd_cf_run "$GATEWAY_PORT" >/dev/null 2>&1 || true
-        fi
+        cmd_cf_run "$GATEWAY_PORT" >/dev/null 2>&1 || true
       else
         cmd_funnel_reset "$GATEWAY_PORT" >/dev/null 2>&1 || true
       fi
@@ -794,54 +893,54 @@ if journal_raw:
 
 ok = True
 verdict = "healthy"
-diagnosis = "Все проверки пройдены: DNS резолвится, порт совпадает, внешний 443 отвечает."
+diagnosis = "All checks passed: DNS resolves, port matches, external 443 responds."
 command = ""
 
 if backend == "tailscale":
     has_drops = (len(drops) > 0 or len(tls_eofs) > 0)
     if has_drops or (port_match is False) or (not http_ok and has_drops):
         ok = False
-        verdict = "ts.net-edge протух, сделай funnel reset"
+        verdict = "ts.net edge is stale, run funnel reset"
         reasons = []
         if not port_match and funnel_port:
-            reasons.append(f"порт funnel ({funnel_port}) не совпадает с портом роутера ({gateway_port})")
+            reasons.append(f"funnel port ({funnel_port}) does not match router port ({gateway_port})")
         if drops:
-            reasons.append(f"в журнале tailscaled {len(drops)} дропов 'no rules matched'")
+            reasons.append(f"tailscaled log contains {len(drops)} 'no rules matched' drops")
         if tls_eofs:
-            reasons.append(f"в журнале {len(tls_eofs)} TLS EOF от прокси fd7a:")
+            reasons.append(f"log contains {len(tls_eofs)} TLS EOF from proxy fd7a:")
         if not http_ok:
-            reasons.append(f"внешний 443 не отвечает ({http_err or http_code})")
-        diagnosis = "Обнаружены неполадки edge-кэша: " + "; ".join(reasons)
+            reasons.append(f"external 443 not responding ({http_err or http_code})")
+        diagnosis = "Edge cache issues detected: " + "; ".join(reasons)
         command = f"sudo mse-tunnel.sh funnel-reset {gateway_port}"
     elif not dns_v4 and not dns_v6 and domain:
         ok = False
-        verdict = "DNS не резолвит имя туннеля"
-        diagnosis = f"Для домена {domain} не найдены записи A/AAAA."
+        verdict = "DNS cannot resolve tunnel hostname"
+        diagnosis = f"No A/AAAA records found for domain {domain}."
         command = f"sudo mse-tunnel.sh up && sudo mse-tunnel.sh funnel {gateway_port}"
     elif not http_ok:
         ok = False
-        verdict = "Внешний 443 не отвечает"
-        diagnosis = f"Запрос к {url}/health вернул {http_code or http_err}"
+        verdict = "External 443 not responding"
+        diagnosis = f"Request to {url}/health returned {http_code or http_err}"
         command = f"sudo mse-tunnel.sh funnel-reset {gateway_port}"
     else:
-        diagnosis = f"DNS A/AAAA в норме (v4: {len(dns_v4)}, v6: {len(dns_v6)}), 443 ответил за {latency:.3f}s, порты совпадают, дропов нет."
+        diagnosis = f"DNS A/AAAA healthy (v4: {len(dns_v4)}, v6: {len(dns_v6)}), 443 responded in {latency:.3f}s, ports match, zero drops."
 elif backend == "cloudflared":
     if not cf_running:
         ok = False
-        verdict = "cloudflared не запущен"
-        diagnosis = "Процесс cloudflared отсутствует в системе."
+        verdict = "cloudflared is not running"
+        diagnosis = "cloudflared process is not running."
         command = f"sudo mse-tunnel.sh cloudflared {gateway_port}"
     elif not http_ok:
         ok = False
-        verdict = "Cloudflare Edge не отвечает"
-        diagnosis = f"Запрос к {url}/health вернул {http_code or http_err}"
+        verdict = "Cloudflare Edge not responding"
+        diagnosis = f"Request to {url}/health returned {http_code or http_err}"
         command = f"sudo mse-tunnel.sh cloudflared {gateway_port}"
     else:
-        diagnosis = f"Cloudflared активен, DNS доступен, 443 ответил за {latency:.3f}s."
+        diagnosis = f"Cloudflared active, DNS reachable, 443 responded in {latency:.3f}s."
 else:
     ok = False
-    verdict = "Туннель не настроен"
-    diagnosis = "Активный туннель отсутствует."
+    verdict = "Tunnel not configured"
+    diagnosis = "No active tunnel found."
     command = f"sudo mse-tunnel.sh funnel {gateway_port}"
 
 result = {
@@ -885,10 +984,10 @@ else:
     elif backend == "cloudflared":
         print(f"  CF process:   {'running' if cf_running else 'stopped'}")
     print("  " + "-" * 56)
-    print(f"  ВЕРДИКТ:      {verdict}")
-    print(f"  ДИАГНОЗ:      {diagnosis}")
+    print(f"  VERDICT:      {verdict}")
+    print(f"  DIAGNOSIS:    {diagnosis}")
     if command:
-        print(f"  ЛЕЧЕНИЕ:      {command}")
+        print(f"  FIX:          {command}")
 PY
 }
 
@@ -897,7 +996,6 @@ main() {
   case "$cmd" in
     install) cmd_install ;;
     cloudflared-install|cf-install) cmd_cf_install ;;
-    cloudflared-named|cf-named) cmd_cf_named "$@" ;;
     cloudflared|cf|cloudflared-quick|cf-quick) cmd_cf_run "${1:-$GATEWAY_PORT}" ;;
     cloudflared-off|cf-off) cmd_cf_off ;;
     funnel-reset|reset) cmd_funnel_reset "${1:-$GATEWAY_PORT}" ;;
@@ -912,7 +1010,7 @@ main() {
     status|state) cmd_status "$@" ;;
     wait) cmd_wait "$@" ;;
     dns) dns_name ;;
-    *) die "unknown command: $cmd (install|cloudflared-install|cloudflared-named|cloudflared|cloudflared-off|funnel-reset|watchdog|doctor|notify|up|funnel|serve|off|url|status|wait|dns)" ;;
+    *) die "unknown command: $cmd (install|cloudflared-install|cloudflared|cloudflared-off|funnel-reset|watchdog|doctor|notify|up|funnel|serve|off|url|status|wait|dns)" ;;
   esac
 }
 main "$@"

@@ -276,29 +276,53 @@ if __name__ == "__main__":
 
 ---
 
-## 3. Node.js Upstream Implementation (`agy-upstream.js`)
+## 3. Node.js Upstream Implementation & Python Runner (`agy-upstream.js` & `agy_call.py`)
 
-Node.js provides high-throughput streaming proxying. Below is an example upstream service (`agy-upstream.js`) that forwards requests to an external provider with SSE pass-through:
+Node.js provides high-throughput streaming proxying. In MSE 2.18, `Server/agy-upstream.js` delegates heavy external calls to a standalone Python runner `Server/agy_call.py`:
+
+### 3.1 Python Runner Interface (`agy_call.py`)
+`Server/agy_call.py` is invoked with structured CLI arguments rather than inline snippets:
+```bash
+python3 Server/agy_call.py \
+  --target-url https://api.openai.com/v1/chat/completions \
+  --proxy socks5://<user>:<pass>@127.0.0.1:1080 \
+  --token-file /etc/mse/token.json \
+  --model gpt-4o-mini \
+  --stream < request.json
+```
+
+**Key Capabilities:**
+- **Robust Proxy Parsing**: Uses regex `^(?P<scheme>socks5h?|https?):\/\/(?:(?P<user>[^:]+):(?P<pass>[^@]+)@)?(?P<host>[^:]+):(?P<port>\d+)$` to support passwords containing colons (`:`) and special characters. Unset or empty `AGY_PROXY` cleanly defaults to direct connection.
+- **Forced IPv4 (`AF_INET`)**: Monkeypatches `socket.getaddrinfo` to enforce IPv4-first name resolution for upstream target hosts, avoiding IPv6 timeouts and PySocks incompatibility.
+- **Atomic Token Persistence**: Atomically writes refreshed `access_token` values back to `--token-file` using temporary file replacement (`replace()`) so subsequent requests reuse the refreshed token.
+
+### 3.2 Node.js Upstream Service (`agy-upstream.js`)
+
+`Server/agy-upstream.js` listens on `MSE_UPSTREAM_PORT` (default 8799), handles `/v1/models`, and streams completions from `agy_call.py`:
 
 ```javascript
 /**
  * agy-upstream.js - Node.js OpenAI bridge for MSE
- * Run: node agy-upstream.js
+ * Run: node Server/agy-upstream.js
  */
 const http = require('http');
-const https = require('https');
-const { URL } = require('url');
+const path = require('path');
+const { spawn } = require('child_process');
 
 const PORT = Number(process.env.MSE_UPSTREAM_PORT || 8799);
-const TARGET_API_URL = process.env.TARGET_API_URL || 'https://api.openai.com/v1';
+const RUNNER_PATH = path.join(__dirname, 'agy_call.py');
+const TARGET_API_URL = process.env.TARGET_API_URL || 'https://api.openai.com/v1/chat/completions';
 const TARGET_API_KEY = process.env.TARGET_API_KEY || '';
+const AGY_PROXY = process.env.AGY_PROXY || '';
+const AGY_TOKEN_FILE = process.env.AGY_TOKEN_FILE || '';
 
 const server = http.createServer((req, res) => {
   if (req.method === 'GET' && (req.url === '/v1/models' || req.url === '/models')) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
+    const models = (process.env.MSE_MODELS || 'agy-model,gpt-4o-mini').split(',').map((s) => s.trim()).filter(Boolean);
     return res.end(JSON.stringify({
       object: 'list',
-      data: [{ id: 'agy-node-model', object: 'model' }]
+      data: models.map((id) => ({ id, object: 'model' }))
     }));
   }
 
@@ -306,38 +330,43 @@ const server = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
-      const targetUrl = new URL(TARGET_API_URL + '/chat/completions');
-      const lib = targetUrl.protocol === 'https:' ? https : http;
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      let body = {};
+      try { body = JSON.parse(rawBody); } catch (_) {}
 
-      const proxyReq = lib.request(targetUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': TARGET_API_KEY ? `Bearer ${TARGET_API_KEY}` : ''
-        }
-      }, (proxyRes) => {
-        res.writeHead(proxyRes.statusCode, proxyRes.headers);
-        proxyRes.pipe(res);
-      });
+      const args = [RUNNER_PATH, '--target-url', TARGET_API_URL];
+      if (TARGET_API_KEY) args.push('--token', TARGET_API_KEY);
+      if (AGY_TOKEN_FILE) args.push('--token-file', AGY_TOKEN_FILE);
+      if (AGY_PROXY) args.push('--proxy', AGY_PROXY);
+      if (body.model) args.push('--model', String(body.model));
+      if (body.stream) args.push('--stream');
 
-      proxyReq.on('error', (err) => {
-        res.writeHead(502, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: { message: err.message } }));
-      });
+      const child = spawn('python3', args, { stdio: ['pipe', 'pipe', 'pipe'], env: process.env });
+      child.stdin.write(rawBody);
+      child.stdin.end();
 
-      proxyReq.write(Buffer.concat(chunks));
-      proxyReq.end();
+      if (body.stream) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' });
+        child.stdout.pipe(res);
+      } else {
+        const outChunks = [];
+        child.stdout.on('data', (c) => outChunks.push(c));
+        child.on('close', (code) => {
+          const out = Buffer.concat(outChunks).toString('utf8');
+          res.writeHead(code === 0 ? 200 : 502, { 'Content-Type': 'application/json' });
+          res.end(out || JSON.stringify({ error: { message: 'Runner exited with code ' + code } }));
+        });
+      }
     });
     return;
   }
-
   res.writeHead(404, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify({ error: { message: 'Not found' } }));
 });
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`Node upstream bridge running on http://127.0.0.1:${PORT}`);
-});
+if (require.main === module) {
+  server.listen(PORT, '127.0.0.1', () => console.log(`Upstream bridge on http://127.0.0.1:${PORT}`));
+}
 ```
 
 ---

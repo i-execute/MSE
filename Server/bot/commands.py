@@ -31,22 +31,22 @@ class Command:
 
 
 COMMANDS: tuple[Command, ...] = (
-    Command("start", "Главное меню панели управления (Control Center)", menu="start"),
-    Command("help", "Справка по всем командам и кнопкам", menu="help"),
-    Command("state", "Текстовая сводка состояния шлюза и туннеля", menu="state"),
-    Command("people", "Список студентов и подключенных устройств", menu="people"),
-    Command("pending", "Ожидающие заявки на доступ к MSE", menu="pending"),
-    Command("allow", "Одобрить студента: /allow <moodleId>", menu="allow"),
-    Command("revoke", "Отозвать доступ: /revoke <moodleId|deviceId>", menu="revoke"),
-    Command("quota", "Дневной лимит запросов: /quota <число>", menu="quota"),
-    Command("model", "Выбор AI модели: /model <имя>", menu="model"),
-    Command("tunnel", "Статус и параметры туннеля Tailscale", menu="tunnel"),
-    Command("doctor", "Диагностика туннеля и сетевых эндпоинтов", menu="doctor"),
-    Command("services", "Состояние системных служб systemd", menu="services"),
-    Command("log", "Журнал последних событий шлюза", menu="log"),
-    Command("config", "Параметры и секреты /etc/mse/mse.env", menu="config"),
-    Command("dumps", "Диагностические дампы и логи", menu="dumps"),
-    Command("update", "Обновление стека из репозитория", menu="update"),
+    Command("start", "Control Center main menu", menu="start"),
+    Command("help", "Help on all commands and buttons", menu="help"),
+    Command("state", "Text status summary of gateway and tunnel", menu="state"),
+    Command("people", "List students and connected devices", menu="people"),
+    Command("pending", "Pending access requests to MSE", menu="pending"),
+    Command("allow", "Approve student: /allow <moodleId>", menu="allow"),
+    Command("revoke", "Revoke access: /revoke <moodleId|deviceId>", menu="revoke"),
+    Command("quota", "Daily request limit: /quota <number>", menu="quota"),
+    Command("model", "Select AI model: /model <name>", menu="model"),
+    Command("tunnel", "Status and parameters of tunnel", menu="tunnel"),
+    Command("doctor", "Tunnel and network endpoint diagnostics", menu="doctor"),
+    Command("services", "Systemd system services status", menu="services"),
+    Command("log", "Recent gateway events journal", menu="log"),
+    Command("config", "Parameters and secrets /etc/mse/mse.env", menu="config"),
+    Command("dumps", "Diagnostic question dumps and logs", menu="dumps"),
+    Command("update", "Update stack from repository", menu="update"),
 )
 
 ALIASES: dict[str, str] = {
