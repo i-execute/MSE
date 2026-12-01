@@ -48,7 +48,7 @@ process.env.GOYGRAM_VAULT = process.env.GOYGRAM_VAULT || VAULT_FILE;
 process.env.MSE_BOT_VAULT = process.env.MSE_BOT_VAULT || VAULT_FILE;
 const PORT = Number(process.env.MSE_PORT);
 const HOST = process.env.MSE_HOST || '127.0.0.1';
-const VERSION = '2.18.2';
+const VERSION = '2.18.3';
 const UPSTREAM_HOST = process.env.MSE_UPSTREAM_HOST || '127.0.0.1';
 const UPSTREAM_PORT = Number(process.env.MSE_UPSTREAM_PORT);
 const UPSTREAM_TLS = String(process.env.MSE_UPSTREAM_TLS || '') === '1';
@@ -631,8 +631,23 @@ function homoglyphNorm(s) {
   return String(s || '').replace(/[\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0410\u0412\u0421\u0415\u041d\u041a\u041c\u041e\u0420\u0422\u0425\u03b1\u03b2\u03b3\u2010-\u2014\u2212\u00a0]/g, (c) => HOMOGLYPHS[c] || c);
 }
 
+function stripFormatting(s) {
+  return String(s || '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/(\*\*|__)(.*?)\1/g, '$2')
+    .replace(/(\*|_)(.*?)\1/g, '$2')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/^[\s>*\-•#]+/gm, '')
+    .replace(/^\s*(\([a-zа-я0-9]{1,2}\)|[a-zа-я0-9]{1,2}[\.\)\:\-])\s*/i, '')
+    .replace(/^["'«»“„”`]+|["'«»“„”`]+$/g, '')
+    .replace(/[.,;:!?'"«»]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function normOpt(s) {
-  const h = homoglyphNorm(String(s || ''));
+  const stripped = stripFormatting(s);
+  const h = homoglyphNorm(stripped);
   return h.trim().toLowerCase()
     .replace(/^(\([a-zа-я0-9]{1,2}\)|[a-zа-я0-9]{1,2}[\.\)\:\-])\s*/i, '')
     .replace(/[.,;:!?'\"«»()]+$/g, '')
@@ -1037,7 +1052,7 @@ async function handleAgent(req, res, rec) {
   }
 
   if (body.image) {
-    const totalBytes = Array.isArray(body.image) ? body.image.reduce((n, x) => n + String(x && x.data ? x.data.length : 0), 0) : 0;
+    const totalBytes = Array.isArray(body.image) ? body.image.reduce((n, x) => n + (x && x.data ? Number(x.data.length) || 0 : 0), 0) : 0;
     if (!Array.isArray(body.image)) {
       serverLog('warn', 'agent_bad_image', 'image payload is not an array', { deviceId: rec.deviceId, size: totalBytes, reason: 'not_an_array' });
       return oaiError(req, res, 400, 'image format or size unsupported', 'bad_image');
@@ -1118,9 +1133,14 @@ async function handleAgent(req, res, rec) {
       if (pingTimer) clearInterval(pingTimer);
       return;
     }
-    if (up && up.status === 503 && ci + 1 < candidateModels.length) {
-      serverLog('warn', 'model_503', 'model ' + chosenModel + ' 503 -> fallback to ' + candidateModels[ci + 1], { deviceId: rec.deviceId });
-      note('agent model ' + chosenModel + ' 503 → fallback to ' + candidateModels[ci + 1], rec);
+    if (up && (up.status === 502 || up.status === 503) && ci + 1 < candidateModels.length) {
+      const excerpt = String(up.text || up.error || '').trim().slice(0, 120);
+      serverLog('warn', 'model_5xx', 'model ' + chosenModel + ' ' + up.status + (excerpt ? ' (' + excerpt + ')' : '') + ' -> fallback to ' + candidateModels[ci + 1], {
+        deviceId: rec.deviceId,
+        status: up.status,
+        excerpt
+      });
+      note('agent model ' + chosenModel + ' ' + up.status + ' → fallback to ' + candidateModels[ci + 1], rec);
       continue;
     }
     if (up && up.status >= 200 && up.status < 300) {
@@ -1154,9 +1174,15 @@ async function handleAgent(req, res, rec) {
     return reply(429, { ok: false, code: 'rate_limited', retry_after: 5, message: 'the model rate-limited the call' });
   }
   if (up.status >= 500) {
-    serverLog('error', 'model_5xx', 'upstream ' + up.status, { deviceId: rec.deviceId, model: chosenModel });
+    const excerpt = String(up.text || up.error || '').trim().slice(0, 120);
+    serverLog('error', 'model_5xx', 'upstream ' + up.status + (excerpt ? ': ' + excerpt : ''), {
+      deviceId: rec.deviceId,
+      model: chosenModel,
+      status: up.status,
+      excerpt
+    });
     if (!streaming) res.setHeader('retry-after', '5');
-    return reply(503, { ok: false, code: 'model_unavailable', retry_after: 5, message: 'model unavailable, try another model' });
+    return reply(503, { ok: false, code: 'model_unavailable', retry_after: 5, message: 'model unavailable, try another model', excerpt });
   }
   if (up.status < 200 || up.status >= 300) {
     serverLog('error', 'upstream_error', 'upstream ' + up.status, { deviceId: rec.deviceId, model: chosenModel });
@@ -1207,7 +1233,7 @@ async function handleAgent(req, res, rec) {
   } else {
     rawAns = '';
   }
-  const answer = rawAns.trim();
+  const answer = stripFormatting(rawAns).trim();
   if (answer === '') {
     serverLog('warn', 'agent_error', 'no option picked', { deviceId: rec.deviceId });
     return reply(200, { ok: false, code: 'agent_error', ms, message: 'the agent did not pick an option' });
@@ -1797,4 +1823,4 @@ if (require.main === module) {
   console.log('  state     :', STATE_FILE);
   });
 }
-module.exports = { VERSION, server, CFG, state: () => state, deviceIdOf, registerDevice, deviceByKey, ADMIN_TOKEN, handler, refreshModels, get modelsReady() { return modelsReady; }, handleAgent, buildAgentPrompt, matchOption, findBestMatch, normOpt, levenshteinDist, computeQuestionIdentity };
+module.exports = { VERSION, server, CFG, state: () => state, deviceIdOf, registerDevice, deviceByKey, ADMIN_TOKEN, handler, refreshModels, get modelsReady() { return modelsReady; }, handleAgent, buildAgentPrompt, matchOption, findBestMatch, normOpt, levenshteinDist, computeQuestionIdentity, stripFormatting };

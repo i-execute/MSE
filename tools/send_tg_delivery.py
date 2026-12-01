@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send MSE 2.18.2 delivery files and summary to Telegram owner.
+"""Send MSE 2.18.3 delivery files and summary to Telegram owner.
 Usage:
     python3 tools/send_tg_delivery.py
 """
@@ -20,8 +20,8 @@ CHAT_ID = os.environ.get("MSE_OWNER_ID") or os.environ.get("TELEGRAM_CHAT_ID") o
 
 
 def make_delivery_zip() -> Path:
-    zip_path = ARTIFACTS / "mse-2.18.2.zip"
-    root_zip_path = ROOT / "mse-2.18.2.zip"
+    zip_path = ARTIFACTS / "mse-2.18.3.zip"
+    root_zip_path = ROOT / "mse-2.18.3.zip"
     include_dirs = [
         "Extensions/src",
         "Extensions/tools",
@@ -34,12 +34,12 @@ def make_delivery_zip() -> Path:
     include_files = [
         "Storage/artifacts/mse.user.js",
         "Storage/artifacts/build-report.json",
-        "Storage/artifacts/mse-2.18.2.patch",
+        "Storage/artifacts/mse-2.18.3.patch",
         "Storage/get.sh",
         "Agents.md",
         "package.json",
         "README.md",
-        "RELEASE_2.18.2.md",
+        "RELEASE_2.18.3.md",
         "LICENSE",
     ]
     for target in [zip_path, root_zip_path]:
@@ -118,33 +118,35 @@ def main():
         print("Delivery archive created successfully at:", zip_path)
         return 0
 
-    report_text = """<b>MSE 2.18.2 Release Kit Delivered</b>
+    report_text = """<b>MSE 2.18.3 Hotfix Kit Delivered</b>
 
-<b>Ключевые фичи и доработки 2.18.2:</b>
-• <b>1. True Monochrome Finishing</b>:
-  - Полная нейтрализация Bootstrap CSS переменных (<code>--bs-primary</code>, <code>--bs-blue</code>, <code>--bs-success</code> → <code>#ffffff</code>; остальные → оттенки серого).
-  - Стилизация <code>*:focus, *:focus-visible</code> и <code>::selection</code> в строгом монохроме.
-  - Зачистка инлайн-стилей карточки первого запуска (<code>runtime.js</code>) и отладочных рамок (<code>debug.js</code>).
-• <b>2. Restored Profile / Account View</b>:
-  - 1-тап навигация по иконке профиля в шапке (<code>data-mse="profile-btn"</code>).
-  - Полный состав полей: moodleId, имя, сайт, deviceId, маскированный device key (с копированием), device status, gateway URL, model и квота (<code>used / limit used</code>).
-  - Поддержка незарегистрированных устройств: статус «not registered yet» и кнопка «Register» (<code>MSEBridge.register()</code>).
-• <b>3. Agent Stage Progression</b>:
-  - Последовательные прозрачные статусы: <code>looking at image…</code> → <code>querying agent…</code> → <code>reasoning…</code> → <code>writing answer…</code> → <code>ok</code>.
-  - Мерцающий текст (<code>agent-shimmer</code>) и обработка повторных попыток с таймером обратного отсчета.
-• <b>4. Answer Database, Question Identity & Caching</b>:
-  - Серверный быстрый путь кэша (fast-path lookup в <code>state.answers</code>) с возвратом сохраненных ответов без повторных вызовов LLM и без списания квоты.
-  - Нормализация и сортировка вариантов ответов гарантируют одинаковый хэш при перемешивании порядка в Moodle.
-  - Составной ключ <code>qtype:site:identity</code> изолирует пространства имен курсов и исключает коллизии.
-  - Полная документация формулы, ключей и анализа парадокса дней рождения в <code>Agents.md</code>.
-• <b>5. Debug Queue Indicator</b>:
-  - Лаконичный однострочный индикатор <code>Dump in queue</code> без переноса строк.
-  - Монохромный бейдж-чип <code>.mono-badge</code> при очереди дампов &gt; 1.
+<b>Ключевые исправления и доработки 2.18.3:</b>
+• <b>1. Stage Strip Decoupling & Journal Logging</b>:
+  - Индикатор очереди дампов полностью отвязан от этапов агента; очередь дампов никогда не перетирает состояние агента.
+  - Прозрачная последовательность этапов: <code>looking at image…</code> → <code>querying agent…</code> → <code>reasoning…</code> → <code>writing answer…</code> → <code>ok</code>.
+  - Журналирование всех этапов в оверлейный лог через <code>logAdd('stage', ...)</code>.
+• <b>2. True Monochrome Hard-Purge</b>:
+  - Полное исключение синеватой лестницы (<code>#12141a</code>, <code>#1c1f28</code>, <code>#2a2e3b</code> и др.) в пользу истинных нейтральных оттенков (<code>#000</code>, <code>#0b0b0b</code>, <code>#121212</code>, <code>#1c1c1c</code>, <code>#2a2a2a</code>, <code>#3a3a3a</code>, <code>#626262</code>, <code>#8d8d8d</code>, <code>#c8c8c8</code>, <code>#fff</code>).
+  - Математический санитайзер яркости в репакере и строгий тест серой палитры: <code>|R-G| &lt;= 2, |G-B| &lt;= 2, |R-B| &lt;= 2</code>.
+• <b>3. Header Status Plate Removal</b>:
+  - Удалена плашка <code>.mini-status</code> («active») из правого верхнего угла шапки, освобождено место под полную плашку модели.
+• <b>4. Copy Button UX & Stability</b>:
+  - Мгновенное копирование в буфер по первому тапу (<code>writeText</code>) с деликатным тостом без <code>prompt()</code> и модальных окон.
+  - Нулевой сдвиг верстки и отсутствие миганий габаритов строки.
+• <b>5. Profile / Settings Split</b>:
+  - Profile (<code>viewProfile</code>): только идентификационные данные (moodleId, name, site, deviceId, status, register).
+  - Settings (<code>viewGateway</code>): конфигурационные поля (Gateway URL, device key, модель, квота дампов, debug toggle).
+• <b>6. Router Hotfixes</b>:
+  - Исправлен числовой подсчет байт в <code>agent_bad_image</code> (исключена конкатенация строк).
+  - Логирование первых 120 символов тела ответа вышестоящего сервиса в <code>model_5xx</code>.
+  - Повторная попытка с фоллбек-моделью поддержана при 502 наряду с 503.
+  - Экспортирована функция <code>stripFormatting</code>, очищающая markdown-разметку, теги и списки перед матчингом вариантов.
 
 <b>Аудит и тесты:</b>
-• <code>python3 scripts/audit.py --strict</code>: <b>0 hits</b> (clean across 184 files, 3x verified).
+• <code>python3 scripts/audit.py --strict</code>: <b>0 hits</b> (clean across 186 files, 3x verified).
+• <code>node --test tests/mse_2183_features.test.js</code>: <b>6/6 pass</b>.
+• <code>python3 tests/mse_2183_features.py</code>: <b>7/7 pass</b>.
 • <code>node --test tests/mse_2182_features.test.js</code>: <b>5/5 pass</b>.
-• <code>python3 tests/mse_2182_features.py</code>: <b>6/6 pass</b>.
 • <code>npm test</code>: <b>23/23 pass</b>.
 • <code>node --test tests/mse_2181_gateway_and_monochrome.test.js</code>: <b>6/6 pass</b>."""
 
@@ -156,11 +158,11 @@ def main():
     print("Message sent successfully.")
 
     files_to_send = [
-        (zip_path, "MSE 2.18.2 — Полный архив проекта"),
-        (ARTIFACTS / "mse.user.js", "MSE 2.18.2 — Пользовательский скрипт (Userscript)"),
-        (ARTIFACTS / "mse-2.18.2.patch", "MSE 2.18.2 — Git Patch"),
-        (ROOT / "RELEASE_2.18.2.md", "MSE 2.18.2 — Описание релиза"),
-        (ROOT / "Agents.md", "MSE 2.18.2 — Руководство по AI-бэкендам и кэшированию"),
+        (zip_path, "MSE 2.18.3 — Полный архив проекта"),
+        (ARTIFACTS / "mse.user.js", "MSE 2.18.3 — Пользовательский скрипт (Userscript)"),
+        (ARTIFACTS / "mse-2.18.3.patch", "MSE 2.18.3 — Git Patch"),
+        (ROOT / "RELEASE_2.18.3.md", "MSE 2.18.3 — Описание релиза"),
+        (ROOT / "Agents.md", "MSE 2.18.3 — Руководство по AI-бэкендам и кэшированию"),
     ]
 
     for p, caption in files_to_send:

@@ -46,58 +46,83 @@ for(const [index,name] of [[3,'mse-ui'],[0,'mse-bridge']]) {
  report.pageScripts[name]={bytes:clean.code.length,sha256:sha(clean.code),sanitizer:clean.stats};
 }
 function monochromeVendorAssets(text) {
-  return text
+  let s = text
     // Bootstrap CSS custom properties
     .replace(/--bs-blue:\s*#[0-9a-fA-F]+/g, '--bs-blue:#ffffff')
-    .replace(/--bs-indigo:\s*#[0-9a-fA-F]+/g, '--bs-indigo:#c8cdd8')
-    .replace(/--bs-purple:\s*#[0-9a-fA-F]+/g, '--bs-purple:#c8cdd8')
-    .replace(/--bs-pink:\s*#[0-9a-fA-F]+/g, '--bs-pink:#c8cdd8')
+    .replace(/--bs-indigo:\s*#[0-9a-fA-F]+/g, '--bs-indigo:#c8c8c8')
+    .replace(/--bs-purple:\s*#[0-9a-fA-F]+/g, '--bs-purple:#c8c8c8')
+    .replace(/--bs-pink:\s*#[0-9a-fA-F]+/g, '--bs-pink:#c8c8c8')
     .replace(/--bs-red:\s*#[0-9a-fA-F]+/g, '--bs-red:#888888')
-    .replace(/--bs-orange:\s*#[0-9a-fA-F]+/g, '--bs-orange:#c8cdd8')
-    .replace(/--bs-yellow:\s*#[0-9a-fA-F]+/g, '--bs-yellow:#c8cdd8')
+    .replace(/--bs-orange:\s*#[0-9a-fA-F]+/g, '--bs-orange:#c8c8c8')
+    .replace(/--bs-yellow:\s*#[0-9a-fA-F]+/g, '--bs-yellow:#c8c8c8')
     .replace(/--bs-green:\s*#[0-9a-fA-F]+/g, '--bs-green:#ffffff')
-    .replace(/--bs-teal:\s*#[0-9a-fA-F]+/g, '--bs-teal:#c8cdd8')
-    .replace(/--bs-cyan:\s*#[0-9a-fA-F]+/g, '--bs-cyan:#c8cdd8')
+    .replace(/--bs-teal:\s*#[0-9a-fA-F]+/g, '--bs-teal:#c8c8c8')
+    .replace(/--bs-cyan:\s*#[0-9a-fA-F]+/g, '--bs-cyan:#c8c8c8')
     .replace(/--bs-primary:\s*#[0-9a-fA-F]+/g, '--bs-primary:#ffffff')
-    .replace(/--bs-secondary:\s*#[0-9a-fA-F]+/g, '--bs-secondary:#c8cdd8')
+    .replace(/--bs-secondary:\s*#[0-9a-fA-F]+/g, '--bs-secondary:#c8c8c8')
     .replace(/--bs-success:\s*#[0-9a-fA-F]+/g, '--bs-success:#ffffff')
-    .replace(/--bs-info:\s*#[0-9a-fA-F]+/g, '--bs-info:#c8cdd8')
-    .replace(/--bs-warning:\s*#[0-9a-fA-F]+/g, '--bs-warning:#c8cdd8')
+    .replace(/--bs-info:\s*#[0-9a-fA-F]+/g, '--bs-info:#c8c8c8')
+    .replace(/--bs-warning:\s*#[0-9a-fA-F]+/g, '--bs-warning:#c8c8c8')
     .replace(/--bs-danger:\s*#[0-9a-fA-F]+/g, '--bs-danger:#888888')
     .replace(/--bs-primary-rgb:\s*[\d,\s]+/g, '--bs-primary-rgb:255,255,255')
     .replace(/--bs-success-rgb:\s*[\d,\s]+/g, '--bs-success-rgb:255,255,255')
-    .replace(/--bs-info-rgb:\s*[\d,\s]+/g, '--bs-info-rgb:200,205,216')
-    .replace(/--bs-warning-rgb:\s*[\d,\s]+/g, '--bs-warning-rgb:200,205,216')
+    .replace(/--bs-info-rgb:\s*[\d,\s]+/g, '--bs-info-rgb:200,200,200')
+    .replace(/--bs-warning-rgb:\s*[\d,\s]+/g, '--bs-warning-rgb:200,200,200')
     .replace(/--bs-danger-rgb:\s*[\d,\s]+/g, '--bs-danger-rgb:136,136,136')
     .replace(/--bs-link-color:\s*#[0-9a-fA-F]+/g, '--bs-link-color:#ffffff')
-    .replace(/--bs-link-hover-color:\s*#[0-9a-fA-F]+/g, '--bs-link-hover-color:#c8cdd8')
+    .replace(/--bs-link-hover-color:\s*#[0-9a-fA-F]+/g, '--bs-link-hover-color:#c8c8c8')
     .replace(/--bs-link-color-rgb:\s*[\d,\s]+/g, '--bs-link-color-rgb:255,255,255')
-    .replace(/--bs-link-hover-color-rgb:\s*[\d,\s]+/g, '--bs-link-hover-color-rgb:200,205,216')
+    .replace(/--bs-link-hover-color-rgb:\s*[\d,\s]+/g, '--bs-link-hover-color-rgb:200,200,200')
     .replace(/--bs-focus-ring-color:\s*rgba\([^)]+\)/g, '--bs-focus-ring-color:rgba(255,255,255,.25)')
-    // Hex colors
+    // Known hex & rgb colors mapped to true neutral grays
     .replace(/#2196[fF]3/g, '#ffffff')
-    .replace(/#64[bB]5[fF]6/g, '#c8cdd8')
+    .replace(/#64[bB]5[fF]6/g, '#c8c8c8')
     .replace(/#0d6efd/g, '#ffffff')
     .replace(/13,\s*110,\s*253/g, '255,255,255')
     .replace(/#26b916/g, '#ffffff')
-    .replace(/#bf4eef/g, '#626877')
+    .replace(/#bf4eef/g, '#626262')
     .replace(/#38bdf8/g, '#ffffff')
     .replace(/56,\s*189,\s*248/g, '255,255,255')
     .replace(/#0ea5e9/g, '#ffffff')
     .replace(/#1e88e5/g, '#ffffff')
     .replace(/#4fc3f7/g, '#ffffff')
     .replace(/#3b82f6/g, '#ffffff')
-    .replace(/#667eea/g, '#3a4052')
+    .replace(/#667eea/g, '#3a3a3a')
     .replace(/#5b8def/g, '#ffffff')
     .replace(/#4aa3f0/g, '#ffffff')
     .replace(/#7ee0a0/g, '#ffffff')
-    .replace(/#9fe6b4/g, '#c8cdd8')
+    .replace(/#9fe6b4/g, '#c8c8c8')
     .replace(/#9ec1ff/g, '#ffffff')
     .replace(/#cbd6ff/g, '#ffffff')
-    .replace(/#dfe6f6/g, '#f2f4f8')
-    .replace(/#f4f6ff/g, '#12141a')
-    .replace(/#eef1fa/g, '#1c1f28')
+    .replace(/#dfe6f6/g, '#ffffff')
+    .replace(/#f4f6ff/g, '#121212')
+    .replace(/#eef1fa/g, '#1c1c1c')
+    .replace(/#12141a/g, '#121212')
+    .replace(/#1c1f28/g, '#1c1c1c')
+    .replace(/#0b0c10/g, '#0b0b0b')
+    .replace(/#2a2e3b/g, '#2a2a2a')
+    .replace(/#3a4052/g, '#3a3a3a')
+    .replace(/#626877/g, '#626262')
+    .replace(/#8d96ad/g, '#8d8d8d')
+    .replace(/#c8cdd8/g, '#c8c8c8')
+    .replace(/#f2f4f8/g, '#ffffff')
     .replace(/#ffd479/g, '#eab308');
+
+  // Universal CSS hex converter: any color with non-neutral RGB is converted to grayscale luminance
+  s = s.replace(/#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b/g, function (match, hex) {
+    if (/^#eab308$/i.test(match) || /^#ef4444$/i.test(match) || /^#888888$/i.test(match)) return match;
+    let full = hex;
+    if (full.length === 3) full = full[0] + full[0] + full[1] + full[1] + full[2] + full[2];
+    const r = parseInt(full.slice(0, 2), 16);
+    const g = parseInt(full.slice(2, 4), 16);
+    const b = parseInt(full.slice(4, 6), 16);
+    if (Math.abs(r - g) <= 2 && Math.abs(g - b) <= 2 && Math.abs(r - b) <= 2) return match;
+    const gray = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+    const gh = gray.toString(16).padStart(2, '0');
+    return '#' + gh + gh + gh;
+  });
+
+  return s;
 }
 script=script.replace(/^(\/\/ @version\s+)\S+/m,'$1'+version);
 script=script.replace(/"manifest":\{"name":"MSE","description":"__MSG_extensionDescription__","version":"[^"]+"/, '"manifest":{"name":"MSE","description":"__MSG_extensionDescription__","version":"' + version + '"');

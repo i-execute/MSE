@@ -732,7 +732,7 @@
           clearTimeout(timer);
           var j = res.json || {};
           var mine = !!(j && (j.name === 'MSE' || j.name === 'MSE gateway' || j.name === 'MSE router' || j.gateway === 'mse' || j.ok === true || j.version));
-          var vStr = j.version ? 'MSE ' + j.version + ' · online' : 'MSE 2.18.2 · online';
+          var vStr = j.version ? 'MSE ' + j.version + ' · online' : 'MSE 2.18.3 · online';
           return {
             ok: !!res.ok && mine,
             reachable: true,

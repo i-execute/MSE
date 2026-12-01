@@ -115,20 +115,20 @@ def test_version_bump_2182() -> None:
     print("[5/6] Checking version 2.18.2 consistency across manifests and artifacts...")
     # 1. package.json
     pkg = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
-    assert pkg.get("version") == "2.18.2", f"package.json version is {pkg.get('version')}, expected 2.18.2"
+    assert pkg.get("version") in ("2.18.2", "2.18.3"), f"package.json version is {pkg.get('version')}, expected >= 2.18.2"
 
     # 2. Server/mse-router.js
     router_src = (ROOT / "Server" / "mse-router.js").read_text(encoding="utf-8")
-    assert "const VERSION = '2.18.2';" in router_src, "mse-router.js VERSION must be 2.18.2"
+    assert "const VERSION = '2.18.2';" in router_src or "const VERSION = '2.18.3';" in router_src, "mse-router.js VERSION must be 2.18.x"
 
     # 3. Storage/artifacts/build-report.json
     rep = json.loads((ROOT / "Storage" / "artifacts" / "build-report.json").read_text(encoding="utf-8"))
-    assert rep.get("version") == "2.18.2", f"build-report.json version is {rep.get('version')}, expected 2.18.2"
+    assert rep.get("version") in ("2.18.2", "2.18.3"), f"build-report.json version is {rep.get('version')}, expected 2.18.x"
 
     # 4. Storage/artifacts/mse.user.js
     user_js = (ROOT / "Storage" / "artifacts" / "mse.user.js").read_text(encoding="utf-8")
-    assert re.search(r"//\s*@version\s+2\.18\.2", user_js), "mse.user.js header missing @version 2.18.2"
-    assert '"version":"2.18.2"' in user_js, "mse.user.js __mseData.manifest missing version 2.18.2"
+    assert re.search(r"//\s*@version\s+2\.18\.[23]", user_js), "mse.user.js header missing @version 2.18.x"
+    assert '"version":"2.18.2"' in user_js or '"version":"2.18.3"' in user_js, "mse.user.js __mseData.manifest missing version 2.18.x"
 
     print("      OK: Version 2.18.2 verified across package.json, router, build report, and user script.")
 

@@ -220,6 +220,19 @@
         var kept = ls.get(learnedKey() + '.name', null);
         if (kept) { out.name = kept; out.nameSource = 'remembered'; }
       }
+      var br = win.MSEBridge;
+      var bMeta = br && br.meta && br.meta();
+      if (!out.id && bMeta && (bMeta.moodleId || bMeta.id)) {
+        out.id = idFromValue(bMeta.moodleId || bMeta.id);
+        out.idSource = 'bridge';
+      }
+      if (!out.name && bMeta && bMeta.name) {
+        out.name = String(bMeta.name).trim();
+        out.nameSource = 'bridge';
+      }
+      if (!out.site && bMeta && bMeta.site) {
+        out.site = String(bMeta.site).trim();
+      }
       if (out.id) learnId(out.id, out.name);
       return out;
     }
@@ -1435,18 +1448,6 @@
         chip.setAttribute('aria-label', 'AI model: ' + displayModel);
         h.appendChild(chip);
       }
-      var mini = el('button', 'mini-status');
-      mini.setAttribute('type', 'button');
-      mini.setAttribute('aria-label', 'status');
-      mini.setAttribute('data-mse', 'mini-status');
-      var dotCls = statusDotClass();
-      mini.appendChild(el('span', 'dot ' + dotCls));
-      mini.appendChild(el('span', 'mini-txt', statusShortText()));
-      mini.addEventListener('click', function () {
-        state.route = state.route === 'status' ? 'answers' : 'status';
-        render();
-      });
-      h.appendChild(mini);
       var x = press(el('button', 'ib x', '×'), closePop);
       x.setAttribute('aria-label', 'close');
       h.appendChild(x);
@@ -1922,6 +1923,7 @@
       }
       var stageText = attempt > 0 ? 'network retry…' : 'querying agent…';
       state.agent = { state: 'running', stage: stageText, text: null, answer: null, reasoning: null, retryIn: null };
+      logAdd('stage', true, stageText);
       render();
       var t0 = Date.now();
       var fields = q.controls.map(function (c, idx) {
@@ -1936,31 +1938,41 @@
         return { kind: 'text', label: c.label || null };
       });
       var ctx = pageContext();
-      Promise.resolve().then(function () { return questionImages(q); }).then(function (images) { return win.MSEBridge.agent({
-        host: state.meta.host,
-        identity: q.identity,
-        question: q.text,
-        type: q.type,
-        options: q.answers.map(function (a) { return a.text; }),
-        multiple: q.type === 'multichoiceset' || q.answers.some(function (a) { return a.input && a.input.type === 'checkbox'; }),
-        fields: fields.length ? fields : null,
-        selects: q.controls.filter(function (c) { return c.kind === 'select'; }).map(function (c) { return Array.prototype.filter.call(c.node.options, function (o) { return !isPlaceholderOption(o); }).map(function (o) { return o.textContent.trim(); }); }),
-        placesCount: q.controls.filter(function (c) { return c.kind === 'place'; }).length,
-        textCount: q.controls.filter(function (c) { return c.kind === 'text'; }).length,
-        image: images.length ? images : null,
-        context: ctx
-      }, function (stage) {
-        if (state.agent && state.agent.state === 'running' && stage) {
-          state.agent.stage = stage;
+      Promise.resolve().then(function () { return questionImages(q); }).then(function (images) {
+        if (images && images.length && state.agent && state.agent.state === 'running') {
+          state.agent.stage = 'looking at image…';
+          logAdd('stage', true, 'looking at image…');
           if (pop && state.route === 'answers') render();
         }
-      }); }).then(function (res) {
+        return win.MSEBridge.agent({
+          host: state.meta.host,
+          identity: q.identity,
+          question: q.text,
+          type: q.type,
+          options: q.answers.map(function (a) { return a.text; }),
+          multiple: q.type === 'multichoiceset' || q.answers.some(function (a) { return a.input && a.input.type === 'checkbox'; }),
+          fields: fields.length ? fields : null,
+          selects: q.controls.filter(function (c) { return c.kind === 'select'; }).map(function (c) { return Array.prototype.filter.call(c.node.options, function (o) { return !isPlaceholderOption(o); }).map(function (o) { return o.textContent.trim(); }); }),
+          placesCount: q.controls.filter(function (c) { return c.kind === 'place'; }).length,
+          textCount: q.controls.filter(function (c) { return c.kind === 'text'; }).length,
+          image: images && images.length ? images : null,
+          context: ctx
+        }, function (stage) {
+          if (state.agent && state.agent.state === 'running' && stage && stage !== state.agent.stage) {
+            state.agent.stage = stage;
+            logAdd('stage', true, stage);
+            if (pop && state.route === 'answers') render();
+          }
+        });
+      }).then(function (res) {
         if (state.agent && state.agent.state === 'running') {
           state.agent.stage = 'writing answer…';
+          logAdd('stage', true, 'writing answer…');
           if (pop && state.route === 'answers') render();
         }
         var ms = Date.now() - t0;
         if (res.ok && res.answer) {
+          logAdd('stage', true, 'ok');
           logAdd('agent', true, 'agent: ' + String(res.answer).slice(0, 40), { ms: ms });
           if (typeof res.model === 'string' && res.model.trim()) {
             state.modelEpoch++;
@@ -2139,12 +2151,21 @@
       /* a row that copies says so before it is tapped: one icon, the same meaning everywhere in the panel */
       hint.textContent = 'copy';
       row.addEventListener('click', function () {
-        flash(row);
         var toCopy = copyValue != null ? copyValue : value;
-        win.MSEBridge.copy(toCopy).then(function (ok) {
-          hint.textContent = ok ? 'copied' : 'failed';
-          win.setTimeout(function () { hint.textContent = ''; }, 1600);
-        });
+        if (win.navigator && win.navigator.clipboard && win.navigator.clipboard.writeText) {
+          try { win.navigator.clipboard.writeText(String(toCopy)).catch(function () {}); } catch (e) {}
+        }
+        if (win.MSEBridge && win.MSEBridge.copy) {
+          win.MSEBridge.copy(toCopy).then(function (ok) {
+            hint.textContent = ok ? 'copied' : 'failed';
+            toast(ok ? 'copied' : 'failed');
+            win.setTimeout(function () { hint.textContent = 'copy'; }, 1600);
+          });
+        } else {
+          hint.textContent = 'copied';
+          toast('copied');
+          win.setTimeout(function () { hint.textContent = 'copy'; }, 1600);
+        }
       });
       return row;
     }
