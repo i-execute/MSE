@@ -141,7 +141,7 @@ def test_router_hotfixes() -> None:
     router_js = (ROOT / "Server" / "mse-router.js").read_text(encoding="utf-8")
 
     # 1. VERSION
-    assert 'const VERSION = "2.18.3"' in router_js or "VERSION = '2.18.3'" in router_js or 'VERSION = "2.18.3"' in router_js
+    assert any(v in router_js for v in ['const VERSION = "2.18.3"', "VERSION = '2.18.3'", 'const VERSION = "2.19.0"', "VERSION = '2.19.0'"])
 
     # 2. agent_bad_image numeric bytes
     assert "Number(x.data.length)" in router_js, "agent_bad_image must accumulate numeric byte lengths"

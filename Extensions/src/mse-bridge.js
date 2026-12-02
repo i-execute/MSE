@@ -33,7 +33,7 @@
     keyMirrorKey: 'mse:local:gatewayKey',
     metaKey: 'mse.gateway.meta',
     timeoutMs: 30000,
-    agentTimeoutMs: 120000
+    agentTimeoutMs: 90000
   }, (typeof __MSE_CONFIG__ === 'object' && __MSE_CONFIG__) || {});
 
   /* every place the address can hide: the site localStorage, the Stay storage (`ss:L:` area, the same keys the
@@ -300,7 +300,7 @@
     return new Promise(function (resolve, reject) {
       var options = opts || {};
       var method = (options.method || 'GET').toUpperCase();
-      var timeout = options.timeout || (/agent|\/chat\/completions/i.test(url) ? (CONFIG.agentTimeoutMs || 120000) : (CONFIG.timeoutMs || 30000));
+      var timeout = options.timeout || (/agent|\/chat\/completions/i.test(url) ? (CONFIG.agentTimeoutMs || 90000) : (CONFIG.timeoutMs || 30000));
       var signal = options.signal;
       var completed = false;
       var abortHandler = null;
@@ -732,7 +732,7 @@
           clearTimeout(timer);
           var j = res.json || {};
           var mine = !!(j && (j.name === 'MSE' || j.name === 'MSE gateway' || j.name === 'MSE router' || j.gateway === 'mse' || j.ok === true || j.version));
-          var vStr = j.version ? 'MSE ' + j.version + ' · online' : 'MSE 2.18.3 · online';
+          var vStr = j.version ? 'MSE ' + j.version + ' · online' : 'MSE 2.19.0 · online';
           return {
             ok: !!res.ok && mine,
             reachable: true,
@@ -968,7 +968,7 @@
           headings: Array.isArray(payload.context.headings) ? payload.context.headings.slice(0, 5).map(function (h) { return String(h).slice(0, 150); }) : []
         } : null
       };
-      var timeoutMs = Number(payload.timeoutMs || CONFIG.agentTimeoutMs || 120000);
+      var timeoutMs = Number(payload.timeoutMs || CONFIG.agentTimeoutMs || 90000);
       var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
       var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, timeoutMs);
       var record = { request: { method: 'POST', url: url + '/mse/v1/agent', json: body }, response: null };
@@ -1163,7 +1163,7 @@
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: 'Bearer ' + self.key() },
         body: JSON.stringify(body),
-        timeout: CONFIG.agentTimeoutMs || 120000
+        timeout: CONFIG.agentTimeoutMs || 90000
       }).then(function (r) {
         if (!r.ok) return r.json().then(function (j) { throw new Error((j && j.error && j.error.message) || ('the gateway answered ' + r.status)); });
         if (!onChunk) return r.json();

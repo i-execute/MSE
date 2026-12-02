@@ -102,9 +102,65 @@
     }
     function norm(s) {
       return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase()
-        .replace(/^(\([a-z\u0430-\u044f0-9]{1,2}\)|[a-z\u0430-\u044f0-9]{1,2}[\.\)\:\-])\s*/i, '')
+        .replace(/^(\([a-z\u0430-\u044f0-9]{1,2}\)|[a-z\u0430-\u044f0-9]{1,2}[\.\)\:])\s+/i, '')
         .replace(/[.,;:!?'"«»()]/g, '')
         .trim();
+    }
+    function cleanAnsVal(val) {
+      var s = String(val == null ? '' : val).trim();
+      if (s.indexOf('->') >= 0 || s.indexOf('→') >= 0) {
+        s = s.split(/->|→/).pop().trim();
+      } else if (s.indexOf(':') >= 0 && !/^\d+:\d+$/.test(s)) {
+        s = s.split(':').slice(1).join(':').trim();
+      }
+      s = s.replace(/^(item|question|subquestion|вопрос|элемент)\s*\d+[\.\:\-]?\s*/i, '');
+      s = s.replace(/^\d+[\.\)\:]\s+/, '').trim();
+      return s;
+    }
+    function isCorruptedOption(opt) {
+      if (!opt || typeof opt !== 'string') return true;
+      var t = opt.trim();
+      if (t.length < 2 && !/^\d$/.test(t)) return true;
+      if (/^(iesiaais|iisesiaa|undefined|null|\[object Object\])$/i.test(t)) return true;
+      return false;
+    }
+    function sanitizeOptions(opts, questionText) {
+      if (!Array.isArray(opts) || !opts.length) return [];
+      var cleaned = opts.map(function (o) {
+        return typeof o === 'string' ? o.trim() : (o && (o.text || o.label) ? String(o.text || o.label).trim() : '');
+      }).filter(function (t) {
+        return !isCorruptedOption(t);
+      });
+
+      var unique = {};
+      cleaned.forEach(function (x) { unique[x] = true; });
+      var uniqueCount = Object.keys(unique).length;
+      var isCorrupted = (opts.length >= 2 && uniqueCount < 2) || (cleaned.length === 0 && opts.length > 0);
+
+      if (isCorrupted) {
+        logAdd('agent', false, 'fallback: option set corrupted, sending raw text', {
+          originalCount: opts.length,
+          cleanedCount: cleaned.length,
+          sample: opts.slice(0, 3).join('; ')
+        });
+        return [];
+      }
+      return cleaned;
+    }
+    function applySelectOption(selectNode, optionNode) {
+      if (!selectNode || !optionNode) return;
+      Array.prototype.forEach.call(selectNode.options, function (o) {
+        o.selected = false;
+        o.removeAttribute('selected');
+      });
+      optionNode.selected = true;
+      optionNode.setAttribute('selected', 'selected');
+      selectNode.value = optionNode.value;
+      if (typeof optionNode.index === 'number') {
+        selectNode.selectedIndex = optionNode.index;
+      }
+      selectNode.dispatchEvent(new win.Event('input', { bubbles: true }));
+      selectNode.dispatchEvent(new win.Event('change', { bubbles: true }));
     }
 
     /* ---------------------------------------------------------------- the network log */
@@ -363,8 +419,73 @@
       }
       return Math.abs(n | 0);
     }
-    function textOf(node) {
+    function textOf(node, delimiter) {
       if (!node) return '';
+      var sep = typeof delimiter === 'string' ? delimiter : ' ';
+      var pieces = [];
+
+      function walk(n) {
+        if (!n) return;
+        if (n.nodeType === 3) {
+          var val = String(n.nodeValue || '').replace(/\s+/g, ' ').trim();
+          if (val) pieces.push(val);
+          return;
+        }
+        if (n.nodeType === 1) {
+          var tag = String(n.tagName || '').toLowerCase();
+          if (tag === 'script' || tag === 'style') return;
+          if (n.classList && (
+            (n.classList.contains && n.classList.contains('accesshide')) ||
+            (n.classList.contains && n.classList.contains('visually-hidden')) ||
+            (n.classList.contains && n.classList.contains('MathJax_Preview')) ||
+            (n.classList.contains && n.classList.contains('katex-html'))
+          )) return;
+
+          if (tag === 'br' || tag === 'hr') {
+            if (pieces.length && pieces[pieces.length - 1] !== sep) pieces.push(sep);
+            return;
+          }
+
+          var isBlock = /^(div|p|tr|td|th|li|dd|dt|blockquote|h[1-6]|table|section|article)$/.test(tag);
+          if (isBlock && pieces.length && pieces[pieces.length - 1] !== sep) {
+            pieces.push(sep);
+          }
+
+          if (n.firstChild) {
+            for (var child = n.firstChild; child; child = child.nextSibling) {
+              walk(child);
+              if (child.nodeType === 1 && pieces.length && pieces[pieces.length - 1] !== sep && child.nextSibling) {
+                pieces.push(sep);
+              }
+            }
+          } else if (n.childNodes && n.childNodes.length) {
+            for (var i = 0; i < n.childNodes.length; i++) {
+              walk(n.childNodes[i]);
+              if (n.childNodes[i].nodeType === 1 && pieces.length && pieces[pieces.length - 1] !== sep && i + 1 < n.childNodes.length) {
+                pieces.push(sep);
+              }
+            }
+          } else if (n.children && n.children.length) {
+            for (var j = 0; j < n.children.length; j++) {
+              walk(n.children[j]);
+              if (pieces.length && pieces[pieces.length - 1] !== sep && j + 1 < n.children.length) {
+                pieces.push(sep);
+              }
+            }
+          }
+
+          if (isBlock && pieces.length && pieces[pieces.length - 1] !== sep) {
+            pieces.push(sep);
+          }
+        }
+      }
+
+      if (node.firstChild || (node.childNodes && node.childNodes.length) || (node.children && node.children.length)) {
+        walk(node);
+        var res = pieces.join('').replace(/\s+/g, ' ').trim();
+        if (sep.trim() && res.endsWith(sep.trim())) res = res.slice(0, -sep.trim().length).trim();
+        if (res) return res;
+      }
       return String(node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
     }
     /* the caption of a choice, without the "a." of Moodle */
@@ -497,6 +618,34 @@
           }
         }
       }
+      if (!labelText) {
+        var td = node.closest ? node.closest('td') : null;
+        if (td && td.parentNode) {
+          var cellIdx = Array.prototype.indexOf.call(td.parentNode.children, td);
+          if (cellIdx >= 0) {
+            var table = td.closest('table');
+            if (table) {
+              var thRow = table.querySelector('thead tr, tr:first-child');
+              if (thRow && thRow.children[cellIdx]) {
+                var cloneTh = thRow.children[cellIdx].cloneNode(true);
+                Array.prototype.forEach.call(cloneTh.querySelectorAll('.accesshide, .visually-hidden'), function (x) {
+                  if (x.parentNode) x.parentNode.removeChild(x);
+                });
+                var tTh = textOf(cloneTh);
+                if (tTh && !/^(answer|\u043e\u0442\u0432\u0435\u0442|\u0432\u043e\u043f\u0440\u043e\u0441|question)\s*\d+/i.test(tTh)) {
+                  labelText = tTh;
+                }
+              }
+            }
+          }
+        }
+      }
+      if (!labelText && node.name) {
+        var nameMatch = /(?:item|sub|q|_)([a-zA-Z0-9_\-]+)$/.exec(node.name);
+        if (nameMatch && !/^\d+$/.test(nameMatch[1])) {
+          labelText = nameMatch[1].replace(/_/g, ' ');
+        }
+      }
       if (/^(answer|\u043e\u0442\u0432\u0435\u0442|\u0432\u043e\u043f\u0440\u043e\u0441|question)\s*\d+/i.test(labelText)) labelText = '';
       return labelText.trim();
     }
@@ -599,11 +748,35 @@
         }
       }
 
+      /* If no radio/checkbox/drag answers, but select dropdowns exist: derive answers from select options */
+      var selectControls = q.controls.filter(function (c) { return c.kind === 'select'; });
+      if (!q.answers.length && selectControls.length) {
+        var seenSelectOpts = {};
+        selectControls.forEach(function (ctrl, cIdx) {
+          Array.prototype.forEach.call(ctrl.node.options, function (opt) {
+            if (isPlaceholderOption(opt)) return;
+            var optTxt = textOf(opt);
+            if (optTxt && !seenSelectOpts[optTxt]) {
+              seenSelectOpts[optTxt] = true;
+              q.answers.push({
+                kind: 'choice',
+                text: optTxt,
+                letter: LETTERS[q.answers.length] || String(q.answers.length + 1),
+                selectIndex: cIdx
+              });
+            }
+          });
+        });
+      }
+
       /* Calculate identity with text + options + images */
       var qopts = q.answers.map(function (a) { return (a.text || '') + (a.imgSrc ? '::' + a.imgSrc : ''); });
       q.controls.filter(function (c) { return c.kind === 'select'; }).forEach(function (c) {
         Array.prototype.forEach.call(c.node.options, function (o) {
-          if (!isPlaceholderOption(o)) qopts.push(o.textContent.trim());
+          if (!isPlaceholderOption(o)) {
+            var ot = textOf(o);
+            if (ot) qopts.push(ot);
+          }
         });
       });
       q.identity = questionIdentity(text, qopts, qimgs);
@@ -795,7 +968,7 @@
         interactive.forEach(function (ctrl, idx) {
           var promptLabel = ctrl.label || ('Item ' + (idx + 1));
           var ans = ansParts[idx] || '';
-          var cleanAns = String(ans || '').replace(/^[^:]+:\s*|^\d+[\.\)\:\-]\s*|^[^\->→]+[->→]\s*/, '').trim();
+          var cleanAns = cleanAnsVal(ans);
           matchingRows.push({
             label: promptLabel + ': ' + cleanAns,
             val: cleanAns,
@@ -930,7 +1103,7 @@
         var faStr = String(row.fullAnswer);
         var faArr = faStr.indexOf('|') >= 0 ? faStr.split('|') : (faStr.indexOf('\n') >= 0 ? faStr.split(/\r?\n/) : []);
         faArr = faArr.map(function (x) { return x.trim(); }).filter(Boolean);
-        if (faArr.length === interactive.length && interactive.length > 1) {
+        if (faArr.length > 1 && (interactive.length <= 1 || faArr.length === interactive.length)) {
           parts = faArr;
         }
       }
@@ -980,29 +1153,51 @@
 
       /* choice questions: checkboxes */
       var checks = q.answers.filter(function (a) { return a.kind === 'choice' && a.input && a.input.type === 'checkbox'; });
-      if (checks.length && (!q.controls.length || q.type === 'multichoiceset')) {
+      if (checks.length && (!q.controls.length || q.type === 'multichoiceset' || q.type === 'multichoice')) {
         var chParts = parts;
         if (chParts.length === 1 && !checks.some(function (a) { return norm(a.text) === norm(chParts[0]); })) {
           var commaSplit = fullText.split(/\s*,\s*|\s*;\s*|\n+/).map(function (x) { return x.trim(); }).filter(Boolean);
           if (commaSplit.length > 1) chParts = commaSplit;
         }
-        var chosen = chParts.map(function (part) {
-          var hits = checks.filter(function (a) { return norm(a.text) === norm(part); });
-          if (!hits.length) {
-            var pTrim = String(part || '').trim();
-            hits = checks.filter(function (a, idx) {
-              return (a.letter && a.letter.toLowerCase() === pTrim.toLowerCase()) || String(idx + 1) === pTrim;
+        var chosen = [];
+        chParts.forEach(function (part) {
+          var cleanP = cleanAnsVal(part);
+          var hit = checks.find(function (a) { return norm(a.text) === norm(cleanP); });
+          if (!hit) {
+            hit = checks.find(function (a, idx) {
+              return (a.letter && a.letter.toLowerCase() === cleanP.toLowerCase()) || String(idx + 1) === cleanP;
             });
           }
-          return hits.length === 1 ? hits[0] : null;
+          if (!hit) {
+            hit = checks.find(function (a) {
+              var an = norm(a.text);
+              var pn = norm(cleanP);
+              return an && pn && (an.indexOf(pn) >= 0 || pn.indexOf(an) >= 0);
+            });
+          }
+          if (hit && chosen.indexOf(hit) < 0) {
+            chosen.push(hit);
+          }
         });
-        if (chosen.some(function (x) { return !x; })) return {ok:false};
-        if (chParts.length === 1) {
-          if (!chosen[0].input.checked) chosen[0].input.click();
-        } else {
-          checks.forEach(function (a) { var selected = chosen.indexOf(a) >= 0; if (a.input.checked !== selected) a.input.click(); });
-        }
-        return {ok:true, how:'choice'};
+        if (!chosen.length || chosen.length < chParts.length) return {ok:false};
+
+        checks.forEach(function (a) {
+          var shouldBeChecked = chosen.indexOf(a) >= 0;
+          if (a.input.checked !== shouldBeChecked) {
+            a.input.checked = shouldBeChecked;
+            a.input.dispatchEvent(new win.Event('input', {bubbles:true}));
+            a.input.dispatchEvent(new win.Event('change', {bubbles:true}));
+          }
+        });
+
+        checks.forEach(function (a) {
+          var shouldBeChecked = chosen.indexOf(a) >= 0;
+          if (a.input.checked !== shouldBeChecked) {
+            a.input.checked = shouldBeChecked;
+          }
+        });
+
+        return {ok:true, how:'choice', checkedCount: chosen.length};
       }
 
       /* choice questions: single radio */
@@ -1035,27 +1230,28 @@
       }
 
       /* multi-control or mixed controls (Cloze, Matching, Gapselect, Gapfill) */
-      if (interactive.length > 1 && interactive.length === parts.length) {
+      if (interactive.length > 1 && (interactive.length === parts.length || (q.type === 'match' || q.type === 'matching'))) {
         var planned = [];
         for (var idx = 0; idx < interactive.length; idx++) {
           var ctrl = interactive[idx];
           var val = parts[idx];
-          var cleanVal = String(val || '').replace(/^[^:]+:\s*|^\d+[\.\)\:\-]\s*|^[^\->→]+[->→]\s*/, '').trim();
+          var cleanVal = cleanAnsVal(val);
           if (ctrl.kind === 'select') {
             var opts = Array.prototype.filter.call(ctrl.node.options, function (o) {
               if (isPlaceholderOption(o)) return false;
-              return norm(o.textContent) === norm(cleanVal) || String(o.value) === cleanVal;
+              return norm(textOf(o)) === norm(cleanVal) || String(o.value) === cleanVal;
             });
             if (!opts.length && /^\d+$/.test(cleanVal)) {
               var nIdx = parseInt(cleanVal, 10);
-              if (nIdx >= 0 && nIdx < ctrl.node.options.length && !isPlaceholderOption(ctrl.node.options[nIdx])) {
-                opts = [ctrl.node.options[nIdx]];
+              var validOpts = Array.prototype.filter.call(ctrl.node.options, function (o) { return !isPlaceholderOption(o); });
+              if (nIdx >= 0 && nIdx < validOpts.length) {
+                opts = [validOpts[nIdx]];
               }
             }
             if (!opts.length) {
               opts = Array.prototype.filter.call(ctrl.node.options, function (o) {
                 if (isPlaceholderOption(o)) return false;
-                var no = norm(o.textContent);
+                var no = norm(textOf(o));
                 var np = norm(cleanVal);
                 return no && np && (no.indexOf(np) >= 0 || np.indexOf(no) >= 0);
               });
@@ -1068,20 +1264,18 @@
                 var cyr = '\u0430\u0431\u0432\u0433\u0434\u0435\u0436\u0437\u0438\u0439\u043a\u043b\u043c\u043d\u043e\u043f\u0441\u0442\u0443\u0444\u0445\u0446\u0448\u0449\u044d\u044e\u044f';
                 letIdx = cyr.indexOf(cleanVal.trim().toLowerCase());
               }
-              var validOpts = Array.prototype.filter.call(ctrl.node.options, function (o) { return !isPlaceholderOption(o); });
-              if (letIdx >= 0 && letIdx < validOpts.length) opts = [validOpts[letIdx]];
+              var validOptsAlphabet = Array.prototype.filter.call(ctrl.node.options, function (o) { return !isPlaceholderOption(o); });
+              if (letIdx >= 0 && letIdx < validOptsAlphabet.length) opts = [validOptsAlphabet[letIdx]];
             }
             if (opts.length < 1) return {ok:false};
-            planned.push({ kind: 'select', node: ctrl.node, value: opts[0].value });
+            planned.push({ kind: 'select', node: ctrl.node, value: opts[0].value, option: opts[0] });
           } else if (ctrl.kind === 'text') {
             planned.push({ kind: 'text', node: ctrl.node, value: cleanVal });
           }
         }
         planned.forEach(function (act) {
           if (act.kind === 'select') {
-            act.node.value = act.value;
-            act.node.dispatchEvent(new win.Event('input', {bubbles:true}));
-            act.node.dispatchEvent(new win.Event('change', {bubbles:true}));
+            applySelectOption(act.node, act.option);
           } else if (act.kind === 'text') {
             act.node.value = act.value;
             act.node.dispatchEvent(new win.Event('input', {bubbles:true}));
@@ -1108,29 +1302,28 @@
       var selects = q.controls.filter(function (c) { return c.kind === 'select'; });
       if (typeof row.selectIndex === 'number' && selects[row.selectIndex]) {
         var target = selects[row.selectIndex];
-        var singleVal = String(row.val != null ? row.val : parts[0] || '').replace(/^[^:]+:\s*|^\d+[\.\)\:\-]\s*|^[^\->→]+[->→]\s*/, '').trim();
+        var singleVal = cleanAnsVal(row.val != null ? row.val : parts[0] || '');
         var matches = Array.prototype.filter.call(target.node.options, function (o) {
           if (isPlaceholderOption(o)) return false;
-          return norm(o.textContent) === norm(singleVal) || String(o.value) === singleVal;
+          return norm(textOf(o)) === norm(singleVal) || String(o.value) === singleVal;
         });
         if (!matches.length && /^\d+$/.test(singleVal)) {
           var numIdx = parseInt(singleVal, 10);
-          if (numIdx >= 0 && numIdx < target.node.options.length && !isPlaceholderOption(target.node.options[numIdx])) {
-            matches = [target.node.options[numIdx]];
+          var validOptsSingle = Array.prototype.filter.call(target.node.options, function (o) { return !isPlaceholderOption(o); });
+          if (numIdx >= 0 && numIdx < validOptsSingle.length) {
+            matches = [validOptsSingle[numIdx]];
           }
         }
         if (!matches.length) {
           matches = Array.prototype.filter.call(target.node.options, function (o) {
             if (isPlaceholderOption(o)) return false;
-            var no = norm(o.textContent);
+            var no = norm(textOf(o));
             var np = norm(singleVal);
             return no && np && (no.indexOf(np) >= 0 || np.indexOf(no) >= 0);
           });
         }
         if (matches.length >= 1) {
-          target.node.value = matches[0].value;
-          target.node.dispatchEvent(new win.Event('input', {bubbles:true}));
-          target.node.dispatchEvent(new win.Event('change', {bubbles:true}));
+          applySelectOption(target.node, matches[0]);
           return {ok:true, how:'select'};
         }
         return {ok:false};
@@ -1140,16 +1333,18 @@
       if (parts.length === 1 && interactive.length === 1) {
         var solo = interactive[0];
         if (solo.kind === 'select') {
+          var soloClean = cleanAnsVal(parts[0]);
           var sOpts = Array.prototype.filter.call(solo.node.options, function (o) {
-            return norm(o.textContent) === norm(parts[0]) || String(o.value) === parts[0];
+            if (isPlaceholderOption(o)) return false;
+            return norm(textOf(o)) === norm(soloClean) || String(o.value) === soloClean;
           });
-          if (!sOpts.length && /^\d+$/.test(parts[0])) {
-            var sNum = parseInt(parts[0], 10);
-            if (sNum >= 0 && sNum < solo.node.options.length) sOpts = [solo.node.options[sNum]];
+          if (!sOpts.length && /^\d+$/.test(soloClean)) {
+            var sNum = parseInt(soloClean, 10);
+            var vOpts = Array.prototype.filter.call(solo.node.options, function (o) { return !isPlaceholderOption(o); });
+            if (sNum >= 0 && sNum < vOpts.length) sOpts = [vOpts[sNum]];
           }
-          if (sOpts.length === 1) {
-            solo.node.value = sOpts[0].value;
-            solo.node.dispatchEvent(new win.Event('change', {bubbles:true}));
+          if (sOpts.length >= 1) {
+            applySelectOption(solo.node, sOpts[0]);
             return {ok:true, how:'select'};
           }
         } else if (solo.kind === 'text') {
@@ -1926,17 +2121,28 @@
       logAdd('stage', true, stageText);
       render();
       var t0 = Date.now();
+      var STAGE_HARD_TIMEOUT_MS = 90000;
+      var stageWatchdog = win.setTimeout(function () {
+        if (state.agent && state.agent.state === 'running') {
+          logAdd('stage', false, 'timeout: reasoning exceeded 90s');
+          logAdd('agent', false, 'the agent did not answer in 90 s', { ms: Date.now() - t0 });
+          state.agent = { state: 'error', text: 'the agent did not answer in 90 s', stage: null };
+          render();
+        }
+      }, STAGE_HARD_TIMEOUT_MS);
       var fields = q.controls.map(function (c, idx) {
         if (c.kind === 'select') {
           return {
             kind: 'select',
-            label: c.label || null,
-            options: Array.prototype.filter.call(c.node.options, function (o) { return !isPlaceholderOption(o); }).map(function (o) { return o.textContent.trim(); })
+            label: c.label || ('Dropdown ' + (idx + 1)),
+            options: Array.prototype.filter.call(c.node.options, function (o) { return !isPlaceholderOption(o); }).map(function (o) { return textOf(o); })
           };
         }
         if (c.kind === 'place') return { kind: 'place', label: 'Blank ' + (c.placeNo || (idx + 1)) };
-        return { kind: 'text', label: c.label || null };
+        return { kind: 'text', label: c.label || ('Input ' + (idx + 1)) };
       });
+      var rawOptions = q.answers.map(function (a) { return a.text; });
+      var sanitizedOptions = sanitizeOptions(rawOptions, q.text);
       var ctx = pageContext();
       Promise.resolve().then(function () { return questionImages(q); }).then(function (images) {
         if (images && images.length && state.agent && state.agent.state === 'running') {
@@ -1949,10 +2155,10 @@
           identity: q.identity,
           question: q.text,
           type: q.type,
-          options: q.answers.map(function (a) { return a.text; }),
+          options: sanitizedOptions,
           multiple: q.type === 'multichoiceset' || q.answers.some(function (a) { return a.input && a.input.type === 'checkbox'; }),
           fields: fields.length ? fields : null,
-          selects: q.controls.filter(function (c) { return c.kind === 'select'; }).map(function (c) { return Array.prototype.filter.call(c.node.options, function (o) { return !isPlaceholderOption(o); }).map(function (o) { return o.textContent.trim(); }); }),
+          selects: q.controls.filter(function (c) { return c.kind === 'select'; }).map(function (c) { return Array.prototype.filter.call(c.node.options, function (o) { return !isPlaceholderOption(o); }).map(function (o) { return textOf(o); }); }),
           placesCount: q.controls.filter(function (c) { return c.kind === 'place'; }).length,
           textCount: q.controls.filter(function (c) { return c.kind === 'text'; }).length,
           image: images && images.length ? images : null,
@@ -1965,6 +2171,7 @@
           }
         });
       }).then(function (res) {
+        win.clearTimeout(stageWatchdog);
         if (state.agent && state.agent.state === 'running') {
           state.agent.stage = 'writing answer…';
           logAdd('stage', true, 'writing answer…');
@@ -2000,7 +2207,7 @@
           startAutoreconnect(5, 'something went wrong');
           return;
         }
-        if ((res.code === 'network' || res.code === 'timeout') && attempt < 2) {
+        if (res.code === 'network' && attempt < 2) {
           logAdd('agent', false, 'network glitch, retrying (' + (attempt + 1) + '/2)', { ms: ms });
           state.agent = { state: 'running', stage: 'network retry…' };
           render();
@@ -2011,7 +2218,8 @@
         }
         var isHttpErr = (res.status >= 400 && res.status < 600);
         var text = isHttpErr ? 'something went wrong'
-          : res.code === 'network' || res.code === 'timeout' ? 'request did not go out · check the network'
+          : res.code === 'timeout' ? 'the agent did not answer in 90 s'
+          : res.code === 'network' ? 'request did not go out · check the network'
           : res.code === 'no_gateway' ? 'Gateway not configured — open settings'
           : res.code === 'unauthorized' || res.code === 'invalid_key' ? 'key not accepted'
           : res.code === 'device_pending' ? 'waiting for approval by id'
@@ -2025,7 +2233,15 @@
           render();
         }
       }, function (error) {
-        var isNet = error && (error.name === 'AbortError' || /network|failed to fetch|offline/i.test(error.message));
+        win.clearTimeout(stageWatchdog);
+        if (error && error.name === 'AbortError') {
+          var toText = 'the agent did not answer in 90 s';
+          logAdd('agent', false, toText, { ms: Date.now() - t0 });
+          state.agent = { state: 'error', text: toText, stage: null };
+          render();
+          return;
+        }
+        var isNet = error && /network|failed to fetch|offline/i.test(error.message);
         if (isNet && attempt < 2) {
           logAdd('agent', false, 'network glitch, retrying (' + (attempt + 1) + '/2)', { ms: Date.now() - t0 });
           state.agent = { state: 'running', stage: 'network retry…' };

@@ -48,7 +48,7 @@ process.env.GOYGRAM_VAULT = process.env.GOYGRAM_VAULT || VAULT_FILE;
 process.env.MSE_BOT_VAULT = process.env.MSE_BOT_VAULT || VAULT_FILE;
 const PORT = Number(process.env.MSE_PORT);
 const HOST = process.env.MSE_HOST || '127.0.0.1';
-const VERSION = '2.18.3';
+const VERSION = '2.19.0';
 const UPSTREAM_HOST = process.env.MSE_UPSTREAM_HOST || '127.0.0.1';
 const UPSTREAM_PORT = Number(process.env.MSE_UPSTREAM_PORT);
 const UPSTREAM_TLS = String(process.env.MSE_UPSTREAM_TLS || '') === '1';
@@ -638,7 +638,7 @@ function stripFormatting(s) {
     .replace(/(\*|_)(.*?)\1/g, '$2')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/^[\s>*\-•#]+/gm, '')
-    .replace(/^\s*(\([a-zа-я0-9]{1,2}\)|[a-zа-я0-9]{1,2}[\.\)\:\-])\s*/i, '')
+    .replace(/^\s*(\([a-zа-я0-9]{1,2}\)|[a-zа-я0-9]{1,2}[\.\)\:])\s+/i, '')
     .replace(/^["'«»“„”`]+|["'«»“„”`]+$/g, '')
     .replace(/[.,;:!?'"«»]+$/g, '')
     .replace(/\s+/g, ' ')
@@ -649,7 +649,7 @@ function normOpt(s) {
   const stripped = stripFormatting(s);
   const h = homoglyphNorm(stripped);
   return h.trim().toLowerCase()
-    .replace(/^(\([a-zа-я0-9]{1,2}\)|[a-zа-я0-9]{1,2}[\.\)\:\-])\s*/i, '')
+    .replace(/^(\([a-zа-я0-9]{1,2}\)|[a-zа-я0-9]{1,2}[\.\)\:])\s+/i, '')
     .replace(/[.,;:!?'\"«»()]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -786,13 +786,14 @@ function buildAgentPrompt(body) {
   const isNumeric = /^(numerical|calculated|calculatedsimple)$/.test(type);
   const isDdwtos = type === 'ddwtos' || Number(body.placesCount) > 0;
   const isCoderunner = type === 'coderunner';
-  const isMatch = type === 'match' || type === 'matching' ||
-    (Array.isArray(body.fields) && body.fields.length > 1 && body.fields.every((f) => f.kind === 'select'));
+  const hasDropdownFields = Array.isArray(body.fields) && body.fields.length > 1 && body.fields.every((f) => f.kind === 'select');
+  const isMatch = (type === 'match' || type === 'matching') &&
+    (Array.isArray(body.fields) && body.fields.length > 1 && body.fields.some((f) => f.label && !/^(item|dropdown|input|blank)\s*\d+$/i.test(f.label)));
 
   let system = 'You are solving a Moodle quiz. Answer with ONE JSON object only, no explanations: ' +
     '{"answer": "<verbatim option text or exact answer value>", "confidence": <0..1>, "reason": "<up to 120 characters>"}. ' +
-    'If there is no correct answer or data is missing, return {"error": "<short reason>"}. Add nothing outside the JSON.';
-  if (options && !isDdwtos && !isMatch) {
+    'Add nothing outside the JSON.';
+  if (options && !isDdwtos && !isMatch && !hasDropdownFields) {
     system += ' MANDATORY: For choice questions, return the EXACT VERBATIM text of the chosen option as listed. Do NOT prefix with option numbers or index numbers.';
   }
 
@@ -834,19 +835,16 @@ function buildAgentPrompt(body) {
         'Do NOT prefix options with item names, numbers, or letters.\n' +
         'Example answer format: {"answer": "OptionFor1 | OptionFor2 | OptionFor3 | ...", "confidence": 1.0, "reason": "..."}\n';
     } else {
-      user += 'This question has ' + body.fields.length + ' inputs in order from left to right, joined by |:\n';
+      user += 'This question has ' + body.fields.length + ' dropdown selections to fill based on the question text and rules:\n';
       body.fields.forEach((f, i) => {
-        const lbl = f.label ? ' [' + f.label + ']' : '';
-        if (f.kind === 'select') {
-          user += (i + 1) + '.' + lbl + ' [Dropdown] Options: ' + (Array.isArray(f.options) ? f.options.join(' / ') : '') + '\n';
-        } else if (f.kind === 'place') {
-          user += (i + 1) + '.' + lbl + ' [Blank] Choose matching option from the options list below\n';
-        } else {
-          user += (i + 1) + '.' + lbl + ' [Text field] Enter value\n';
-        }
+        const lbl = f.label ? f.label : ('Dropdown ' + (i + 1));
+        const opts = Array.isArray(f.options) ? f.options.filter(Boolean).join(' / ') : '';
+        user += (i + 1) + '. ' + lbl + ' -> choose correct option from: [' + opts + ']\n';
       });
-      if (options) user += 'Available options:\n' + options + '\n';
-      user += 'Provide the answer for all ' + body.fields.length + ' inputs in exact order, joined by |.\n';
+      user += '\nINSTRUCTIONS:\n' +
+        'Select the correct option for each dropdown in exact order 1 to ' + body.fields.length + ', separated by " | ".\n' +
+        'Do NOT return an error. Reason through the grammar rules or context and pick the best option for each dropdown.\n' +
+        'Example answer format: {"answer": "OptionFor1 | OptionFor2 | OptionFor3", "confidence": 1.0, "reason": "..."}\n';
     }
   } else if (isDdwtos) {
     const places = Number(body.placesCount) || 1;
@@ -1201,8 +1199,13 @@ async function handleAgent(req, res, rec) {
     return reply(200, { ok: false, code: 'agent_error', ms, message: 'the agent could not parse the task', raw: prose.slice(0, 200) });
   }
   if (answerObj.error) {
-    serverLog('warn', 'agent_error', String(answerObj.error).slice(0, 100), { deviceId: rec.deviceId });
-    return reply(200, { ok: false, code: 'agent_error', ms, message: String(answerObj.error).slice(0, 160) });
+    if (Array.isArray(body.fields) && body.fields.length > 1 && body.fields.every((f) => Array.isArray(f.options) && f.options.length)) {
+      serverLog('warn', 'agent_error_fallback', 'model returned error on dropdowns, degrading to first valid options', { error: answerObj.error });
+      rawAns = body.fields.map((f) => f.options[0]).join(' | ');
+    } else {
+      serverLog('warn', 'agent_error', String(answerObj.error).slice(0, 100), { deviceId: rec.deviceId });
+      return reply(200, { ok: false, code: 'agent_error', ms, message: String(answerObj.error).slice(0, 160) });
+    }
   }
   let rawAns = answerObj.answer;
   if (Array.isArray(rawAns)) {

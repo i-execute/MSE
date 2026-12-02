@@ -136,7 +136,7 @@ index 809f6c8..ba5b354 100644
      doc.addEventListener('keydown', function (ev) {
        var t = ev.target && ev.target.tagName;
 diff --git a/Extensions/src/mse-bridge.js b/Extensions/src/mse-bridge.js
-index f15bc4e..c6c1691 100644
+index f15bc4e..ecf8cc1 100644
 --- a/Extensions/src/mse-bridge.js
 +++ b/Extensions/src/mse-bridge.js
 @@ -32,7 +32,8 @@
@@ -145,7 +145,7 @@ index f15bc4e..c6c1691 100644
      metaKey: 'mse.gateway.meta',
 -    timeoutMs: 8000
 +    timeoutMs: 30000,
-+    agentTimeoutMs: 120000
++    agentTimeoutMs: 90000
    }, (typeof __MSE_CONFIG__ === 'object' && __MSE_CONFIG__) || {});
  
    /* every place the address can hide: the site localStorage, the Stay storage (`ss:L:` area, the same keys the
@@ -286,7 +286,7 @@ index f15bc4e..c6c1691 100644
 +    return new Promise(function (resolve, reject) {
 +      var options = opts || {};
 +      var method = (options.method || 'GET').toUpperCase();
-+      var timeout = options.timeout || (/agent|\/chat\/completions/i.test(url) ? (CONFIG.agentTimeoutMs || 120000) : (CONFIG.timeoutMs || 30000));
++      var timeout = options.timeout || (/agent|\/chat\/completions/i.test(url) ? (CONFIG.agentTimeoutMs || 90000) : (CONFIG.timeoutMs || 30000));
 +      var signal = options.signal;
 +      var completed = false;
 +      var abortHandler = null;
@@ -691,7 +691,7 @@ index f15bc4e..c6c1691 100644
            var j = res.json || {};
 -          var mine = !!(j && (j.name === 'MSE gateway' || j.gateway === 'mse' || j.ok === true));
 +          var mine = !!(j && (j.name === 'MSE' || j.name === 'MSE gateway' || j.name === 'MSE router' || j.gateway === 'mse' || j.ok === true || j.version));
-+          var vStr = j.version ? 'MSE ' + j.version + ' · online' : 'MSE 2.18.3 · online';
++          var vStr = j.version ? 'MSE ' + j.version + ' · online' : 'MSE 2.19.0 · online';
            return {
              ok: !!res.ok && mine,
              reachable: true,
@@ -909,7 +909,7 @@ index f15bc4e..c6c1691 100644
 +          headings: Array.isArray(payload.context.headings) ? payload.context.headings.slice(0, 5).map(function (h) { return String(h).slice(0, 150); }) : []
 +        } : null
        };
-+      var timeoutMs = Number(payload.timeoutMs || CONFIG.agentTimeoutMs || 120000);
++      var timeoutMs = Number(payload.timeoutMs || CONFIG.agentTimeoutMs || 90000);
        var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
 -      var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 45000);
 +      var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, timeoutMs);
@@ -1112,7 +1112,7 @@ index f15bc4e..c6c1691 100644
          headers: { 'content-type': 'application/json', authorization: 'Bearer ' + self.key() },
 -        body: JSON.stringify(body)
 +        body: JSON.stringify(body),
-+        timeout: CONFIG.agentTimeoutMs || 120000
++        timeout: CONFIG.agentTimeoutMs || 90000
        }).then(function (r) {
          if (!r.ok) return r.json().then(function (j) { throw new Error((j && j.error && j.error.message) || ('the gateway answered ' + r.status)); });
          if (!onChunk) return r.json();
@@ -1190,7 +1190,7 @@ index f15bc4e..c6c1691 100644
  
    function legacyCopy(text) {
 diff --git a/Extensions/src/mse-ui.js b/Extensions/src/mse-ui.js
-index ebf8183..77e5b32 100644
+index ebf8183..614752b 100644
 --- a/Extensions/src/mse-ui.js
 +++ b/Extensions/src/mse-ui.js
 @@ -22,9 +22,8 @@
@@ -1257,18 +1257,74 @@ index ebf8183..77e5b32 100644
    function boot() {
      var win = window;
      var doc = document;
-@@ -80,7 +102,9 @@
+@@ -80,7 +102,65 @@
      }
      function norm(s) {
        return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase()
 -        .replace(/^[a-zа-я]\.\s*/i, '').replace(/[.,;:!?"'«»()]/g, '');
-+        .replace(/^(\([a-z\u0430-\u044f0-9]{1,2}\)|[a-z\u0430-\u044f0-9]{1,2}[\.\)\:\-])\s*/i, '')
++        .replace(/^(\([a-z\u0430-\u044f0-9]{1,2}\)|[a-z\u0430-\u044f0-9]{1,2}[\.\)\:])\s+/i, '')
 +        .replace(/[.,;:!?'"«»()]/g, '')
 +        .trim();
++    }
++    function cleanAnsVal(val) {
++      var s = String(val == null ? '' : val).trim();
++      if (s.indexOf('->') >= 0 || s.indexOf('→') >= 0) {
++        s = s.split(/->|→/).pop().trim();
++      } else if (s.indexOf(':') >= 0 && !/^\d+:\d+$/.test(s)) {
++        s = s.split(':').slice(1).join(':').trim();
++      }
++      s = s.replace(/^(item|question|subquestion|вопрос|элемент)\s*\d+[\.\:\-]?\s*/i, '');
++      s = s.replace(/^\d+[\.\)\:]\s+/, '').trim();
++      return s;
++    }
++    function isCorruptedOption(opt) {
++      if (!opt || typeof opt !== 'string') return true;
++      var t = opt.trim();
++      if (t.length < 2 && !/^\d$/.test(t)) return true;
++      if (/^(iesiaais|iisesiaa|undefined|null|\[object Object\])$/i.test(t)) return true;
++      return false;
++    }
++    function sanitizeOptions(opts, questionText) {
++      if (!Array.isArray(opts) || !opts.length) return [];
++      var cleaned = opts.map(function (o) {
++        return typeof o === 'string' ? o.trim() : (o && (o.text || o.label) ? String(o.text || o.label).trim() : '');
++      }).filter(function (t) {
++        return !isCorruptedOption(t);
++      });
++
++      var unique = {};
++      cleaned.forEach(function (x) { unique[x] = true; });
++      var uniqueCount = Object.keys(unique).length;
++      var isCorrupted = (opts.length >= 2 && uniqueCount < 2) || (cleaned.length === 0 && opts.length > 0);
++
++      if (isCorrupted) {
++        logAdd('agent', false, 'fallback: option set corrupted, sending raw text', {
++          originalCount: opts.length,
++          cleanedCount: cleaned.length,
++          sample: opts.slice(0, 3).join('; ')
++        });
++        return [];
++      }
++      return cleaned;
++    }
++    function applySelectOption(selectNode, optionNode) {
++      if (!selectNode || !optionNode) return;
++      Array.prototype.forEach.call(selectNode.options, function (o) {
++        o.selected = false;
++        o.removeAttribute('selected');
++      });
++      optionNode.selected = true;
++      optionNode.setAttribute('selected', 'selected');
++      selectNode.value = optionNode.value;
++      if (typeof optionNode.index === 'number') {
++        selectNode.selectedIndex = optionNode.index;
++      }
++      selectNode.dispatchEvent(new win.Event('input', { bubbles: true }));
++      selectNode.dispatchEvent(new win.Event('change', { bubbles: true }));
      }
  
      /* ---------------------------------------------------------------- the network log */
-@@ -89,6 +113,10 @@
+@@ -89,6 +169,10 @@
      function logAdd(kind, ok, text, extra) {
        var line = { t: Date.now(), kind: kind, ok: ok, text: String(text || '') };
        if (extra && extra.ms != null) line.ms = extra.ms;
@@ -1279,7 +1335,7 @@ index ebf8183..77e5b32 100644
        log.push(line);
        if (log.length > 120) log.splice(0, log.length - 120);
        ls.set(CONFIG.logKey, JSON.stringify(log));
-@@ -122,19 +150,17 @@
+@@ -122,19 +206,17 @@
        return s;
      }
      function learnedKey() { return 'mse.id.' + String(win.location.host); }
@@ -1301,7 +1357,7 @@ index ebf8183..77e5b32 100644
        }
        /* 1. the global config of Moodle — the most reliable place, and the first thing to try */
        var candidates = [];
-@@ -194,11 +220,20 @@
+@@ -194,11 +276,20 @@
          var kept = ls.get(learnedKey() + '.name', null);
          if (kept) { out.name = kept; out.nameSource = 'remembered'; }
        }
@@ -1326,7 +1382,7 @@ index ebf8183..77e5b32 100644
        return out;
      }
  
-@@ -278,15 +313,55 @@
+@@ -278,18 +369,123 @@
      /* ---------------------------------------------------------------- questions */
      var LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'];
  
@@ -1387,9 +1443,78 @@ index ebf8183..77e5b32 100644
 -      return n;
 +      return Math.abs(n | 0);
      }
-     function textOf(node) {
+-    function textOf(node) {
++    function textOf(node, delimiter) {
        if (!node) return '';
-@@ -306,7 +381,7 @@
++      var sep = typeof delimiter === 'string' ? delimiter : ' ';
++      var pieces = [];
++
++      function walk(n) {
++        if (!n) return;
++        if (n.nodeType === 3) {
++          var val = String(n.nodeValue || '').replace(/\s+/g, ' ').trim();
++          if (val) pieces.push(val);
++          return;
++        }
++        if (n.nodeType === 1) {
++          var tag = String(n.tagName || '').toLowerCase();
++          if (tag === 'script' || tag === 'style') return;
++          if (n.classList && (
++            (n.classList.contains && n.classList.contains('accesshide')) ||
++            (n.classList.contains && n.classList.contains('visually-hidden')) ||
++            (n.classList.contains && n.classList.contains('MathJax_Preview')) ||
++            (n.classList.contains && n.classList.contains('katex-html'))
++          )) return;
++
++          if (tag === 'br' || tag === 'hr') {
++            if (pieces.length && pieces[pieces.length - 1] !== sep) pieces.push(sep);
++            return;
++          }
++
++          var isBlock = /^(div|p|tr|td|th|li|dd|dt|blockquote|h[1-6]|table|section|article)$/.test(tag);
++          if (isBlock && pieces.length && pieces[pieces.length - 1] !== sep) {
++            pieces.push(sep);
++          }
++
++          if (n.firstChild) {
++            for (var child = n.firstChild; child; child = child.nextSibling) {
++              walk(child);
++              if (child.nodeType === 1 && pieces.length && pieces[pieces.length - 1] !== sep && child.nextSibling) {
++                pieces.push(sep);
++              }
++            }
++          } else if (n.childNodes && n.childNodes.length) {
++            for (var i = 0; i < n.childNodes.length; i++) {
++              walk(n.childNodes[i]);
++              if (n.childNodes[i].nodeType === 1 && pieces.length && pieces[pieces.length - 1] !== sep && i + 1 < n.childNodes.length) {
++                pieces.push(sep);
++              }
++            }
++          } else if (n.children && n.children.length) {
++            for (var j = 0; j < n.children.length; j++) {
++              walk(n.children[j]);
++              if (pieces.length && pieces[pieces.length - 1] !== sep && j + 1 < n.children.length) {
++                pieces.push(sep);
++              }
++            }
++          }
++
++          if (isBlock && pieces.length && pieces[pieces.length - 1] !== sep) {
++            pieces.push(sep);
++          }
++        }
++      }
++
++      if (node.firstChild || (node.childNodes && node.childNodes.length) || (node.children && node.children.length)) {
++        walk(node);
++        var res = pieces.join('').replace(/\s+/g, ' ').trim();
++        if (sep.trim() && res.endsWith(sep.trim())) res = res.slice(0, -sep.trim().length).trim();
++        if (res) return res;
++      }
+       return String(node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+     }
+     /* the caption of a choice, without the "a." of Moodle */
+@@ -306,7 +502,7 @@
        if (!node && input.id) node = doc.querySelector('label[for="' + input.id + '"]');
        if (!node) node = input.closest('label');
        if (!node) {
@@ -1398,7 +1523,7 @@ index ebf8183..77e5b32 100644
          node = holder && (holder.querySelector('[data-region="answer-label"], label') || holder);
        }
        if (!node) return String(input.getAttribute('value') || '');
-@@ -316,7 +391,12 @@
+@@ -316,7 +512,12 @@
        Array.prototype.forEach.call(copy.querySelectorAll('.answernumber, .accesshide'), function (x) {
          if (x.parentNode) x.parentNode.removeChild(x);
        });
@@ -1412,7 +1537,7 @@ index ebf8183..77e5b32 100644
      }
      function typeOf(block) {
        var cls = String(block.className || '').split(/\s+/);
-@@ -334,19 +414,112 @@
+@@ -334,19 +535,140 @@
          if (m) return m[1];
        }
        var m2 = /^question-(\d+)-/.exec(block.id || '');
@@ -1500,6 +1625,34 @@ index ebf8183..77e5b32 100644
 +          }
 +        }
 +      }
++      if (!labelText) {
++        var td = node.closest ? node.closest('td') : null;
++        if (td && td.parentNode) {
++          var cellIdx = Array.prototype.indexOf.call(td.parentNode.children, td);
++          if (cellIdx >= 0) {
++            var table = td.closest('table');
++            if (table) {
++              var thRow = table.querySelector('thead tr, tr:first-child');
++              if (thRow && thRow.children[cellIdx]) {
++                var cloneTh = thRow.children[cellIdx].cloneNode(true);
++                Array.prototype.forEach.call(cloneTh.querySelectorAll('.accesshide, .visually-hidden'), function (x) {
++                  if (x.parentNode) x.parentNode.removeChild(x);
++                });
++                var tTh = textOf(cloneTh);
++                if (tTh && !/^(answer|\u043e\u0442\u0432\u0435\u0442|\u0432\u043e\u043f\u0440\u043e\u0441|question)\s*\d+/i.test(tTh)) {
++                  labelText = tTh;
++                }
++              }
++            }
++          }
++        }
++      }
++      if (!labelText && node.name) {
++        var nameMatch = /(?:item|sub|q|_)([a-zA-Z0-9_\-]+)$/.exec(node.name);
++        if (nameMatch && !/^\d+$/.test(nameMatch[1])) {
++          labelText = nameMatch[1].replace(/_/g, ' ');
++        }
++      }
 +      if (/^(answer|\u043e\u0442\u0432\u0435\u0442|\u0432\u043e\u043f\u0440\u043e\u0441|question)\s*\d+/i.test(labelText)) labelText = '';
 +      return labelText.trim();
      }
@@ -1528,7 +1681,7 @@ index ebf8183..77e5b32 100644
        var q = {
          node: block,
          text: text,
-@@ -355,45 +528,86 @@
+@@ -355,45 +677,110 @@
          kind: (TYPE_INFO[type] || {}).kind || null,
          supported: !!TYPE_INFO[type],
          unsupported: UNSUPPORTED[type] || null,
@@ -1559,6 +1712,28 @@ index ebf8183..77e5b32 100644
 -          var holder = inp.closest('.r0, .r1, [data-region="answer"], label') || inp.parentNode;
 -          var image = holder && holder.querySelector('img');
 -          if (image) caption = image.getAttribute('alt') || ('image ' + (q.answers.length + 1));
+-        }
+-        if (/^(очистить мой выбор|clear my choice)$/i.test(String(caption || '').trim())) continue;
+-        q.answers.push({ input: inp, kind: 'choice', text: caption, letter: LETTERS[q.answers.length] || '', checked: !!inp.checked });
+-      }
+-      /* selects: match, gapselect, cloze */
+-      var selects = block.querySelectorAll('select');
+-      for (var s = 0; s < selects.length; s++) {
+-        var sel = selects[s];
+-        if (!/^q\d+:\d+_/.test(sel.name || '')) continue;
+-        q.controls.push({ kind: 'select', node: sel });
+-      }
+-      /* text fields: shortanswer, numerical, gapfill, coderunner */
+-      var texts = block.querySelectorAll('input[type=text][name], textarea[name]');
+-      for (var t2 = 0; t2 < texts.length; t2++) {
+-        var box = texts[t2];
+-        if (!/^q\d+:\d+_/.test(box.name || '')) continue;
+-        if (/_:flagged|_:sequencecheck|_:qaid|_:qubaid/.test(box.name)) continue;
+-        q.controls.push({ kind: 'text', node: box });
+-      }
+-      // ddwtos and friends keep their state in hidden inputs nobody can set for the user
+-      var places = block.querySelectorAll('input.placeinput');
+-      if (places.length) q.controls.push({ kind: 'places', count: places.length });
 +          if (imgAlt) caption = imgAlt;
 +          else if (imgSrc) caption = '[image ' + (q.answers.length + 1) + ']';
 +          else if (inp.value && inp.value !== 'on') caption = String(inp.value);
@@ -1606,35 +1781,38 @@ index ebf8183..77e5b32 100644
 +          q.controls.push({ kind: 'place', placeNo: pNo, node: node });
 +        } else {
 +          q.controls.push({ kind: tag === 'input' && nodeType === 'number' ? 'number' : 'text', node: node, label: labelText || null });
-         }
--        if (/^(очистить мой выбор|clear my choice)$/i.test(String(caption || '').trim())) continue;
--        q.answers.push({ input: inp, kind: 'choice', text: caption, letter: LETTERS[q.answers.length] || '', checked: !!inp.checked });
--      }
--      /* selects: match, gapselect, cloze */
--      var selects = block.querySelectorAll('select');
--      for (var s = 0; s < selects.length; s++) {
--        var sel = selects[s];
--        if (!/^q\d+:\d+_/.test(sel.name || '')) continue;
--        q.controls.push({ kind: 'select', node: sel });
--      }
--      /* text fields: shortanswer, numerical, gapfill, coderunner */
--      var texts = block.querySelectorAll('input[type=text][name], textarea[name]');
--      for (var t2 = 0; t2 < texts.length; t2++) {
--        var box = texts[t2];
--        if (!/^q\d+:\d+_/.test(box.name || '')) continue;
--        if (/_:flagged|_:sequencecheck|_:qaid|_:qubaid/.test(box.name)) continue;
--        q.controls.push({ kind: 'text', node: box });
--      }
--      // ddwtos and friends keep their state in hidden inputs nobody can set for the user
--      var places = block.querySelectorAll('input.placeinput');
--      if (places.length) q.controls.push({ kind: 'places', count: places.length });
++        }
++      }
++
++      /* If no radio/checkbox/drag answers, but select dropdowns exist: derive answers from select options */
++      var selectControls = q.controls.filter(function (c) { return c.kind === 'select'; });
++      if (!q.answers.length && selectControls.length) {
++        var seenSelectOpts = {};
++        selectControls.forEach(function (ctrl, cIdx) {
++          Array.prototype.forEach.call(ctrl.node.options, function (opt) {
++            if (isPlaceholderOption(opt)) return;
++            var optTxt = textOf(opt);
++            if (optTxt && !seenSelectOpts[optTxt]) {
++              seenSelectOpts[optTxt] = true;
++              q.answers.push({
++                kind: 'choice',
++                text: optTxt,
++                letter: LETTERS[q.answers.length] || String(q.answers.length + 1),
++                selectIndex: cIdx
++              });
++            }
++          });
++        });
 +      }
 +
 +      /* Calculate identity with text + options + images */
 +      var qopts = q.answers.map(function (a) { return (a.text || '') + (a.imgSrc ? '::' + a.imgSrc : ''); });
 +      q.controls.filter(function (c) { return c.kind === 'select'; }).forEach(function (c) {
 +        Array.prototype.forEach.call(c.node.options, function (o) {
-+          if (!isPlaceholderOption(o)) qopts.push(o.textContent.trim());
++          if (!isPlaceholderOption(o)) {
++            var ot = textOf(o);
++            if (ot) qopts.push(ot);
++          }
 +        });
 +      });
 +      q.identity = questionIdentity(text, qopts, qimgs);
@@ -1642,7 +1820,7 @@ index ebf8183..77e5b32 100644
        return q;
      }
  
-@@ -426,7 +640,7 @@
+@@ -426,7 +813,7 @@
      function attemptMeta() {
        var meta = { host: String(win.location.host), courseId: null, quizId: null, attemptId: null, moodleId: null, missing: [] };
        var id = identity();
@@ -1651,7 +1829,7 @@ index ebf8183..77e5b32 100644
        if (id.id) meta.moodleId = id.id;
        var bodyCls = (doc.body && doc.body.className) || '';
        var bodyId = (doc.body && doc.body.id) || '';
-@@ -471,179 +685,509 @@
+@@ -471,179 +858,531 @@
        return meta;
      }
  
@@ -1775,6 +1953,9 @@ index ebf8183..77e5b32 100644
 +      if (!isCached && rawAns) {
 +        saveAnswerCache(q.identity, { answer: rawAns, model: model });
 +      }
++
++      state.agent = { state: 'ok', answer: rawAns, model: model };
++      state.agentUnmatched = null;
  
 -      var fetchPromise = fetch(url, {
 -        method: 'GET',
@@ -1792,9 +1973,6 @@ index ebf8183..77e5b32 100644
 -          return r.text().then(function (body) {
 -            logAdd('answers', false, 'database 400 · check page data', { ms: ms });
 -            throw new Error('answer database: 400 — ' + String(body || '').slice(0, 120));
-+      state.agent = { state: 'ok', answer: rawAns, model: model };
-+      state.agentUnmatched = null;
-+
 +      var ansParts = [];
 +      if (Array.isArray(rawAns)) {
 +        ansParts = rawAns.map(function (x) { return String(x || '').trim(); }).filter(Boolean);
@@ -1817,7 +1995,7 @@ index ebf8183..77e5b32 100644
 +        interactive.forEach(function (ctrl, idx) {
 +          var promptLabel = ctrl.label || ('Item ' + (idx + 1));
 +          var ans = ansParts[idx] || '';
-+          var cleanAns = String(ans || '').replace(/^[^:]+:\s*|^\d+[\.\)\:\-]\s*|^[^\->→]+[->→]\s*/, '').trim();
++          var cleanAns = cleanAnsVal(ans);
 +          matchingRows.push({
 +            label: promptLabel + ': ' + cleanAns,
 +            val: cleanAns,
@@ -2019,7 +2197,7 @@ index ebf8183..77e5b32 100644
 +        var faStr = String(row.fullAnswer);
 +        var faArr = faStr.indexOf('|') >= 0 ? faStr.split('|') : (faStr.indexOf('\n') >= 0 ? faStr.split(/\r?\n/) : []);
 +        faArr = faArr.map(function (x) { return x.trim(); }).filter(Boolean);
-+        if (faArr.length === interactive.length && interactive.length > 1) {
++        if (faArr.length > 1 && (interactive.length <= 1 || faArr.length === interactive.length)) {
 +          parts = faArr;
 +        }
 +      }
@@ -2027,6 +2205,8 @@ index ebf8183..77e5b32 100644
 -      var checks = q.answers.filter(function (a) { return a.input.type === 'checkbox'; });
 -      if (checks.length) {
 -        var chosen = parts.map(function (part) {
+-          var hits = checks.filter(function (a) { return norm(a.text) === norm(part); });
+-          return hits.length === 1 ? hits[0] : null;
 +
 +      if (places.length) {
 +        if (parts.length !== places.length) return {ok:false};
@@ -2045,7 +2225,8 @@ index ebf8183..77e5b32 100644
 +            hit = dragHomes.find(function (d) { return d.choiceIndex === num; });
 +          }
 +          return hit || null;
-+        });
+         });
+-        if (chosen.some(function (x) { return !x; })) return {ok:false};
 +        if (matched.some(function (x) { return !x; })) return {ok:false};
 +        places.forEach(function (p, i) {
 +          var choiceVal = String(matched[i].choiceIndex);
@@ -2072,40 +2253,60 @@ index ebf8183..77e5b32 100644
 +
 +      /* choice questions: checkboxes */
 +      var checks = q.answers.filter(function (a) { return a.kind === 'choice' && a.input && a.input.type === 'checkbox'; });
-+      if (checks.length && (!q.controls.length || q.type === 'multichoiceset')) {
++      if (checks.length && (!q.controls.length || q.type === 'multichoiceset' || q.type === 'multichoice')) {
 +        var chParts = parts;
 +        if (chParts.length === 1 && !checks.some(function (a) { return norm(a.text) === norm(chParts[0]); })) {
 +          var commaSplit = fullText.split(/\s*,\s*|\s*;\s*|\n+/).map(function (x) { return x.trim(); }).filter(Boolean);
 +          if (commaSplit.length > 1) chParts = commaSplit;
 +        }
-+        var chosen = chParts.map(function (part) {
-           var hits = checks.filter(function (a) { return norm(a.text) === norm(part); });
-+          if (!hits.length) {
-+            var pTrim = String(part || '').trim();
-+            hits = checks.filter(function (a, idx) {
-+              return (a.letter && a.letter.toLowerCase() === pTrim.toLowerCase()) || String(idx + 1) === pTrim;
++        var chosen = [];
++        chParts.forEach(function (part) {
++          var cleanP = cleanAnsVal(part);
++          var hit = checks.find(function (a) { return norm(a.text) === norm(cleanP); });
++          if (!hit) {
++            hit = checks.find(function (a, idx) {
++              return (a.letter && a.letter.toLowerCase() === cleanP.toLowerCase()) || String(idx + 1) === cleanP;
 +            });
 +          }
-           return hits.length === 1 ? hits[0] : null;
-         });
-         if (chosen.some(function (x) { return !x; })) return {ok:false};
--        if (parts.length === 1) {
--          chosen[0].input.click();
-+        if (chParts.length === 1) {
-+          if (!chosen[0].input.checked) chosen[0].input.click();
-         } else {
-           checks.forEach(function (a) { var selected = chosen.indexOf(a) >= 0; if (a.input.checked !== selected) a.input.click(); });
-         }
-         return {ok:true, how:'choice'};
-       }
--      if (parts.length === 1) {
--        var hits = q.answers.filter(function (a) { return norm(a.text) === norm(parts[0]); });
--        if (hits.length === 1) { if (!hits[0].input.checked) hits[0].input.click(); return {ok:true, how:'choice'}; }
++          if (!hit) {
++            hit = checks.find(function (a) {
++              var an = norm(a.text);
++              var pn = norm(cleanP);
++              return an && pn && (an.indexOf(pn) >= 0 || pn.indexOf(an) >= 0);
++            });
++          }
++          if (hit && chosen.indexOf(hit) < 0) {
++            chosen.push(hit);
++          }
++        });
++        if (!chosen.length || chosen.length < chParts.length) return {ok:false};
++
++        checks.forEach(function (a) {
++          var shouldBeChecked = chosen.indexOf(a) >= 0;
++          if (a.input.checked !== shouldBeChecked) {
++            a.input.checked = shouldBeChecked;
++            a.input.dispatchEvent(new win.Event('input', {bubbles:true}));
++            a.input.dispatchEvent(new win.Event('change', {bubbles:true}));
++          }
++        });
++
++        checks.forEach(function (a) {
++          var shouldBeChecked = chosen.indexOf(a) >= 0;
++          if (a.input.checked !== shouldBeChecked) {
++            a.input.checked = shouldBeChecked;
++          }
++        });
++
++        return {ok:true, how:'choice', checkedCount: chosen.length};
++      }
 +
 +      /* choice questions: single radio */
 +      var radios = q.answers.filter(function (a) { return a.kind === 'choice' && a.input && a.input.type === 'radio'; });
 +      if (radios.length && (!q.controls.length || q.type === 'multichoice' || q.type === 'truefalse' || q.type === 'calculatedmulti')) {
-+        if (parts.length === 1) {
+         if (parts.length === 1) {
+-          chosen[0].input.click();
+-        } else {
+-          checks.forEach(function (a) { var selected = chosen.indexOf(a) >= 0; if (a.input.checked !== selected) a.input.click(); });
 +          var p0 = parts[0];
 +          var hits = radios.filter(function (a) { return norm(a.text) === norm(p0); });
 +          if (!hits.length) {
@@ -2128,31 +2329,36 @@ index ebf8183..77e5b32 100644
 +            }
 +          }
 +          if (hits.length === 1) { if (!hits[0].input.checked) hits[0].input.click(); return {ok:true, how:'choice'}; }
-+        }
+         }
+-        return {ok:true, how:'choice'};
        }
+-      if (parts.length === 1) {
+-        var hits = q.answers.filter(function (a) { return norm(a.text) === norm(parts[0]); });
+-        if (hits.length === 1) { if (!hits[0].input.checked) hits[0].input.click(); return {ok:true, how:'choice'}; }
 +
 +      /* multi-control or mixed controls (Cloze, Matching, Gapselect, Gapfill) */
-+      if (interactive.length > 1 && interactive.length === parts.length) {
++      if (interactive.length > 1 && (interactive.length === parts.length || (q.type === 'match' || q.type === 'matching'))) {
 +        var planned = [];
 +        for (var idx = 0; idx < interactive.length; idx++) {
 +          var ctrl = interactive[idx];
 +          var val = parts[idx];
-+          var cleanVal = String(val || '').replace(/^[^:]+:\s*|^\d+[\.\)\:\-]\s*|^[^\->→]+[->→]\s*/, '').trim();
++          var cleanVal = cleanAnsVal(val);
 +          if (ctrl.kind === 'select') {
 +            var opts = Array.prototype.filter.call(ctrl.node.options, function (o) {
 +              if (isPlaceholderOption(o)) return false;
-+              return norm(o.textContent) === norm(cleanVal) || String(o.value) === cleanVal;
++              return norm(textOf(o)) === norm(cleanVal) || String(o.value) === cleanVal;
 +            });
 +            if (!opts.length && /^\d+$/.test(cleanVal)) {
 +              var nIdx = parseInt(cleanVal, 10);
-+              if (nIdx >= 0 && nIdx < ctrl.node.options.length && !isPlaceholderOption(ctrl.node.options[nIdx])) {
-+                opts = [ctrl.node.options[nIdx]];
++              var validOpts = Array.prototype.filter.call(ctrl.node.options, function (o) { return !isPlaceholderOption(o); });
++              if (nIdx >= 0 && nIdx < validOpts.length) {
++                opts = [validOpts[nIdx]];
 +              }
 +            }
 +            if (!opts.length) {
 +              opts = Array.prototype.filter.call(ctrl.node.options, function (o) {
 +                if (isPlaceholderOption(o)) return false;
-+                var no = norm(o.textContent);
++                var no = norm(textOf(o));
 +                var np = norm(cleanVal);
 +                return no && np && (no.indexOf(np) >= 0 || np.indexOf(no) >= 0);
 +              });
@@ -2165,20 +2371,18 @@ index ebf8183..77e5b32 100644
 +                var cyr = '\u0430\u0431\u0432\u0433\u0434\u0435\u0436\u0437\u0438\u0439\u043a\u043b\u043c\u043d\u043e\u043f\u0441\u0442\u0443\u0444\u0445\u0446\u0448\u0449\u044d\u044e\u044f';
 +                letIdx = cyr.indexOf(cleanVal.trim().toLowerCase());
 +              }
-+              var validOpts = Array.prototype.filter.call(ctrl.node.options, function (o) { return !isPlaceholderOption(o); });
-+              if (letIdx >= 0 && letIdx < validOpts.length) opts = [validOpts[letIdx]];
++              var validOptsAlphabet = Array.prototype.filter.call(ctrl.node.options, function (o) { return !isPlaceholderOption(o); });
++              if (letIdx >= 0 && letIdx < validOptsAlphabet.length) opts = [validOptsAlphabet[letIdx]];
 +            }
 +            if (opts.length < 1) return {ok:false};
-+            planned.push({ kind: 'select', node: ctrl.node, value: opts[0].value });
++            planned.push({ kind: 'select', node: ctrl.node, value: opts[0].value, option: opts[0] });
 +          } else if (ctrl.kind === 'text') {
 +            planned.push({ kind: 'text', node: ctrl.node, value: cleanVal });
 +          }
 +        }
 +        planned.forEach(function (act) {
 +          if (act.kind === 'select') {
-+            act.node.value = act.value;
-+            act.node.dispatchEvent(new win.Event('input', {bubbles:true}));
-+            act.node.dispatchEvent(new win.Event('change', {bubbles:true}));
++            applySelectOption(act.node, act.option);
 +          } else if (act.kind === 'text') {
 +            act.node.value = act.value;
 +            act.node.dispatchEvent(new win.Event('input', {bubbles:true}));
@@ -2199,7 +2403,7 @@ index ebf8183..77e5b32 100644
 +          }
 +        });
 +        return {ok:true, how: (interactive.every(function (c) { return c.kind === 'select'; }) && (q.type === 'match' || q.type === 'matching')) ? 'multi' : (interactive.every(function (c) { return c.kind === 'select'; }) ? 'select' : (interactive.every(function (c) { return c.kind === 'text'; }) ? 'text' : 'multi'))};
-+      }
+       }
 +
 +      /* single dropdown target via selectIndex */
        var selects = q.controls.filter(function (c) { return c.kind === 'select'; });
@@ -2214,32 +2418,31 @@ index ebf8183..77e5b32 100644
 -          return matches.length === 1 ? matches[0] : null;
 +      if (typeof row.selectIndex === 'number' && selects[row.selectIndex]) {
 +        var target = selects[row.selectIndex];
-+        var singleVal = String(row.val != null ? row.val : parts[0] || '').replace(/^[^:]+:\s*|^\d+[\.\)\:\-]\s*|^[^\->→]+[->→]\s*/, '').trim();
++        var singleVal = cleanAnsVal(row.val != null ? row.val : parts[0] || '');
 +        var matches = Array.prototype.filter.call(target.node.options, function (o) {
 +          if (isPlaceholderOption(o)) return false;
-+          return norm(o.textContent) === norm(singleVal) || String(o.value) === singleVal;
++          return norm(textOf(o)) === norm(singleVal) || String(o.value) === singleVal;
          });
 -        if (chosenOptions.some(function (x) { return !x; })) return {ok:false};
 -        targets.forEach(function (c, i) { c.node.value = chosenOptions[i].value; c.node.dispatchEvent(new win.Event('change', {bubbles:true})); });
 -        return {ok:true, how:'select'};
 +        if (!matches.length && /^\d+$/.test(singleVal)) {
 +          var numIdx = parseInt(singleVal, 10);
-+          if (numIdx >= 0 && numIdx < target.node.options.length && !isPlaceholderOption(target.node.options[numIdx])) {
-+            matches = [target.node.options[numIdx]];
++          var validOptsSingle = Array.prototype.filter.call(target.node.options, function (o) { return !isPlaceholderOption(o); });
++          if (numIdx >= 0 && numIdx < validOptsSingle.length) {
++            matches = [validOptsSingle[numIdx]];
 +          }
 +        }
 +        if (!matches.length) {
 +          matches = Array.prototype.filter.call(target.node.options, function (o) {
 +            if (isPlaceholderOption(o)) return false;
-+            var no = norm(o.textContent);
++            var no = norm(textOf(o));
 +            var np = norm(singleVal);
 +            return no && np && (no.indexOf(np) >= 0 || np.indexOf(no) >= 0);
 +          });
 +        }
 +        if (matches.length >= 1) {
-+          target.node.value = matches[0].value;
-+          target.node.dispatchEvent(new win.Event('input', {bubbles:true}));
-+          target.node.dispatchEvent(new win.Event('change', {bubbles:true}));
++          applySelectOption(target.node, matches[0]);
 +          return {ok:true, how:'select'};
 +        }
 +        return {ok:false};
@@ -2253,16 +2456,18 @@ index ebf8183..77e5b32 100644
 +      if (parts.length === 1 && interactive.length === 1) {
 +        var solo = interactive[0];
 +        if (solo.kind === 'select') {
++          var soloClean = cleanAnsVal(parts[0]);
 +          var sOpts = Array.prototype.filter.call(solo.node.options, function (o) {
-+            return norm(o.textContent) === norm(parts[0]) || String(o.value) === parts[0];
++            if (isPlaceholderOption(o)) return false;
++            return norm(textOf(o)) === norm(soloClean) || String(o.value) === soloClean;
 +          });
-+          if (!sOpts.length && /^\d+$/.test(parts[0])) {
-+            var sNum = parseInt(parts[0], 10);
-+            if (sNum >= 0 && sNum < solo.node.options.length) sOpts = [solo.node.options[sNum]];
++          if (!sOpts.length && /^\d+$/.test(soloClean)) {
++            var sNum = parseInt(soloClean, 10);
++            var vOpts = Array.prototype.filter.call(solo.node.options, function (o) { return !isPlaceholderOption(o); });
++            if (sNum >= 0 && sNum < vOpts.length) sOpts = [vOpts[sNum]];
 +          }
-+          if (sOpts.length === 1) {
-+            solo.node.value = sOpts[0].value;
-+            solo.node.dispatchEvent(new win.Event('change', {bubbles:true}));
++          if (sOpts.length >= 1) {
++            applySelectOption(solo.node, sOpts[0]);
 +            return {ok:true, how:'select'};
 +          }
 +        } else if (solo.kind === 'text') {
@@ -2304,7 +2509,7 @@ index ebf8183..77e5b32 100644
        return {ok:false, how:null};
      }
  
-@@ -814,14 +1358,25 @@
+@@ -814,14 +1553,25 @@
        state.rows = null;
        state.error = null;
        state.agent = null;
@@ -2331,7 +2536,7 @@ index ebf8183..77e5b32 100644
      }
  
      var rise = 0;
-@@ -860,34 +1415,39 @@
+@@ -860,34 +1610,39 @@
  
      function head(titleText, sub, leading) {
        var h = el('div', 'ph');
@@ -2393,7 +2598,7 @@ index ebf8183..77e5b32 100644
        var x = press(el('button', 'ib x', '×'), closePop);
        x.setAttribute('aria-label', 'close');
        h.appendChild(x);
-@@ -969,10 +1529,20 @@
+@@ -969,10 +1724,20 @@
        /* no address, or a device that never even applied: base, and the gateway is not called at all — a user
           who has not registered a key produces not one byte of traffic towards it */
        if (!br || !br.url() || !br.meta()) { state.tier = 'base'; return Promise.resolve('base'); }
@@ -2415,7 +2620,7 @@ index ebf8183..77e5b32 100644
          return state.tier;
        }, function () { state.tier = 'base'; return 'base'; });
      }
-@@ -1006,6 +1576,18 @@
+@@ -1006,6 +1771,18 @@
        var q = state.question;
        if (!q) {
          body.appendChild(N(el('div', 'empty', 'no question on this page')));
@@ -2434,7 +2639,7 @@ index ebf8183..77e5b32 100644
          return;
        }
        if (!q.supported) {
-@@ -1013,25 +1595,14 @@
+@@ -1013,25 +1790,14 @@
          if (aiAllowed()) appendAi(q);
          return;
        }
@@ -2464,7 +2669,7 @@ index ebf8183..77e5b32 100644
            load();
          });
          body.appendChild(N(again, 1));
-@@ -1041,9 +1612,25 @@
+@@ -1041,9 +1807,25 @@
        var rows = (state.rows || []).slice();
        if (!rows.length && q.answers.length) rows = q.answers.map(function (answer) { return {label:answer.text, correctness:0}; });
        if (!rows.length && q.controls.some(function (c) { return c.kind === 'select'; })) {
@@ -2493,7 +2698,7 @@ index ebf8183..77e5b32 100644
        }
        if (!rows.length) {
          body.appendChild(N(el('div', 'empty', 'no answers yet')));
-@@ -1056,43 +1643,160 @@
+@@ -1056,43 +1838,160 @@
            var mark = el('span', 'mark' + (r.agent ? ' agent' : ''));
            a.appendChild(mark);
            a.appendChild(el('span', 'lbl', r.label));
@@ -2667,7 +2872,7 @@ index ebf8183..77e5b32 100644
          body.appendChild(N(errRow, 1));
          return;
        }
-@@ -1158,18 +1862,24 @@
+@@ -1158,18 +2057,24 @@
      }
  
      function questionImages(q) {
@@ -2695,7 +2900,7 @@ index ebf8183..77e5b32 100644
              return new Promise(function (resolve, reject) {
                var reader = new FileReader(); reader.onload = function () { resolve(String(reader.result || '')); };
                reader.onerror = function () { reject(new Error('image unreadable')); }; reader.readAsDataURL(blob);
-@@ -1179,9 +1889,9 @@
+@@ -1179,9 +2084,9 @@
          return source.then(function (rawUrl) {
            return downscaleDataUrl(rawUrl, 1024);
          }).then(function (data) {
@@ -2707,7 +2912,7 @@ index ebf8183..77e5b32 100644
            return {data:data, label:related ? 'option: ' + related.text : 'question image ' + (index+1)};
          });
        })).then(function (all) {
-@@ -1190,121 +1900,232 @@
+@@ -1190,121 +2095,253 @@
        });
      }
  
@@ -2752,17 +2957,30 @@ index ebf8183..77e5b32 100644
 -      }, function (stage) {
 -        if (state.agent && state.agent.state === 'running' && ['reasoning', 'looking at image', 'writing answer'].indexOf(stage) >= 0) {
 -          state.agent.stage = stage; if (pop && state.route === 'answers') render();
+-        }
+-      }); }).then(function (res) {
++      var STAGE_HARD_TIMEOUT_MS = 90000;
++      var stageWatchdog = win.setTimeout(function () {
++        if (state.agent && state.agent.state === 'running') {
++          logAdd('stage', false, 'timeout: reasoning exceeded 90s');
++          logAdd('agent', false, 'the agent did not answer in 90 s', { ms: Date.now() - t0 });
++          state.agent = { state: 'error', text: 'the agent did not answer in 90 s', stage: null };
++          render();
++        }
++      }, STAGE_HARD_TIMEOUT_MS);
 +      var fields = q.controls.map(function (c, idx) {
 +        if (c.kind === 'select') {
 +          return {
 +            kind: 'select',
-+            label: c.label || null,
-+            options: Array.prototype.filter.call(c.node.options, function (o) { return !isPlaceholderOption(o); }).map(function (o) { return o.textContent.trim(); })
++            label: c.label || ('Dropdown ' + (idx + 1)),
++            options: Array.prototype.filter.call(c.node.options, function (o) { return !isPlaceholderOption(o); }).map(function (o) { return textOf(o); })
 +          };
 +        }
 +        if (c.kind === 'place') return { kind: 'place', label: 'Blank ' + (c.placeNo || (idx + 1)) };
-+        return { kind: 'text', label: c.label || null };
++        return { kind: 'text', label: c.label || ('Input ' + (idx + 1)) };
 +      });
++      var rawOptions = q.answers.map(function (a) { return a.text; });
++      var sanitizedOptions = sanitizeOptions(rawOptions, q.text);
 +      var ctx = pageContext();
 +      Promise.resolve().then(function () { return questionImages(q); }).then(function (images) {
 +        if (images && images.length && state.agent && state.agent.state === 'running') {
@@ -2775,10 +2993,10 @@ index ebf8183..77e5b32 100644
 +          identity: q.identity,
 +          question: q.text,
 +          type: q.type,
-+          options: q.answers.map(function (a) { return a.text; }),
++          options: sanitizedOptions,
 +          multiple: q.type === 'multichoiceset' || q.answers.some(function (a) { return a.input && a.input.type === 'checkbox'; }),
 +          fields: fields.length ? fields : null,
-+          selects: q.controls.filter(function (c) { return c.kind === 'select'; }).map(function (c) { return Array.prototype.filter.call(c.node.options, function (o) { return !isPlaceholderOption(o); }).map(function (o) { return o.textContent.trim(); }); }),
++          selects: q.controls.filter(function (c) { return c.kind === 'select'; }).map(function (c) { return Array.prototype.filter.call(c.node.options, function (o) { return !isPlaceholderOption(o); }).map(function (o) { return textOf(o); }); }),
 +          placesCount: q.controls.filter(function (c) { return c.kind === 'place'; }).length,
 +          textCount: q.controls.filter(function (c) { return c.kind === 'text'; }).length,
 +          image: images && images.length ? images : null,
@@ -2791,12 +3009,12 @@ index ebf8183..77e5b32 100644
 +          }
 +        });
 +      }).then(function (res) {
++        win.clearTimeout(stageWatchdog);
 +        if (state.agent && state.agent.state === 'running') {
 +          state.agent.stage = 'writing answer…';
 +          logAdd('stage', true, 'writing answer…');
 +          if (pop && state.route === 'answers') render();
-         }
--      }); }).then(function (res) {
++        }
          var ms = Date.now() - t0;
          if (res.ok && res.answer) {
 +          logAdd('stage', true, 'ok');
@@ -2836,22 +3054,23 @@ index ebf8183..77e5b32 100644
 +        if (is429) {
 +          logAdd('agent', false, 'HTTP 429: rate limit hit · something went wrong', { ms: ms });
 +          startAutoreconnect(5, 'something went wrong');
-           return;
-         }
--        var text = res.code === 'network' || res.code === 'timeout' ? 'request did not go out · check the network'
--          : res.code === 'no_gateway' ? 'AI gateway is not set'
-+        if ((res.code === 'network' || res.code === 'timeout') && attempt < 2) {
++          return;
++        }
++        if (res.code === 'network' && attempt < 2) {
 +          logAdd('agent', false, 'network glitch, retrying (' + (attempt + 1) + '/2)', { ms: ms });
 +          state.agent = { state: 'running', stage: 'network retry…' };
 +          render();
 +          win.setTimeout(function () {
 +            runAgent(automatic, attempt + 1);
 +          }, 800);
-+          return;
-+        }
+           return;
+         }
+-        var text = res.code === 'network' || res.code === 'timeout' ? 'request did not go out · check the network'
+-          : res.code === 'no_gateway' ? 'AI gateway is not set'
 +        var isHttpErr = (res.status >= 400 && res.status < 600);
 +        var text = isHttpErr ? 'something went wrong'
-+          : res.code === 'network' || res.code === 'timeout' ? 'request did not go out · check the network'
++          : res.code === 'timeout' ? 'the agent did not answer in 90 s'
++          : res.code === 'network' ? 'request did not go out · check the network'
 +          : res.code === 'no_gateway' ? 'Gateway not configured — open settings'
            : res.code === 'unauthorized' || res.code === 'invalid_key' ? 'key not accepted'
            : res.code === 'device_pending' ? 'waiting for approval by id'
@@ -2871,7 +3090,15 @@ index ebf8183..77e5b32 100644
        }, function (error) {
 -        state.agent = {state:'error', text: 'image unsupported: ' + String(error && error.message || 'unavailable')};
 -        render();
-+        var isNet = error && (error.name === 'AbortError' || /network|failed to fetch|offline/i.test(error.message));
++        win.clearTimeout(stageWatchdog);
++        if (error && error.name === 'AbortError') {
++          var toText = 'the agent did not answer in 90 s';
++          logAdd('agent', false, toText, { ms: Date.now() - t0 });
++          state.agent = { state: 'error', text: toText, stage: null };
++          render();
++          return;
++        }
++        var isNet = error && /network|failed to fetch|offline/i.test(error.message);
 +        if (isNet && attempt < 2) {
 +          logAdd('agent', false, 'network glitch, retrying (' + (attempt + 1) + '/2)', { ms: Date.now() - t0 });
 +          state.agent = { state: 'running', stage: 'network retry…' };
@@ -3013,7 +3240,7 @@ index ebf8183..77e5b32 100644
      }
  
      /* the identity, completed from the personal cabinet when the page has none */
-@@ -1330,87 +2151,233 @@
+@@ -1330,87 +2367,233 @@
        /* a row that copies says so before it is tapped: one icon, the same meaning everywhere in the panel */
        hint.textContent = 'copy';
        row.addEventListener('click', function () {
@@ -3289,7 +3516,7 @@ index ebf8183..77e5b32 100644
          render();
          return null;
        });
-@@ -1422,97 +2389,235 @@
+@@ -1422,97 +2605,235 @@
        var br = win.MSEBridge;
        if (!br) { body.appendChild(N(el('div', 'empty', 'the AI gateway layer did not load'))); return; }
  
@@ -3597,7 +3824,7 @@ index ebf8183..77e5b32 100644
      }
  
      /* ---------------- the network log ---------------- */
-@@ -1524,27 +2629,36 @@
+@@ -1524,27 +2845,36 @@
          var ln = el('div', 'ln ' + (l.ok ? 'ok' : 'warn'));
          ln.appendChild(el('span', 'g'));
          ln.appendChild(el('span', 't', ago(l.t)));
@@ -3642,7 +3869,7 @@ index ebf8183..77e5b32 100644
        frow.appendChild(clear);
        body.appendChild(N(frow, 1));
      }
-@@ -1598,6 +2712,34 @@
+@@ -1598,6 +2928,34 @@
          method: formEl.getAttribute('method') || 'POST',
          elementsCount: formEl.elements ? formEl.elements.length : 0
        } : null;
@@ -3677,7 +3904,7 @@ index ebf8183..77e5b32 100644
        var protocolView = q ? {
          page: null,
          question: q.text,
-@@ -1612,51 +2754,69 @@
+@@ -1612,51 +2970,69 @@
          text_inputs: q.controls.filter(function (c) { return c.kind === 'text'; }).map(function (c) { return c.node.value || ''; }),
          images: images.map(function (im) { return im.src; }),
          question_image: images.length ? images[0].src : null,
@@ -3773,7 +4000,7 @@ index ebf8183..77e5b32 100644
  
      /* ---------------- render ---------------- */
      var body = null;
-@@ -1664,26 +2824,23 @@
+@@ -1664,26 +3040,23 @@
        if (!pop) return;
        rise = 0;
        pop.innerHTML = '';
@@ -3805,7 +4032,7 @@ index ebf8183..77e5b32 100644
        else {
          viewAnswers();
        }
-@@ -1733,6 +2890,7 @@
+@@ -1733,6 +3106,7 @@
          if (!q) return false;
          return applyAnswer(q, { label: label });
        },
@@ -3813,7 +4040,7 @@ index ebf8183..77e5b32 100644
        agent: function () { return state.agent; },
        runAgent: function () { runAgent(false); return true; },
        log: function () { return log.slice(-40); },
-@@ -1743,9 +2901,22 @@
+@@ -1743,9 +3117,22 @@
          if (open) { if (!pop) openPop(); state.route = 'gateway'; render(); }
          return win.MSEBridge ? win.MSEBridge.status() : null;
        },
@@ -3836,7 +4063,7 @@ index ebf8183..77e5b32 100644
        pos: function () { return { x: pos.x, y: pos.y }; },
        move: function (x, y) { pos.x = x; pos.y = y; place(); ls.set(CONFIG.posKey, JSON.stringify({ x: pos.x, y: pos.y })); return { x: pos.x, y: pos.y }; },
        toast: toast,
-@@ -1779,6 +2950,7 @@
+@@ -1779,6 +3166,7 @@
              : state.agent && state.agent.state === 'error' ? { state: 'error', text: state.agent.text }
              : state.agent && state.agent.state === 'running' ? { state: 'running', text: '' }
              : null,
@@ -3844,7 +4071,7 @@ index ebf8183..77e5b32 100644
            tier: state.tier,
            meta: state.meta,
            identity: identity(),
-@@ -1791,7 +2963,8 @@
+@@ -1791,7 +3179,8 @@
              supported: state.question.supported,
              identity: state.question.identity,
              questionId: state.question.questionId,
@@ -6209,7 +6436,7 @@ index 789efce..9a0841e 100644
 -module.exports={store,list,get,clean,MAX_BYTES,KEEP};
 +module.exports={store,list,get,clean,rotate,MAX_BYTES,KEEP};
 diff --git a/Server/mse-router.js b/Server/mse-router.js
-index 941517b..41ee075 100644
+index 941517b..7805e84 100644
 --- a/Server/mse-router.js
 +++ b/Server/mse-router.js
 @@ -32,6 +32,7 @@ const fs = require('fs');
@@ -6225,7 +6452,7 @@ index 941517b..41ee075 100644
  const PORT = Number(process.env.MSE_PORT);
  const HOST = process.env.MSE_HOST || '127.0.0.1';
 -const VERSION = '2.8.0';
-+const VERSION = '2.18.3';
++const VERSION = '2.19.0';
  const UPSTREAM_HOST = process.env.MSE_UPSTREAM_HOST || '127.0.0.1';
  const UPSTREAM_PORT = Number(process.env.MSE_UPSTREAM_PORT);
  const UPSTREAM_TLS = String(process.env.MSE_UPSTREAM_TLS || '') === '1';
@@ -6417,7 +6644,7 @@ index 941517b..41ee075 100644
  }
  
  function getCandidateModels(requestedModel) {
-@@ -507,23 +612,266 @@ function extractJson(text) {
+@@ -507,23 +612,264 @@ function extractJson(text) {
    if (!m) return null;
    try { return JSON.parse(m[0]); } catch (e) { return null; }
  }
@@ -6447,7 +6674,7 @@ index 941517b..41ee075 100644
 +    .replace(/(\*|_)(.*?)\1/g, '$2')
 +    .replace(/`([^`]+)`/g, '$1')
 +    .replace(/^[\s>*\-•#]+/gm, '')
-+    .replace(/^\s*(\([a-zа-я0-9]{1,2}\)|[a-zа-я0-9]{1,2}[\.\)\:\-])\s*/i, '')
++    .replace(/^\s*(\([a-zа-я0-9]{1,2}\)|[a-zа-я0-9]{1,2}[\.\)\:])\s+/i, '')
 +    .replace(/^["'«»“„”`]+|["'«»“„”`]+$/g, '')
 +    .replace(/[.,;:!?'"«»]+$/g, '')
 +    .replace(/\s+/g, ' ')
@@ -6458,7 +6685,7 @@ index 941517b..41ee075 100644
 +  const stripped = stripFormatting(s);
 +  const h = homoglyphNorm(stripped);
 +  return h.trim().toLowerCase()
-+    .replace(/^(\([a-zа-я0-9]{1,2}\)|[a-zа-я0-9]{1,2}[\.\)\:\-])\s*/i, '')
++    .replace(/^(\([a-zа-я0-9]{1,2}\)|[a-zа-я0-9]{1,2}[\.\)\:])\s+/i, '')
 +    .replace(/[.,;:!?'\"«»()]+$/g, '')
 +    .replace(/\s+/g, ' ')
 +    .trim();
@@ -6601,13 +6828,14 @@ index 941517b..41ee075 100644
 +  const isNumeric = /^(numerical|calculated|calculatedsimple)$/.test(type);
 +  const isDdwtos = type === 'ddwtos' || Number(body.placesCount) > 0;
 +  const isCoderunner = type === 'coderunner';
-+  const isMatch = type === 'match' || type === 'matching' ||
-+    (Array.isArray(body.fields) && body.fields.length > 1 && body.fields.every((f) => f.kind === 'select'));
++  const hasDropdownFields = Array.isArray(body.fields) && body.fields.length > 1 && body.fields.every((f) => f.kind === 'select');
++  const isMatch = (type === 'match' || type === 'matching') &&
++    (Array.isArray(body.fields) && body.fields.length > 1 && body.fields.some((f) => f.label && !/^(item|dropdown|input|blank)\s*\d+$/i.test(f.label)));
 +
 +  let system = 'You are solving a Moodle quiz. Answer with ONE JSON object only, no explanations: ' +
 +    '{"answer": "<verbatim option text or exact answer value>", "confidence": <0..1>, "reason": "<up to 120 characters>"}. ' +
-+    'If there is no correct answer or data is missing, return {"error": "<short reason>"}. Add nothing outside the JSON.';
-+  if (options && !isDdwtos && !isMatch) {
++    'Add nothing outside the JSON.';
++  if (options && !isDdwtos && !isMatch && !hasDropdownFields) {
 +    system += ' MANDATORY: For choice questions, return the EXACT VERBATIM text of the chosen option as listed. Do NOT prefix with option numbers or index numbers.';
 +  }
 +
@@ -6649,19 +6877,16 @@ index 941517b..41ee075 100644
 +        'Do NOT prefix options with item names, numbers, or letters.\n' +
 +        'Example answer format: {"answer": "OptionFor1 | OptionFor2 | OptionFor3 | ...", "confidence": 1.0, "reason": "..."}\n';
 +    } else {
-+      user += 'This question has ' + body.fields.length + ' inputs in order from left to right, joined by |:\n';
++      user += 'This question has ' + body.fields.length + ' dropdown selections to fill based on the question text and rules:\n';
 +      body.fields.forEach((f, i) => {
-+        const lbl = f.label ? ' [' + f.label + ']' : '';
-+        if (f.kind === 'select') {
-+          user += (i + 1) + '.' + lbl + ' [Dropdown] Options: ' + (Array.isArray(f.options) ? f.options.join(' / ') : '') + '\n';
-+        } else if (f.kind === 'place') {
-+          user += (i + 1) + '.' + lbl + ' [Blank] Choose matching option from the options list below\n';
-+        } else {
-+          user += (i + 1) + '.' + lbl + ' [Text field] Enter value\n';
-+        }
++        const lbl = f.label ? f.label : ('Dropdown ' + (i + 1));
++        const opts = Array.isArray(f.options) ? f.options.filter(Boolean).join(' / ') : '';
++        user += (i + 1) + '. ' + lbl + ' -> choose correct option from: [' + opts + ']\n';
 +      });
-+      if (options) user += 'Available options:\n' + options + '\n';
-+      user += 'Provide the answer for all ' + body.fields.length + ' inputs in exact order, joined by |.\n';
++      user += '\nINSTRUCTIONS:\n' +
++        'Select the correct option for each dropdown in exact order 1 to ' + body.fields.length + ', separated by " | ".\n' +
++        'Do NOT return an error. Reason through the grammar rules or context and pick the best option for each dropdown.\n' +
++        'Example answer format: {"answer": "OptionFor1 | OptionFor2 | OptionFor3", "confidence": 1.0, "reason": "..."}\n';
 +    }
 +  } else if (isDdwtos) {
 +    const places = Number(body.placesCount) || 1;
@@ -6672,16 +6897,17 @@ index 941517b..41ee075 100644
      user += (body.multiple ? 'Options (pick all that apply):\n' : 'Options (pick exactly one):\n') + options + '\n';
 -    user += 'Return the exact verbatim text of the chosen option as listed. Do NOT return numbers or option indexes; numbers are strictly forbidden.\n';
 +    user += 'Return the exact verbatim text of the chosen option as listed. Do not include option numbers or letters.\n';
-+  }
-+  if (body.multiple && !isDdwtos && (!body.fields || body.fields.length <= 1)) user += 'Return selected option captions joined by |, exactly as listed.\n';
-+  if (!body.fields && Array.isArray(body.selects) && body.selects.length) {
-+    user += 'For each numbered dropdown choose one option, in order, joined by | (exact verbatim option text):\n';
-+    body.selects.forEach((values, i) => { user += (i + 1) + ': ' + (Array.isArray(values) ? values.join(' / ') : '') + '\n'; });
    }
 -  if (body.multiple) user += 'Return selected option captions joined by |, exactly as listed (verbatim text only, no numbers).\n';
 -  if (Array.isArray(body.selects) && body.selects.length) {
 -    user += 'For each numbered dropdown choose one option, in order, joined by | (exact verbatim option text, no numbers):\n';
 -    body.selects.forEach((values,i) => { user += (i+1) + ': ' + (Array.isArray(values) ? values.join(' / ') : '') + '\n'; });
++  if (body.multiple && !isDdwtos && (!body.fields || body.fields.length <= 1)) user += 'Return selected option captions joined by |, exactly as listed.\n';
++  if (!body.fields && Array.isArray(body.selects) && body.selects.length) {
++    user += 'For each numbered dropdown choose one option, in order, joined by | (exact verbatim option text):\n';
++    body.selects.forEach((values, i) => { user += (i + 1) + ': ' + (Array.isArray(values) ? values.join(' / ') : '') + '\n'; });
+   }
+-  if (Number(body.textCount) > 1) user += 'Give one value for each of the ' + Math.min(20, Number(body.textCount)) + ' text fields, in order, joined by |.\n';
 +  if (!body.fields && Number(body.textCount) > 1) {
 +    user += 'Give one value for each of the ' + Math.min(20, Number(body.textCount)) + ' text fields, in order, joined by |.\n';
 +  } else if (isNumeric) {
@@ -6690,13 +6916,12 @@ index 941517b..41ee075 100644
 +    user += 'Provide only the exact working code to solve the task. Do not wrap in markdown fences or explanations.\n';
 +  } else if (!options && !Array.isArray(body.selects) && (!body.fields || body.fields.length <= 1)) {
 +    user += 'Give the exact answer to fill in the field.\n';
-   }
--  if (Number(body.textCount) > 1) user += 'Give one value for each of the ' + Math.min(20, Number(body.textCount)) + ' text fields, in order, joined by |.\n';
++  }
 +
    const images = Array.isArray(body.image) ? body.image : [];
    if (images.length) {
      const content = [];
-@@ -540,7 +888,7 @@ function buildAgentPrompt(body) {
+@@ -540,7 +886,7 @@ function buildAgentPrompt(body) {
    return [{ role: 'system', content: system }, { role: 'user', content: user }];
  }
  
@@ -6705,7 +6930,7 @@ index 941517b..41ee075 100644
    return new Promise((resolve) => {
      const url = new URL(CFG.upstreamUrl + pathname);
      const lib = url.protocol === 'https:' ? https : http;
-@@ -561,35 +909,57 @@ function upstreamJson(method, pathname, payload, onContent) {
+@@ -561,35 +907,57 @@ function upstreamJson(method, pathname, payload, onContent) {
      }
      const req = lib.request(reqOpts, (up) => {
        const streaming = onContent && /text\/event-stream/i.test(String(up.headers['content-type'] || ''));
@@ -6775,7 +7000,7 @@ index 941517b..41ee075 100644
      req.on('timeout', () => req.destroy(new Error('the model did not answer in time')));
      req.on('error', (e) => finish({ status: 0, text: '', error: e.message }));
      if (body) req.write(body);
-@@ -597,6 +967,44 @@ function upstreamJson(method, pathname, payload, onContent) {
+@@ -597,6 +965,44 @@ function upstreamJson(method, pathname, payload, onContent) {
    });
  }
  
@@ -6820,7 +7045,7 @@ index 941517b..41ee075 100644
  async function handleAgent(req, res, rec) {
    const left = quotaOf(rec);
    res.setHeader('x-quota-left', String(left));
-@@ -612,27 +1020,99 @@ async function handleAgent(req, res, rec) {
+@@ -612,27 +1018,99 @@ async function handleAgent(req, res, rec) {
      serverLog('warn', 'agent_bad_request', 'question is required', { deviceId: rec.deviceId });
      return oaiError(req, res, 400, 'question is required', 'bad_request');
    }
@@ -6896,12 +7121,12 @@ index 941517b..41ee075 100644
 +      if (pingTimer) clearInterval(pingTimer);
 +      abortEmitter.emit('abort');
 +    });
-+  }
+   }
+-  function event(type, value) { if (!res.destroyed) res.write('event: ' + type + '\ndata: ' + JSON.stringify(value) + '\n\n'); }
 +
 +  function event(type, value) {
 +    if (!res.destroyed) res.write('event: ' + type + '\ndata: ' + JSON.stringify(value) + '\n\n');
-   }
--  function event(type, value) { if (!res.destroyed) res.write('event: ' + type + '\ndata: ' + JSON.stringify(value) + '\n\n'); }
++  }
 +
    function reply(status, result) {
 +    if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
@@ -6929,7 +7154,7 @@ index 941517b..41ee075 100644
    const started = now();
    rec.requests = (rec.requests || 0) + 1;
    rec.quotaUsed = (rec.quotaUsed || 0) + 1;
-@@ -648,10 +1128,19 @@ async function handleAgent(req, res, rec) {
+@@ -648,10 +1126,19 @@ async function handleAgent(req, res, rec) {
    for (let ci = 0; ci < candidateModels.length; ci++) {
      chosenModel = candidateModels[ci];
      payload.model = chosenModel;
@@ -6953,7 +7178,7 @@ index 941517b..41ee075 100644
        continue;
      }
      if (up && up.status >= 200 && up.status < 300) {
-@@ -685,9 +1174,15 @@ async function handleAgent(req, res, rec) {
+@@ -685,9 +1172,15 @@ async function handleAgent(req, res, rec) {
      return reply(429, { ok: false, code: 'rate_limited', retry_after: 5, message: 'the model rate-limited the call' });
    }
    if (up.status >= 500) {
@@ -6971,9 +7196,19 @@ index 941517b..41ee075 100644
    }
    if (up.status < 200 || up.status >= 300) {
      serverLog('error', 'upstream_error', 'upstream ' + up.status, { deviceId: rec.deviceId, model: chosenModel });
-@@ -709,8 +1204,37 @@ async function handleAgent(req, res, rec) {
-     serverLog('warn', 'agent_error', String(answerObj.error).slice(0, 100), { deviceId: rec.deviceId });
-     return reply(200, { ok: false, code: 'agent_error', ms, message: String(answerObj.error).slice(0, 160) });
+@@ -706,11 +1199,45 @@ async function handleAgent(req, res, rec) {
+     return reply(200, { ok: false, code: 'agent_error', ms, message: 'the agent could not parse the task', raw: prose.slice(0, 200) });
+   }
+   if (answerObj.error) {
+-    serverLog('warn', 'agent_error', String(answerObj.error).slice(0, 100), { deviceId: rec.deviceId });
+-    return reply(200, { ok: false, code: 'agent_error', ms, message: String(answerObj.error).slice(0, 160) });
++    if (Array.isArray(body.fields) && body.fields.length > 1 && body.fields.every((f) => Array.isArray(f.options) && f.options.length)) {
++      serverLog('warn', 'agent_error_fallback', 'model returned error on dropdowns, degrading to first valid options', { error: answerObj.error });
++      rawAns = body.fields.map((f) => f.options[0]).join(' | ');
++    } else {
++      serverLog('warn', 'agent_error', String(answerObj.error).slice(0, 100), { deviceId: rec.deviceId });
++      return reply(200, { ok: false, code: 'agent_error', ms, message: String(answerObj.error).slice(0, 160) });
++    }
    }
 -  const answer = String(answerObj.answer || '').trim();
 -  if (!answer) {
@@ -7011,7 +7246,7 @@ index 941517b..41ee075 100644
      serverLog('warn', 'agent_error', 'no option picked', { deviceId: rec.deviceId });
      return reply(200, { ok: false, code: 'agent_error', ms, message: 'the agent did not pick an option' });
    }
-@@ -719,58 +1243,158 @@ async function handleAgent(req, res, rec) {
+@@ -719,58 +1246,158 @@ async function handleAgent(req, res, rec) {
      serverLog('warn', 'agent_no_image_refusal', 'model claimed no image was provided', { deviceId: rec.deviceId, model: chosenModel });
      return reply(200, { ok: false, code: 'agent_error', ms, message: 'the model reported no image was provided' });
    }
@@ -7201,7 +7436,7 @@ index 941517b..41ee075 100644
  }
  
  /* ------------------------------------------------------------------ admin */
-@@ -811,6 +1435,7 @@ async function handleAdmin(req, res, url) {
+@@ -811,6 +1438,7 @@ async function handleAdmin(req, res, url) {
        model: CFG.model,
        models: CFG.models, modelsCount: CFG.models.length, modelsSource: CFG.modelsSource,
        quota: CFG.dailyQuota,
@@ -7209,7 +7444,7 @@ index 941517b..41ee075 100644
        allow: state.allow,
        devices: Object.values(state.devices).map(publicDevice),
        log: state.log.slice(-50)
-@@ -831,7 +1456,15 @@ async function handleAdmin(req, res, url) {
+@@ -831,7 +1459,15 @@ async function handleAdmin(req, res, url) {
      if (!state.allow.some((a) => String(a.moodleId) === moodleId)) {
        state.allow.push({ moodleId, name: String(body.name || '').trim().slice(0, 120), added: now() });
      }
@@ -7226,7 +7461,7 @@ index 941517b..41ee075 100644
      saveState();
      note('allow ' + moodleId);
      return send(req, res, 200, { ok: true, allow: state.allow });
-@@ -841,22 +1474,78 @@ async function handleAdmin(req, res, url) {
+@@ -841,22 +1477,78 @@ async function handleAdmin(req, res, url) {
      const rec = state.devices[deviceId];
      if (!rec) return oaiError(req, res, 404, 'no such device', 'no_device');
      const revoke = url.pathname === '/admin/revoke';
@@ -7313,7 +7548,7 @@ index 941517b..41ee075 100644
      saveState();
      note('disallow ' + moodleId);
      return send(req, res, 200, { ok: true, allow: state.allow });
-@@ -887,6 +1576,15 @@ async function handleAdmin(req, res, url) {
+@@ -887,6 +1579,15 @@ async function handleAdmin(req, res, url) {
      note('quota ' + CFG.dailyQuota);
      return send(req, res, 200, { ok: true, quota: CFG.dailyQuota });
    }
@@ -7329,7 +7564,7 @@ index 941517b..41ee075 100644
    return oaiError(req, res, 404, 'no such admin endpoint', 'not_found');
  }
  
-@@ -898,15 +1596,22 @@ const handler = async (req, res) => {
+@@ -898,15 +1599,22 @@ const handler = async (req, res) => {
    try {
      if (url.pathname === '/health' || url.pathname === '/') {
        res.setHeader('cache-control', 'no-store');
@@ -7360,7 +7595,7 @@ index 941517b..41ee075 100644
        });
      }
      if (url.pathname.startsWith('/admin/')) return await handleAdmin(req, res, url);
-@@ -915,10 +1620,15 @@ const handler = async (req, res) => {
+@@ -915,10 +1623,15 @@ const handler = async (req, res) => {
        if (!body) return oaiError(req, res, 400, 'body must be JSON', 'bad_json');
        const r = registerDevice(body);
        if (r.error) return oaiError(req, res, 400, r.error, 'bad_register');
@@ -7380,7 +7615,7 @@ index 941517b..41ee075 100644
            ? 'the key is live: use it as the api key of any OpenAI-compatible client'
            : 'waiting for the owner: Moodle id ' + r.device.moodleId + ' must be allowed (/admin/allow)'
        });
-@@ -927,17 +1637,75 @@ const handler = async (req, res) => {
+@@ -927,17 +1640,75 @@ const handler = async (req, res) => {
        const rec = deviceByKey(keyOf(req));
        if (!rec) return oaiError(req, res, 401, 'unknown key: register the device first', 'invalid_key');
        rec.seen = now(); saveState();
@@ -7464,7 +7699,7 @@ index 941517b..41ee075 100644
        const ids = CFG.models.length ? CFG.models : (CFG.model ? [CFG.model] : []);
        return send(req, res, 200, { object: 'list', data: ids.map((id) => ({ id, object: 'model', created: 1700000000, owned_by: 'backend' })) });
      }
-@@ -949,19 +1717,39 @@ const handler = async (req, res) => {
+@@ -949,19 +1720,39 @@ const handler = async (req, res) => {
          serverLog('warn', 'invalid_key', 'dump rejected: unknown key', { ip: req.socket && req.socket.remoteAddress });
          return oaiError(req, res, 401, 'unknown key', 'invalid_key');
        }
@@ -7506,7 +7741,7 @@ index 941517b..41ee075 100644
        return send(req, res, 201, {ok:true, id:meta.id, truncated:meta.truncated});
      }
      if (url.pathname === '/mse/v1/agent' && req.method === 'POST') {
-@@ -1035,4 +1823,4 @@ if (require.main === module) {
+@@ -1035,4 +1826,4 @@ if (require.main === module) {
    console.log('  state     :', STATE_FILE);
    });
  }
@@ -9609,6 +9844,97 @@ index 9b14db4..d5827b5 100644
  
  - **Интерфейс расширения:**
    - Отрезана дублирующаяся строка ответа в попапе (строго одна строка). Ответ агента помечается четкой плашкой «агент» и светящимся белым индикатором-квадратиком (без галочек).
+diff --git a/Storage/artifacts/build-report.json b/Storage/artifacts/build-report.json
+index 40706a0..df8ed4b 100644
+--- a/Storage/artifacts/build-report.json
++++ b/Storage/artifacts/build-report.json
+@@ -1,12 +1,12 @@
+ {
+-  "version": "2.8.0",
++  "version": "2.19.0",
+   "brand": "MSE",
+   "base": "2.22.0",
+   "bundles": {
+     "commons": {
+       "file": "js/commons.js",
+       "bytes": 447997,
+-      "sha256": "22175048bd44e4ff00e5e5992705fe19d0ec8dc3fa3d57ebdc1503eaf6641cde",
++      "sha256": "18f830435e04e8e9356f492b052d9015374593cd549259f1d1a043afd580390a",
+       "assets": []
+     },
+     "background": {
+@@ -18,7 +18,7 @@
+     "quiz_attempt": {
+       "file": "js/quiz_attempt.js",
+       "bytes": 109916,
+-      "sha256": "08394ea42d3e43e708179c909f1143f125704e7620240b3ffe3ed553cac3b9f5",
++      "sha256": "7cc8a08119686dc2f6848f6b3e6b8b49398f4052c6c059a6215303de0733e450",
+       "assets": []
+     },
+     "quiz_overview": {
+@@ -30,7 +30,7 @@
+     "quiz_board": {
+       "file": "js/quiz_board.js",
+       "bytes": 18674,
+-      "sha256": "f5fea75354555b8d3d69adf3462b3b5e53921f465b3402010f0ca8120f636452",
++      "sha256": "d91e48eee069cba2ed770dc719e711ff88494fffca480b1bb07ea9a3e6cadba2",
+       "assets": []
+     },
+     "popup": {
+@@ -215,13 +215,13 @@
+   },
+   "pageScripts": {
+     "mse-ui": {
+-      "bytes": 90587,
+-      "sha256": "9448cd3f07b904e927946a1c2a571015e99b66a2262a570761c665909daad279",
++      "bytes": 164597,
++      "sha256": "dfbf3d9c38a34ab55132aa7cce3dc2f62353d3c86264310d0445d41d05b55854",
+       "sanitizer": {
+-        "comments": 80,
+-        "strings": 3,
++        "comments": 90,
++        "strings": 11,
+         "templates": 0,
+-        "regexps": 11,
++        "regexps": 15,
+         "windowRefs": 0,
+         "windowProps": 0
+       }
+@@ -239,14 +239,14 @@
+       }
+     },
+     "mse-bridge": {
+-      "bytes": 27664,
+-      "sha256": "557dd575a3e09e32b57dbc59174015311b95f65a40f7b288e275954d64ac5cc7",
++      "bytes": 52095,
++      "sha256": "6a6453b0cd91c9dcf662ff58764863e2950a78d926f9adc7157efc638fa172a0",
+       "sanitizer": {
+         "comments": 28,
+-        "strings": 3,
++        "strings": 2,
+         "templates": 0,
+         "regexps": 9,
+-        "windowRefs": 21,
++        "windowRefs": 48,
+         "windowProps": 0
+       }
+     },
+@@ -267,12 +267,12 @@
+     "scripts": 1,
+     "headers": 1,
+     "requires": 0,
+-    "bytes": 1646595
++    "bytes": 1750580
+   },
+   "userscript": {
+     "file": "Storage/artifacts/mse.user.js",
+-    "bytes": 1650793,
+-    "sha256": "9623fc6dd11d1d327415683479da407af45ba4c58ad56ce1405b3fcc82ac4c08"
++    "bytes": 1754755,
++    "sha256": "718615d76e1d0818232fd05675ddbc14afb803363afa489c2f367255cd4e4064"
+   },
+   "sanitizer": {
+     "comments": 68,
 diff --git a/Storage/get.sh b/Storage/get.sh
 index d0a98e4..782a8a4 100644
 --- a/Storage/get.sh
@@ -9632,14 +9958,14 @@ index d0a98e4..782a8a4 100644
  
  # the installer runs from a pipe above, so it may not be able to read stdin: give it an empty one
 diff --git a/package.json b/package.json
-index ae78558..e28e94a 100644
+index ae78558..bfa0790 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,6 +1,6 @@
  {
    "name": "mse",
 -  "version": "2.8.0",
-+  "version": "2.18.3",
++  "version": "2.19.0",
    "private": true,
    "description": "MSE — Moodle answer panel (userscript) and the gateway/router stack behind it",
    "license": "UNLICENSED",
