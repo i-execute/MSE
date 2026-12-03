@@ -1611,9 +1611,10 @@
     function head(titleText, sub, leading) {
       var h = el('div', 'ph');
       if (leading === 'back') {
-        var backBtn = press(el('button', 'ib back-btn', '←'), function () { state.route = 'answers'; render(); });
+        var backBtn = press(el('button', 'ib back-btn'), function () { state.route = 'answers'; render(); });
         backBtn.setAttribute('aria-label', 'back');
         backBtn.setAttribute('data-mse', 'back-btn');
+        backBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"></path></svg>';
         h.appendChild(backBtn);
       } else {
         var profBtn = press(el('button', 'ib profile-btn'), function () { state.route = 'profile'; render(); });
@@ -1926,7 +1927,7 @@
         p2.setAttribute('d', 'M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z');
         svg.appendChild(p2);
         svg.classList.add('pencil-icon');
-      } else if (s.indexOf('query') >= 0 || s.indexOf('send') >= 0) {
+      } else if (s.indexOf('query') >= 0 || s.indexOf('send') >= 0 || s.indexOf('receiving') >= 0 || s.indexOf('response') >= 0) {
         var p0 = doc.createElementNS('http://www.w3.org/2000/svg', 'path');
         p0.setAttribute('d', 'M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83');
         svg.appendChild(p0);
@@ -1960,14 +1961,15 @@
       if (ai.state === 'running' || ai.state === 'retry' || ai.state === 'reconnecting') {
         var run = el('div', 'agent-status-strip');
         run.setAttribute('data-mse', 'agent-status');
-        var stg = ai.stage || 'reasoning';
+        var stg = ai.stage || 'receiving response';
         run.appendChild(actionIcon(stg));
         var stageText = ai.state === 'retry' ? 'agent busy · retry in ' + ai.retryIn + ' s'
           : (ai.state === 'reconnecting' ? 'something went wrong'
           : (stg.indexOf('image') >= 0 ? 'looking at image…'
           : (stg.indexOf('writing') >= 0 || stg.indexOf('answer') >= 0 ? 'writing answer…'
           : (stg.indexOf('query') >= 0 ? 'querying agent…'
-          : 'reasoning…'))));
+          : (stg.indexOf('reasoning') >= 0 ? 'reasoning…'
+          : 'receiving response')))));
         var txtSpan = el('span', 'txt agent-shimmer', stageText);
         run.appendChild(txtSpan);
         body.appendChild(N(run, 1));
@@ -2016,7 +2018,7 @@
       row.appendChild(el('span', 'dot ' + (st.state === 'ok' ? 'ok' : st.state === 'error' ? 'bad' : st.state === 'retry' || st.state === 'running' ? 'warn' : '')));
       var txt;
       if (st.state === 'idle') txt = 'agent: not asked';
-      else if (st.state === 'running') txt = (st.stage || 'reasoning') + '…';
+      else if (st.state === 'running') txt = (st.stage ? (st.stage.replace(/…+$/, '') + '…') : 'receiving response…');
       else if (st.state === 'ok') txt = 'agent: ' + (st.answer || '—');
       else if (st.state === 'retry') txt = 'agent busy · retry in ' + st.retryIn + ' s';
       else txt = 'agent: ' + (st.text || 'error');

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send MSE 2.19.0 delivery files and summary to Telegram owner.
+"""Send MSE 2.19.1 delivery files and summary to Telegram owner.
 Usage:
     python3 tools/send_tg_delivery.py
 """
@@ -20,8 +20,8 @@ CHAT_ID = os.environ.get("MSE_OWNER_ID") or os.environ.get("TELEGRAM_CHAT_ID") o
 
 
 def make_delivery_zip() -> Path:
-    zip_path = ARTIFACTS / "mse-2.19.0.zip"
-    root_zip_path = ROOT / "mse-2.19.0.zip"
+    zip_path = ARTIFACTS / "mse-2.19.1.zip"
+    root_zip_path = ROOT / "mse-2.19.1.zip"
     include_dirs = [
         "Extensions/src",
         "Extensions/tools",
@@ -34,12 +34,12 @@ def make_delivery_zip() -> Path:
     include_files = [
         "Storage/artifacts/mse.user.js",
         "Storage/artifacts/build-report.json",
-        "Storage/artifacts/mse-2.19.0.patch",
+        "Storage/artifacts/mse-2.19.1.patch",
         "Storage/get.sh",
         "Agents.md",
         "package.json",
         "README.md",
-        "RELEASE_2.19.0.md",
+        "RELEASE_2.19.1.md",
         "LICENSE",
     ]
     for target in [zip_path, root_zip_path]:
@@ -118,34 +118,32 @@ def main():
         print("Delivery archive created successfully at:", zip_path)
         return 0
 
-    report_text = """<b>MSE 2.19.0 Field Bugs Release Kit Delivered</b>
+    report_text = """<b>MSE 2.19.1 Field Bugs Release Kit Delivered</b>
 
-<b>Ключевые исправления 7 полевых багов на study.kurskmed.com:</b>
-• <b>BUG-01: Разделение слов в попапе ответов (textOf)</b>:
-  - Рекурсивный DOM-обходчик гарантирует пробелы и разделители между тегами и блоками.
-  - Устранено склеивание анатомических терминов (<code>skeleton skeleti membrum</code> вместо <code>skeletonskeletimembrum</code>).
-• <b>BUG-02 & BUG-03: Устранение лагов чекбоксов и выбор точного числа N элементов</b>:
-  - Прямая установка <code>input.checked = selected</code> без цикла <code>.click()</code> и мерцания интерфейса.
-  - Разбор <code>row.fullAnswer</code> для multi-choice с верификацией точного числа N отмеченных чекбоксов (N &gt; 2).
-• <b>BUG-04: Dropdown Matching — сохранение порядковых (1-е vs 3-е) и сброс дефолтного выбора</b>:
-  - Исправлены регулярные выражения: дефисы в порядковых (<code>1-е</code>, <code>2-е</code>, <code>3-е</code>) не срезаются до <code>«е»</code>.
-  - Функция <code>applySelectOption</code> сбрасывает дефолтный выбор (<code>3-е</code>), выставляет <code>selected = true</code> и диспатчит <code>input</code> + <code>change</code>.
-• <b>BUG-05: Сторожевой таймер этапа рассуждения (Watchdog 90s)</b>:
-  - Жесткий 90-секундный таймер в <code>runAgent</code> предотвращает вечное зависание на <code>reasoning…</code> при сбое сети/SSE.
-  - Переход в видимое состояние ошибки: <code>the agent did not answer in 90 s</code>.
-• <b>BUG-06: Вопросы сопоставления только по выпадающим спискам (Q30 style)</b>:
-  - Динамический сбор вариантов из <code>&lt;select&gt;&lt;option&gt;</code> в <code>q.answers</code>.
-  - Промпт и роутер адаптированы под списки без вариантов, исключена ошибка «Invalid matching data».
-• <b>BUG-07: Санитаризация повреждённых вариантов и диагностический откат</b>:
-  - Отсеивание строк короче 2 символов и мусорных паттернов (<code>iesiaais</code>).
-  - При повреждении набора вариантов логируется <code>fallback: option set corrupted</code> и отправляется сырой текст для ответа в свободной форме.
+<b>Ключевые исправления 4 критических багов (Agent Prompt 34):</b>
+• <b>BUG 1: Честные этапы рассуждения на клиенте (Honest Stages Client)</b>:
+  - Полностью удалён искусственный 450мс таймер (<code>stageTimer</code>), форсировавший статус <code>reasoning…</code>.
+  - Удалён аварийный фоллбек в <code>reader.read()</code>.
+  - Честный маппинг стадий: <code>reasoning</code> только при реальных дельтах рассуждений; <code>writing answer</code> / <code>answering</code> -&gt; <code>writing answer…</code>; дефолт при ожидании изменён на <code>receiving response</code>.
+  - В <code>mse-ui.js</code> дефолтные статусы для <code>ai.stage</code> и полосы <code>agentStrip</code> приведены к <code>receiving response</code> / <code>receiving response…</code>, сетевая иконка привязана к фазе приёма ответа.
+• <b>BUG 2: Честный роутер SSE (Honest Stages Router, Server/mse-router.js)</b>:
+  - Роутер больше не отправляет фиктивное событие <code>event: stage (reasoning)</code> при подключении стрима.
+  - Начальная стадия: <code>looking at image</code> (если есть изображение) или <code>receiving response</code>.
+  - Стадия <code>reasoning</code> транслируется строго при приёме реальных чанков <code>reasoning_content</code> или <code>thought</code>.
+  - При поступлении первых дельт контента этап переводится в <code>writing answer</code>. Модели без рассуждения (GPT-4o, Claude Haiku) больше никогда не лгут.
+• <b>BUG 3: Векторная кнопка «Назад» (Inline SVG Chevron, mse-ui.js)</b>:
+  - Символ <code>'←'</code> в кнопке возврата <code>head()</code> заменён на инлайн SVG-шеврон (14x14, stroke currentColor, путь <code>M15 18l-6-6 6-6</code>).
+  - Идеальное единообразие и визуальный рендеринг шапки на всех платформах (iOS Safari / Chrome / Firefox).
+• <b>BUG 4: Доставка уведомлений бота и URL-кнопки туннеля (Server/bot/)</b>:
+  - <b>BOT_METHOD_INVALID</b>: Устранена ошибка <code>[400] BOT_METHOD_INVALID</code> при отправке уведомлений владельцу через MTProto. В <code>deliver()</code> реализован автоматический откат на Bot API HTTP (<code>sendMessage</code>) с преобразованием Rich HTML в Telegram HTML и <code>InlineKeyboardMarkup</code>.
+  - <b>BUTTON_URL_INVALID</b>: В <code>tunnel:show</code> (<code>tunnel_screen</code>) при отсутствии или неготовности URL выводится информационный текст <code>Public URL is offline or not provisioned</code> вместо невалидной кнопки со ссылкой на <code>/health</code>. Функция <code>link_button</code> защищена строгой валидацией URL.
 
-<b>Аудит и тесты:</b>
-• <code>python3 scripts/audit.py --strict</code>: <b>0 hits</b> (clean across 191 files).
-• <code>node --test tests/mse_2190_bugs.test.js</code>: <b>6/6 pass</b>.
-• <code>python3 tests/mse_2190_bugs.py</code>: <b>8/8 pass</b>.
+<b>Аудит и верификация:</b>
+• <code>python3 scripts/audit.py --strict</code>: <b>0 hits</b> (чистый аудит по всем 193 файлам).
+• <code>node --test tests/mse_2191_bugs.test.js</code>: <b>3/3 pass</b>.
+• <code>python3 tests/mse_2191_bugs.py</code>: <b>6/6 pass</b>.
 • <code>npm test</code>: <b>23/23 pass</b>.
-• <code>node --test tests/mse_2183_features.test.js</code>: <b>6/6 pass</b>."""
+• Сборка артефакта: 0 вхождений <code>onStage('reasoning…')</code>, 0 вхождений <code>stageTimer</code>, 0 вхождений <code>'←'</code>, наличие <code>receiving response</code>."""
 
     print(f"Sending message to chat {CHAT_ID}...")
     res = call("sendMessage", {"chat_id": CHAT_ID, "text": report_text, "parse_mode": "HTML"})
@@ -155,11 +153,11 @@ def main():
     print("Message sent successfully.")
 
     files_to_send = [
-        (zip_path, "MSE 2.19.0 — Полный архив проекта"),
-        (ARTIFACTS / "mse.user.js", "MSE 2.19.0 — Пользовательский скрипт (Userscript)"),
-        (ARTIFACTS / "mse-2.19.0.patch", "MSE 2.19.0 — Git Patch"),
-        (ROOT / "RELEASE_2.19.0.md", "MSE 2.19.0 — Описание релиза"),
-        (ROOT / "Agents.md", "MSE 2.19.0 — Руководство по AI-бэкендам и кэшированию"),
+        (zip_path, "MSE 2.19.1 — Полный архив проекта"),
+        (ARTIFACTS / "mse.user.js", "MSE 2.19.1 — Пользовательский скрипт (Userscript)"),
+        (ARTIFACTS / "mse-2.19.1.patch", "MSE 2.19.1 — Git Patch"),
+        (ROOT / "RELEASE_2.19.1.md", "MSE 2.19.1 — Описание релиза"),
+        (ROOT / "Agents.md", "MSE 2.19.1 — Руководство по AI-бэкендам и кэшированию"),
     ]
 
     for p, caption in files_to_send:

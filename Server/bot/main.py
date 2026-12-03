@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import urllib.request
@@ -159,22 +160,114 @@ class Bot:
             return int(result.get("message_id") or result.get("msg_id") or result.get("id") or 0)
         return int(getattr(result, "message_id", 0) or getattr(result, "id", 0) or 0)
 
+    def _parse_rich_for_bot_api(self, html: str) -> tuple[str, dict[str, Any] | None]:
+        rows: list[list[dict[str, Any]]] = []
+        row_re = re.compile(r'<tg-button-row[^>]*>(.*?)</tg-button-row>', re.S)
+        btn_re = re.compile(r'<tg-button([^>]*)>(.*?)</tg-button>', re.S)
+        attr_re = re.compile(r'(\w+)(?:="([^"]*)")?')
+
+        for r_match in row_re.finditer(html):
+            row_content = r_match.group(1)
+            btn_list: list[dict[str, Any]] = []
+            for b_match in btn_re.finditer(row_content):
+                attrs = dict(attr_re.findall(b_match.group(1)))
+                label = b_match.group(2).strip()
+                label_clean = re.sub(r'<[^>]+>', '', label)
+                btn_obj: dict[str, Any] = {"text": label_clean}
+                btype = attrs.get("type", "callback_data")
+                if btype == "url":
+                    url = attrs.get("url", "")
+                    if url and (url.startswith("http://") or url.startswith("https://")):
+                        btn_obj["url"] = url
+                    else:
+                        continue
+                elif btype == "copy_text":
+                    btn_obj["copy_text"] = {"text": attrs.get("text", label_clean)}
+                else:
+                    data = attrs.get("data", "")
+                    btn_obj["callback_data"] = data
+                btn_list.append(btn_obj)
+            if btn_list:
+                rows.append(btn_list)
+
+        text_html = row_re.sub("", html).strip()
+        text_html = re.sub(r'<h[1-6][^>]*>(.*?)</h[1-6]>', r'<b>\1</b>\n', text_html)
+        text_html = re.sub(r'<footer[^>]*>(.*?)</footer>', r'<i>\1</i>\n', text_html)
+        text_html = re.sub(r'<p[^>]*>', '', text_html)
+        text_html = re.sub(r'</p>', '\n', text_html)
+        text_html = re.sub(r'<hr\s*/?>', '\n', text_html)
+        text_html = re.sub(r'<details[^>]*>\s*<summary[^>]*>(.*?)</summary>(.*?)</details>', r'<b>\1</b>\n\2', text_html, flags=re.S)
+        text_html = re.sub(r'<span[^>]*>(.*?)</span>', r'\1', text_html)
+        text_html = re.sub(r'<(strong|b|i|em|u|ins|s|strike|del|blockquote)[^>]*>', r'<\1>', text_html)
+        text_html = text_html.replace('<br>', '\n').replace('<br/>', '\n')
+        text_html = re.sub(r'\n{3,}', '\n\n', text_html).strip()
+
+        reply_markup = {"inline_keyboard": rows} if rows else None
+        return text_html, reply_markup
+
+    async def deliver_bot_api(self, chat_id: int, msg_id: int, rich: Any) -> int:
+        """Fallback delivery over standard Telegram Bot API HTTP endpoint."""
+        raw_html = rich.to_html() if hasattr(rich, "to_html") else str(rich)
+        text, reply_markup = self._parse_rich_for_bot_api(raw_html)
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+        }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+
+        endpoint = "editMessageText" if msg_id else "sendMessage"
+        if msg_id:
+            payload["message_id"] = msg_id
+
+        if BOT_TOKEN:
+            try:
+                def _post() -> dict[str, Any]:
+                    req_data = json.dumps(payload).encode("utf-8")
+                    req = urllib.request.Request(
+                        f"https://api.telegram.org/bot{BOT_TOKEN}/{endpoint}",
+                        data=req_data,
+                        headers={"Content-Type": "application/json"},
+                    )
+                    with urllib.request.urlopen(req, timeout=15) as resp:
+                        return json.load(resp)
+                result = await asyncio.to_thread(_post)
+                if result.get("ok"):
+                    return self._msg_id(result.get("result"))
+            except Exception as exc:  # noqa: BLE001
+                log.warning("deliver_bot_api direct HTTP failed: %s", exc)
+
+        if self.app is not None:
+            res = await self.bot_call(endpoint, **payload)
+            if res:
+                return self._msg_id(res)
+        return 0
+
     async def deliver(self, chat_id: int, msg_id: int, rich: Any) -> int:
         """Send or edit a Rich message. Rich is the whole point: plain text shows the markup as text."""
         if self.sink is not None:
             html = rich.to_html() if hasattr(rich, "to_html") else str(rich)
             self.sink(msg_id, html)
             return msg_id or 1
-        if self.app is None:
+        if self.app is None and not BOT_TOKEN:
             return 0
-        if msg_id:
+        if msg_id and self.app is not None:
             try:
                 await self.app.edit_rich(chat_id, msg_id, rich, via="mt")
                 return msg_id
             except Exception as exc:  # noqa: BLE001 — an edit can fail on an old message
-                log.debug("edit_rich failed, sending a new one: %s", exc)
-        result = await self.app.send_rich(chat_id, rich, via="mt")
-        return self._msg_id(result)
+                log.debug("edit_rich via mt failed (%s), falling back to bot API HTTP", exc)
+                res_id = await self.deliver_bot_api(chat_id, msg_id, rich)
+                if res_id:
+                    return res_id
+        if self.app is not None:
+            try:
+                result = await self.app.send_rich(chat_id, rich, via="mt")
+                return self._msg_id(result)
+            except Exception as exc:  # noqa: BLE001 - e.g. [400] BOT_METHOD_INVALID over MTProto
+                log.warning("send_rich via mt failed (%s), falling back to bot API HTTP", exc)
+        return await self.deliver_bot_api(chat_id, 0, rich)
 
     async def render(self, chat_id: int, msg_id: int, rich: Any) -> int:
         return await self.deliver(chat_id, msg_id, rich)
@@ -897,7 +990,7 @@ class Bot:
         cb_revoke = f"dev:revoke:{dev_id}:{moodle_id}" if moodle_id != "?" else f"dev:revoke:{dev_id}"
         
         # Read dynamic router version
-        version = "2.18.0"
+        version = "2.19.1"
         try:
             h = await asyncio.to_thread(self.gw.health)
             if h.get("version"):
@@ -918,8 +1011,8 @@ class Bot:
                 ui.quote(ui.muted("/approve or /revoke — add this user to answer database or decline request"), "decision"),
             ],
             [
-                ui.row(ui.button("Approve", cb_approve, icon="ok"),
-                       ui.button("Decline", cb_revoke, style="danger", icon="fail")),
+                ui.row(ui.button("Принять / Approve", cb_approve, icon="ok"),
+                       ui.button("Отклонить / Decline", cb_revoke, style="danger", icon="fail")),
                 ui.row(ui.button("all requests", "dev:pending", icon="bell")),
             ],
             footer=ui.muted(f"version {version} · MSE Notification"),

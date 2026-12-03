@@ -335,9 +335,12 @@ def tunnel_screen(info: dict[str, Any], notice: str = "", error: str = "") -> Ri
         blocks.append(f"<p>{status_chip(True, notice, icon='ok')}</p>")
     if error:
         blocks.append(quote(esc(error), "the tunnel did not comply"))
-    if url:
+    valid_url = bool(url and (url.startswith("http://") or url.startswith("https://")) and len(url.split("://", 1)[-1].strip("/")))
+    if valid_url:
         blocks.append(copy_row("Copy gateway address", url, icon="copy"))
         blocks.append(row(link_button("Check /health", url.rstrip("/") + "/health", icon="world")))
+    else:
+        blocks.append(f"<p>{muted('Public URL is offline or not provisioned')}</p>")
 
     buttons = [
         row(button("Diagnostics", "tunnel:doctor", icon="health"), button("Reset Funnel", "tunnel:funnel-reset", icon="refresh")),

@@ -48,7 +48,7 @@ process.env.GOYGRAM_VAULT = process.env.GOYGRAM_VAULT || VAULT_FILE;
 process.env.MSE_BOT_VAULT = process.env.MSE_BOT_VAULT || VAULT_FILE;
 const PORT = Number(process.env.MSE_PORT);
 const HOST = process.env.MSE_HOST || '127.0.0.1';
-const VERSION = '2.19.0';
+const VERSION = '2.19.1';
 const UPSTREAM_HOST = process.env.MSE_UPSTREAM_HOST || '127.0.0.1';
 const UPSTREAM_PORT = Number(process.env.MSE_UPSTREAM_PORT);
 const UPSTREAM_TLS = String(process.env.MSE_UPSTREAM_TLS || '') === '1';
@@ -965,10 +965,6 @@ function upstreamJson(method, pathname, payload, onContent, abortEmitter) {
   });
 }
 
-/**
- * Computes a stable 32-bit positive integer identity for a question across quiz attempts.
- * Shuffled choices are sorted to produce identical hashes across attempts.
- */
 function computeQuestionIdentity(textOrQ, options, images) {
   let text = '';
   let opts = [];
@@ -1019,7 +1015,6 @@ async function handleAgent(req, res, rec) {
     return oaiError(req, res, 400, 'question is required', 'bad_request');
   }
 
-  // Answer database identity & cache lookup fast path
   const qtype = String(body.type || 'multichoice').toLowerCase();
   const site = String(body.site || body.host || rec.site || 'default').toLowerCase();
   const identity = (body.identity != null && Number.isFinite(Number(body.identity))) ? Math.abs(Number(body.identity) | 0) : computeQuestionIdentity(body.question, body.options, body.image);
@@ -1098,12 +1093,17 @@ async function handleAgent(req, res, rec) {
     if (result && result.reasoning) {
       result.reasoning = String(result.reasoning).slice(0, 400);
     }
+    if (status >= 200 && status < 300 && currentStage !== 'writing answer') {
+      currentStage = 'writing answer';
+      event('stage', { stage: 'writing answer' });
+    }
     event('result', result);
     return res.end();
   }
 
-  if (streaming) event('stage', { stage: body.image && body.image.length ? 'looking at image' : 'reasoning' });
-  let currentStage = body.image && body.image.length ? 'looking at image' : 'reasoning';
+  const initialStage = body.image && body.image.length ? 'looking at image' : 'receiving response';
+  if (streaming) event('stage', { stage: initialStage });
+  let currentStage = initialStage;
   const onContent = streaming ? (stage) => {
     if (stage !== currentStage && !(currentStage === 'writing answer' && stage === 'reasoning')) {
       currentStage = stage;
@@ -1370,7 +1370,6 @@ async function handleAgent(req, res, rec) {
     resPayload.matched = 'fuzzy';
   }
 
-  // Answer database: cache answer with full context
   if (!state.answers) state.answers = {};
   state.answers[cacheKey] = {
     identity: Number(identity),

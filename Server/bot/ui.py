@@ -283,8 +283,11 @@ def button(label: str, data: str, style: str = "", icon: str = "") -> Button:
 
 
 def link_button(label: str, url: str, icon: str = "link") -> str:
+    cleaned = str(url or "").strip()
+    if not cleaned or not (cleaned.startswith("http://") or cleaned.startswith("https://")) or not cleaned.split("://", 1)[-1].strip("/"):
+        return ""
     icon_part = ico(icon, " ") if icon else ""
-    return f'<tg-button type="url" url="{esc(url)}">{icon_part}{esc(label)}</tg-button>'
+    return f'<tg-button type="url" url="{esc(cleaned)}">{icon_part}{esc(label)}</tg-button>'
 
 
 def copy_button(label: str, text: str, icon: str = "copy") -> str:
