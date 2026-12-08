@@ -1,0 +1,305 @@
+{
+  "version": "2.19.1",
+  "brand": "MSE",
+  "base": "2.22.0",
+  "bundles": {
+    "commons": {
+      "file": "js/commons.js",
+      "bytes": 447997,
+      "sha256": "18f830435e04e8e9356f492b052d9015374593cd549259f1d1a043afd580390a",
+      "assets": []
+    },
+    "background": {
+      "file": "js/background.js",
+      "bytes": 44569,
+      "sha256": "d93f4a9c05cf7aedb16d90a7428b8eb43d0354fe890b4ab997f7fd1560c38e2d",
+      "assets": []
+    },
+    "quiz_attempt": {
+      "file": "js/quiz_attempt.js",
+      "bytes": 109916,
+      "sha256": "7cc8a08119686dc2f6848f6b3e6b8b49398f4052c6c059a6215303de0733e450",
+      "assets": []
+    },
+    "quiz_overview": {
+      "file": "js/quiz_overview.js",
+      "bytes": 4149,
+      "sha256": "f34faf2bd3c5781170415160dbea99d3eb5b4cf897ca9443c7237787d9604b71",
+      "assets": []
+    },
+    "quiz_board": {
+      "file": "js/quiz_board.js",
+      "bytes": 18674,
+      "sha256": "d91e48eee069cba2ed770dc719e711ff88494fffca480b1bb07ea9a3e6cadba2",
+      "assets": []
+    },
+    "popup": {
+      "file": "js/popup.js",
+      "bytes": 132229,
+      "sha256": "4cd935f9c8f486ba91f97318209741fc2adf48df7ca94b484d66d94d26f77843",
+      "assets": [
+        {
+          "file": "74d85fb11d53487d88e3.png",
+          "bytes": 29491,
+          "sha256": "34f35e60901d7974469557ab8a337c79f4905909a3920a8bed6a7416b716f898"
+        }
+      ]
+    },
+    "popper": {
+      "file": "js/popper.min.js",
+      "bytes": 18418,
+      "sha256": "1687f19dc5bbf6d17028a85728cb4c3de2df1716f739cf012a0b9453bc0920a1",
+      "assets": []
+    },
+    "bootstrap": {
+      "file": "js/bootstrap.min.js",
+      "bytes": 60073,
+      "sha256": "7fbae53dbdb3038f0aa95f06a586ab165a07e00b22f4330a95df54814a34cb6b",
+      "assets": []
+    }
+  },
+  "branding": {
+    "strings": 72,
+    "locales": 2,
+    "files": [
+      {
+        "where": "_locales/en/changelogTitle",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/en/serviceUnreachableTitle",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/en/serviceUnreachableContent",
+        "replaced": 4
+      },
+      {
+        "where": "_locales/en/highDemandTitle",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/en/highDemandContent",
+        "replaced": 2
+      },
+      {
+        "where": "_locales/en/maintenanceTitle",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/en/maintenanceContent",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/en/updateAvailableTitle",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/en/updateAvailableContent",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/en/installTitle",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/en/installContent",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/en/parallelAttemptsTitle",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/en/parallelAttemptsContent",
+        "replaced": 2
+      },
+      {
+        "where": "_locales/en/syncshare",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/en/headHuntContent",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/ru/changelogTitle",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/ru/serviceUnreachableTitle",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/ru/serviceUnreachableContent",
+        "replaced": 4
+      },
+      {
+        "where": "_locales/ru/highDemandTitle",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/ru/highDemandContent",
+        "replaced": 2
+      },
+      {
+        "where": "_locales/ru/maintenanceTitle",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/ru/maintenanceContent",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/ru/updateAvailableTitle",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/ru/updateAvailableContent",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/ru/installTitle",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/ru/installContent",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/ru/parallelAttemptsTitle",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/ru/parallelAttemptsContent",
+        "replaced": 2
+      },
+      {
+        "where": "_locales/ru/syncshare",
+        "replaced": 1
+      },
+      {
+        "where": "_locales/ru/headHuntContent",
+        "replaced": 1
+      },
+      {
+        "where": "html/popup/popup.html",
+        "replaced": 1
+      },
+      {
+        "where": "src/runtime.js",
+        "replaced": 19
+      },
+      {
+        "where": "js/commons.js",
+        "replaced": 1
+      },
+      {
+        "where": "js/popup.js",
+        "replaced": 4
+      },
+      {
+        "where": "manifest.name",
+        "replaced": 1
+      },
+      {
+        "where": "manifest.browser_action.default_title",
+        "replaced": 1
+      },
+      {
+        "where": "src/debug.js",
+        "replaced": 5
+      }
+    ],
+    "droppedMessages": 8
+  },
+  "pageScripts": {
+    "mse-ui": {
+      "bytes": 180898,
+      "sha256": "925b07b9b7fd64b73318435af4248dd37a62f5cface5ddb67d9a696f5f41bc15",
+      "sanitizer": {
+        "comments": 94,
+        "strings": 12,
+        "templates": 0,
+        "regexps": 15,
+        "windowRefs": 0,
+        "windowProps": 0
+      }
+    },
+    "mse-auth": {
+      "bytes": 7456,
+      "sha256": "93950cecab722cf9fcad04eea3dfedecee1a64f045b3c4932622f58c100b13c1",
+      "sanitizer": {
+        "comments": 16,
+        "strings": 0,
+        "templates": 0,
+        "regexps": 2,
+        "windowRefs": 0,
+        "windowProps": 0
+      }
+    },
+    "mse-bridge": {
+      "bytes": 50759,
+      "sha256": "d40e2b4d94f54d4d2c0f11d88e7633c940f5b841e691000c234efd242faad0f3",
+      "sanitizer": {
+        "comments": 28,
+        "strings": 2,
+        "templates": 0,
+        "regexps": 9,
+        "windowRefs": 48,
+        "windowProps": 0
+      }
+    },
+    "debug": {
+      "bytes": 42182,
+      "sha256": "b35d00fe3d8956143773ea90e0dd3e4d1a7153e36fb251a96ed4d9670a85965b",
+      "sanitizer": {
+        "comments": 32,
+        "strings": 0,
+        "templates": 0,
+        "regexps": 2,
+        "windowRefs": 0,
+        "windowProps": 0
+      }
+    }
+  },
+  "oneFile": {
+    "scripts": 1,
+    "headers": 1,
+    "requires": 0,
+    "bytes": 1765545
+  },
+  "userscript": {
+    "file": "Storage/artifacts/mse.user.js",
+    "bytes": 1769698,
+    "sha256": "27c368d4732f40218d00bd0f3da9b83d07cc8c5c506c6e83c5791fb0af661400"
+  },
+  "sanitizer": {
+    "comments": 68,
+    "strings": 97,
+    "templates": 3,
+    "regexps": 36,
+    "windowRefs": 81,
+    "windowProps": 35
+  },
+  "service": {
+    "serviceUrl": "https://syncshare.ru/api/",
+    "accountsUrl": "https://syncshare.ru/api/"
+  },
+  "leaks": {
+    "brandWord": 0,
+    "brandWordLower": 29,
+    "note": "the answer service of the original is the only place the old name may remain"
+  },
+  "matches": [
+    "*://*/mod/quiz/attempt.php*",
+    "*://*/mod/quiz/review.php*",
+    "*://*/mod/quiz/summary.php*",
+    "*://*/mod/quiz/view.php*",
+    "*://*/my/",
+    "*://*/my/*",
+    "*://*/my/index.php*"
+  ],
+  "repackedFrom": "2.4 artifact; UI and bridge re-sanitized; vendor sources unavailable",
+  "sanitizerNote": "global sanitizer statistics refer to the 2.4 base build"
+}

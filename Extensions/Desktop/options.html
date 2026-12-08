@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>MSE Settings</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <div class="card-header">
+        <h1>MSE Settings & Preferences</h1>
+        <span class="version-tag">Version 2.19.1</span>
+      </div>
+
+      <div class="card-body">
+        <div class="form-group">
+          <label for="optGatewayUrl">Gateway URL</label>
+          <div class="desc">The HTTPS address of your MSE Gateway or Router (e.g. from Tailscale Funnel).</div>
+          <input type="text" id="optGatewayUrl" placeholder="https://<host>.<tailnet>.ts.net" spellcheck="false" />
+        </div>
+
+        <div class="form-group">
+          <label for="optDeviceKey">Device Key (Optional)</label>
+          <div class="desc">Unique bearer key generated for this client. Normally managed automatically.</div>
+          <input type="text" id="optDeviceKey" placeholder="mse_..." spellcheck="false" />
+        </div>
+
+        <div class="form-group">
+          <label for="optTheme">Display Theme</label>
+          <select id="optTheme">
+            <option value="dark">Monochrome Dark Glass (Default)</option>
+            <option value="light">Crisp Light</option>
+            <option value="system">Follow System</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label class="checkbox-label">
+            <input type="checkbox" id="optAutoSolve" />
+            <span>Enable quick-solve keyboard shortcut (<kbd>Ctrl+Shift+U</kbd>)</span>
+          </label>
+        </div>
+
+        <div class="actions">
+          <button id="btnSave" class="btn btn-primary">Save Settings</button>
+          <button id="btnTest" class="btn btn-secondary">Test Connection</button>
+        </div>
+
+        <div id="noticeBox" class="notice-box hidden"></div>
+      </div>
+    </div>
+  </div>
+  <script src="options.js"></script>
+</body>
+</html>

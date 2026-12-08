@@ -1,0 +1,25 @@
+[Unit]
+Description=MSE Gateway - Intelligent Model Proxy and Device Access Gate
+After=network.target
+
+[Service]
+Type=simple
+User=mse
+Group=mse
+WorkingDirectory=/opt/mse/Gateway
+EnvironmentFile=-/etc/mse/mse.env
+ExecStart=/usr/bin/node /opt/mse/Gateway/gateway.js
+Restart=always
+RestartSec=5s
+StandardOutput=journal
+StandardError=journal
+LimitNOFILE=65536
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

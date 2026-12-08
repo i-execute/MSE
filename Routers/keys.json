@@ -1,0 +1,55 @@
+{
+  "providers": [
+    {
+      "name": "openai-primary",
+      "mode": "openai",
+      "base_url": "https://api.openai.com/v1",
+      "api_key": "sk-REPLACE-openai",
+      "models": ["gpt-4o", "gpt-4o-mini"],
+      "weight": 2
+    },
+    {
+      "name": "claude-code",
+      "mode": "claude",
+      "base_url": "https://api.anthropic.example.com",
+      "api_key": "sk-ant-REPLACE-claude",
+      "models": ["claude-3-5-sonnet", "claude-3-5-haiku", "claude-3-opus"],
+      "weight": 2
+    },
+    {
+      "name": "antigravity-gemini",
+      "mode": "antigravity",
+      "base_url": "https://gemini.googleapis.example.com/v1beta",
+      "api_key": "AIza-REPLACE-gemini",
+      "models": ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-3-flash-preview"],
+      "weight": 2
+    },
+    {
+      "name": "xai-grok",
+      "mode": "xai",
+      "base_url": "https://api.xai.example.com/v1",
+      "api_key": "test-REPLACE-xai",
+      "models": ["grok-2", "grok-2-mini", "grok-beta"],
+      "weight": 1
+    },
+    {
+      "name": "codex-runner",
+      "mode": "codex",
+      "base_url": "https://backup.example.com/codex",
+      "api_key": "sk-REPLACE-codex",
+      "models": ["codex", "gpt-5-codex"],
+      "weight": 1
+    },
+    {
+      "name": "opencode-runner",
+      "mode": "opencode",
+      "base_url": "https://backup.example.com/opencode",
+      "api_key": "test-REPLACE-opencode",
+      "models": ["opencode", "qwen-2.5-coder"],
+      "weight": 1
+    }
+  ],
+  "listen": "127.0.0.1:40848",
+  "cooldown": 300,
+  "proxy_key": null
+}

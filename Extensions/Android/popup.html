@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>MSE Android</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <div class="brand">
+        <span class="badge">MSE</span>
+        <span class="version">v2.19.1</span>
+      </div>
+      <div id="statusDot" class="status-dot"></div>
+    </div>
+
+    <div class="section">
+      <label for="gatewayUrl">Gateway URL</label>
+      <input type="text" id="gatewayUrl" placeholder="https://<host>.ts.net" spellcheck="false" autocomplete="off" />
+      <button id="btnCheck" class="btn btn-primary">Check Connection</button>
+    </div>
+
+    <div id="statusBox" class="status-box hidden">
+      <div class="stat-row">
+        <span>Status</span>
+        <strong id="statusText">-</strong>
+      </div>
+      <div class="stat-row">
+        <span>Model</span>
+        <strong id="modelText">-</strong>
+      </div>
+      <div class="stat-row">
+        <span>Device ID</span>
+        <code id="deviceIdText">-</code>
+      </div>
+    </div>
+
+    <div class="footer">
+      <span>MSE for Android Firefox</span>
+      <a href="https://github.com/mse" target="_blank" rel="noreferrer">Help</a>
+    </div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

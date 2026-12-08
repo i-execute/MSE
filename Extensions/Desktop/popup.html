@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>MSE Desktop</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <div class="brand">
+        <span class="badge">MSE</span>
+        <span class="title">Desktop</span>
+        <span class="version">v2.19.1</span>
+      </div>
+      <div id="statusDot" class="status-dot"></div>
+    </div>
+
+    <div class="section">
+      <label for="gatewayUrl">Gateway Host</label>
+      <div class="input-row">
+        <input type="text" id="gatewayUrl" placeholder="https://<host>.ts.net" spellcheck="false" autocomplete="off" />
+        <button id="btnCheck" class="btn btn-primary">Check</button>
+      </div>
+    </div>
+
+    <div id="statusBox" class="status-box hidden">
+      <div class="stat-row">
+        <span>Connection</span>
+        <strong id="statusText">-</strong>
+      </div>
+      <div class="stat-row">
+        <span>Active Model</span>
+        <strong id="modelText">-</strong>
+      </div>
+      <div class="stat-row">
+        <span>Device ID</span>
+        <code id="deviceIdText">-</code>
+      </div>
+    </div>
+
+    <div class="shortcuts">
+      <div class="shortcut-tip">
+        <span>Toggle Panel:</span> <kbd>Ctrl+Shift+U</kbd>
+      </div>
+      <div class="shortcut-tip">
+        <span>Quick Popup:</span> <kbd>Alt+M</kbd>
+      </div>
+    </div>
+
+    <div class="footer">
+      <a href="#" id="openOptions">Settings & Preferences</a>
+      <span class="sep">·</span>
+      <a href="https://github.com/mse" target="_blank" rel="noreferrer">Docs</a>
+    </div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

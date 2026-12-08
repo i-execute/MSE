@@ -1,0 +1,14 @@
+[Unit]
+Description=MSE Tunnel Watchdog Service
+After=network.target tailscaled.service
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=-/etc/mse/mse.env
+ExecStart=/opt/mse/Tunnel/mse-tunnel.sh watchdog --once
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

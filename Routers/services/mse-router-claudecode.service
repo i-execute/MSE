@@ -1,0 +1,22 @@
+[Unit]
+Description=MSE ClaudeCode Dedicated Router with Thinking Stream
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/mse/Routers
+ExecStart=/usr/bin/python3 /opt/mse/Routers/ClaudeCode.py --config /opt/mse/Routers/keys.json --listen 127.0.0.1:40842
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+Environment=PYTHONUNBUFFERED=1
+
+ProtectSystem=full
+ProtectHome=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

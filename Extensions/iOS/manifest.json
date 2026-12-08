@@ -1,0 +1,23 @@
+{
+  "manifest_version": 2,
+  "name": "MSE for iOS",
+  "version": "2.19.1",
+  "description": "MSE - Medical Student Extension for Moodle quizzes on Safari iOS and Orion Mobile.",
+  "permissions": [
+    "storage",
+    "*://*/*mod/quiz/*",
+    "*://*/*my/*",
+    "*://*/*course/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*/*mod/quiz/*",
+        "*://*/*my/*",
+        "*://*/*course/*"
+      ],
+      "js": ["mse.user.js"],
+      "run_at": "document_end"
+    }
+  ]
+}
