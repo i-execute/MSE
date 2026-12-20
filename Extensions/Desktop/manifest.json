@@ -1,0 +1,69 @@
+{
+  "manifest_version": 2,
+  "name": "MSE Desktop",
+  "version": "2.19.1",
+  "description": "MSE - Medical Student Extension for Moodle quizzes on Firefox Desktop & Chromium browsers.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "mse-desktop@example.com",
+      "strict_min_version": "115.0"
+    }
+  },
+  "permissions": [
+    "storage",
+    "activeTab",
+    "contextMenus",
+    "*://*/*mod/quiz/*",
+    "*://*/*my/*",
+    "*://*/*course/*"
+  ],
+  "commands": {
+    "_execute_browser_action": {
+      "suggested_key": {
+        "default": "Alt+M",
+        "mac": "Alt+M"
+      },
+      "description": "Open MSE popup"
+    },
+    "toggle_mse_panel": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+U",
+        "mac": "Command+Shift+U"
+      },
+      "description": "Toggle floating MSE answer panel"
+    }
+  },
+  "browser_action": {
+    "default_title": "MSE Desktop",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "48": "icons/icon-48.png"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*/*mod/quiz/*",
+        "*://*/*my/*",
+        "*://*/*course/*"
+      ],
+      "js": ["content.js"],
+      "css": ["theme.css"],
+      "run_at": "document_end"
+    }
+  ],
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "96": "icons/icon-96.png",
+    "128": "icons/icon-128.png"
+  }
+}

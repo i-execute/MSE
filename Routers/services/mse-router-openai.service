@@ -1,0 +1,22 @@
+[Unit]
+Description=MSE OpenAI Dedicated Router with Multi-Key Rotation
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/mse/Routers
+ExecStart=/usr/bin/python3 /opt/mse/Routers/OpenAI.py --config /opt/mse/Routers/keys.json --listen 127.0.0.1:40841
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+Environment=PYTHONUNBUFFERED=1
+
+ProtectSystem=full
+ProtectHome=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

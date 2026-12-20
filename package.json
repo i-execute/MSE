@@ -1,0 +1,25 @@
+{
+  "name": "mse",
+  "version": "2.19.1",
+  "private": true,
+  "description": "MSE — Moodle answer panel (userscript) and the gateway/router stack behind it",
+  "license": "UNLICENSED",
+  "scripts": {
+    "audit": "python3 scripts/audit.py --strict",
+    "build": "bash Extensions/tools/build.sh",
+    "test": "node --test --test-concurrency=1 tests/gateway.test.js tests/router.test.js",
+    "test:ext": "SS_BROWSER=webkit node --test --test-concurrency=1 tests/mse.test.js",
+    "test:ui": "node --test --test-concurrency=1 tests/ui_acceptance.test.js tests/ui_layout.test.js tests/ui_kit.test.js tests/ui_agent_aura.test.js tests/ui_multichoice_ai.test.js",
+    "test:bot": "python3 tests/bot_selftest.py",
+    "test:routers": "pytest Routers/tests/",
+    "test:regression": "node --test --test-concurrency=1 tests/regression_2182.test.js tests/regression_2183.test.js tests/regression_2190.test.js tests/regression_2191.test.js",
+    "test:all": "npm test && npm run test:ui && npm run test:bot && npm run test:routers",
+    "build:onefile": "node Extensions/tools/repack-artifact.js"
+  },
+  "devDependencies": {
+    "acorn": "^8.19.0",
+    "acorn-walk": "^8.3.5",
+    "eslint-scope": "^9.1.2",
+    "playwright": "^1.65.0"
+  }
+}
