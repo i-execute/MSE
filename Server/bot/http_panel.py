@@ -23,6 +23,7 @@ SESSION_SECONDS = 900
 
 def create_app(keys, gateway):
     sessions = {}
+    state_generation = 0
     lock = asyncio.Lock()
     root = panel_path(keys.admin_token)
 
@@ -92,6 +93,7 @@ def create_app(keys, gateway):
         return web.json_response({"token": token})
 
     async def api(request):
+        nonlocal state_generation
         header = request.headers.get("Authorization", "")
         if not header.startswith("Bearer "):
             raise web.HTTPNotFound()
@@ -117,7 +119,10 @@ def create_app(keys, gateway):
                 return web.json_response({"error": text("operation_failed")}, status=502)
         if not active(token):
             raise web.HTTPNotFound()
-        return web.json_response(result)
+        response = web.json_response(result)
+        if request.match_info["action"] == "state":
+            state_generation += 1
+        return response
 
     async def updates(request):
         ws = web.WebSocketResponse(heartbeat=25, max_msg_size=256)
@@ -125,10 +130,12 @@ def create_app(keys, gateway):
         try:
             token = await ws.receive_str(timeout=5)
             previous = None
+            observed = -1
             while not ws.closed:
                 if not active(token):
                     await ws.close(code=1008)
                     break
+                sampled = state_generation
                 try:
                     state = await asyncio.to_thread(execute, gateway, "state", {})
                 except Exception:
@@ -138,9 +145,10 @@ def create_app(keys, gateway):
                 if not active(token):
                     await ws.close(code=1008)
                     break
-                if state != previous:
+                if sampled == state_generation and (sampled != observed or state != previous):
                     await ws.send_json(state)
                     previous = state
+                    observed = sampled
                 try:
                     await ws.receive(timeout=3)
                     break

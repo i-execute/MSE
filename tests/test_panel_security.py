@@ -163,6 +163,58 @@ def test_open_socket_signals_expiry_without_another_snapshot(monkeypatch):
     asyncio.run(run())
 
 
+def test_socket_resends_state_after_intermediate_http_snapshot(monkeypatch):
+    source = {"model": "fixture-first"}
+    monkeypatch.setattr(http_panel, "execute", lambda *_: dict(source))
+
+    async def run():
+        async with panel() as (client, path):
+            token = await session(client, path)
+            async with client.ws_connect(path + "updates") as ws:
+                await ws.send_str(token)
+                assert await ws.receive_json(timeout=2) == {"model": "fixture-first"}
+                source["model"] = "fixture-second"
+                async with client.post(path + "api/state", json={}, headers={"Authorization": "Bearer " + token}) as response:
+                    assert response.status == 200
+                    assert await response.json() == {"model": "fixture-second"}
+                source["model"] = "fixture-first"
+                assert await ws.receive_json(timeout=5) == {"model": "fixture-first"}
+
+    asyncio.run(run())
+
+
+def test_socket_drops_an_inflight_sample_superseded_by_http_state(monkeypatch):
+    async def run():
+        loop = asyncio.get_running_loop()
+        sampling = asyncio.Event()
+        release = threading.Event()
+        first = True
+
+        def state(*_):
+            nonlocal first
+            if first:
+                first = False
+                loop.call_soon_threadsafe(sampling.set)
+                assert release.wait(timeout=5)
+                return {"model": "fixture-stale"}
+            return {"model": "fixture-current"}
+
+        monkeypatch.setattr(http_panel, "execute", state)
+        async with panel() as (client, path):
+            token = await session(client, path)
+            async with client.ws_connect(path + "updates") as ws:
+                await ws.send_str(token)
+                try:
+                    await asyncio.wait_for(sampling.wait(), 2)
+                    async with client.post(path + "api/state", json={}, headers={"Authorization": "Bearer " + token}) as response:
+                        assert await response.json() == {"model": "fixture-current"}
+                finally:
+                    release.set()
+                assert await ws.receive_json(timeout=5) == {"model": "fixture-current"}
+
+    asyncio.run(run())
+
+
 def test_queued_requests_check_expiry_before_dispatch(monkeypatch):
     async def run():
         clock = SimpleNamespace(now=1.0)
