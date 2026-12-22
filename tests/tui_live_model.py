@@ -17,9 +17,12 @@ seen = []
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path != "/admin/models" or self.headers.get("x-admin-token") != "test-token":
+            self.send_error(403)
+            return
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(json.dumps({'models': ['live-one', 'live-two']}).encode())
+        self.wfile.write(json.dumps({'models': ['live-one', 'live-two'], 'model':'live-two'}).encode())
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['content-length'])))
         seen.append((self.path, body, self.headers.get('x-admin-token')))
@@ -33,7 +36,7 @@ server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
 thread = Thread(target=server.serve_forever, daemon=True)
 thread.start()
 try:
-    setup = m.Setup(env={'MSE_PORT': str(server.server_port), 'MSE_ADMIN_TOKEN': 'test-token'})
+    setup = m.Setup(env={'MSE_PORT':'1','MSE_MODEL':'retired','MSE_ADMIN_URL':f'http://127.0.0.1:{server.server_port}', 'MSE_ADMIN_TOKEN': 'test-token'})
     captured = []
     def capture(editor):
         captured.extend(editor.fields)
@@ -42,6 +45,10 @@ try:
         assert setup.ask_settings() is False
     model_field = captured[0]
     assert model_field.choices == ['live-one', 'live-two'], model_field.choices
+    assert model_field.value == 'live-two'
+    model_field.value = 'retired'
+    assert model_field.check()
+    model_field.value = ''
     editor = m.FieldEditor('model', [model_field])
     box = MagicMock()
     with patch.object(m, 'tty_stream', return_value=sys.stdin), patch.object(m, 'has_tty', return_value=True), \

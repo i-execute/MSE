@@ -1097,6 +1097,8 @@ class Field:
         return paint(mask_secret(self.name, self.value) if self.secret else self.value, theme.text)
 
     def check(self) -> str:
+        if self.name == "MODEL" and self.choices and self.value and self.value not in self.choices:
+            return "select an available model with Tab"
         if self.name == "BOT_TOKEN" and self.value and not TOKEN_RE.match(self.value):
             return "must look like 123456:ABC-DEF"
         if self.name == "TGCLOUD_TOKEN" and self.value and not re.fullmatch(r"app[0-9]+:[A-Za-z0-9_-]+", self.value):
@@ -2060,10 +2062,16 @@ class Setup:
         models: list[str] = []
         current_model = self.settings["MODEL"]
         try:
-            health = http_json(f"http://127.0.0.1:{self.stack.port}/health", timeout=2)
+            import urllib.request
+            base = self.env.get("MSE_ADMIN_URL") or f"http://127.0.0.1:{self.stack.port}"
+            req = urllib.request.Request(base + "/admin/models", headers={"x-admin-token": self.env.get("MSE_ADMIN_TOKEN", "")})
+            with urllib.request.urlopen(req, timeout=3) as response:
+                health = json.load(response)
             models = [str(item) for item in health.get("models", []) if isinstance(item, str) and item.strip()]
             if health.get("model"):
                 current_model = str(health["model"])
+            if models and current_model not in models:
+                current_model = models[0]
         except Exception:                                                                          
             pass
         model_hint = "model name · Space to edit, Tab cycles backend models" if models else "model name on the local backend (OpenAI-compatible)"
@@ -2112,13 +2120,20 @@ class Setup:
         }
         if "TAILSCALE_KEY" in f_map:
             updates["MSE_TAILSCALE_KEY"] = self.credentials["TAILSCALE_KEY"]
+        if self.env.get("MSE_ADMIN_TOKEN"):
+            updates.pop("MSE_MODEL")
         try:
             env_write(self.stack.env_file, updates)
+            self.env.update(updates)
+            ok, text = self.push_settings()
+            if ok and "MSE_MODEL" not in updates:
+                env_write(self.stack.env_file, {"MSE_MODEL": self.settings["MODEL"]})
+                self.env["MSE_MODEL"] = self.settings["MODEL"]
+            elif not ok:
+                self.settings["MODEL"] = self.env.get("MSE_MODEL", "")
         except OSError as exc:
-            self.notes.append("could not write %s: %s" % (self.stack.env_file, exc))
+            self.notes.append("could not save settings: %s" % exc)
             return False
-        self.env.update(updates)
-        ok, text = self.push_settings()
         self.limit = width()
         rows = [self.pill_for("up" if ok else "warn") + " " + paint(text, theme.text if ok else theme.warn),
                 fact("file", str(self.stack.env_file)),
@@ -2189,6 +2204,7 @@ class Setup:
                 pass
         except Exception:                
             pass
+        model_error = ""
         model = self.settings["MODEL"].strip()
         if model:
             body = json.dumps({"model": model}).encode()
@@ -2198,11 +2214,13 @@ class Setup:
                 with urllib.request.urlopen(req, timeout=8):
                     pass
             except Exception as exc:                
-                return False, "quota applied; model not accepted (%s)" % type(exc).__name__
+                model_error = "quota applied; model not accepted (%s)" % type(exc).__name__
         units = ["mse-bot"]
         if self.env.get("MSE_TGCLOUD_TOKEN"):
             units.append("mse-dashboard")
         subprocess.run(["systemctl", "restart", *units], capture_output=True, text=True, timeout=60)
+        if model_error:
+            return False, model_error
         return True, "quota and model applied; bot restarted" if model else "quota applied; bot restarted"
 
     def ask_uninstall(self) -> bool:
