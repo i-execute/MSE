@@ -43,7 +43,14 @@ class Relay:
         if not isinstance(args, dict) or any(not isinstance(v, str) for v in args.values()):
             return {"error": text("parameters")}
         try:
-            return await asyncio.to_thread(execute, self.gateway, job["action"], args)
+            result = await asyncio.to_thread(execute, self.gateway, job["action"], args)
+            if job["action"] in ("quota", "dumpQuota", "approve", "revoke", "disassociate", "allow",
+                                 "disallow", "model", "models", "applyProvider") and "error" not in result:
+                try:
+                    result["dashboardState"] = await asyncio.to_thread(execute, self.gateway, "state", {})
+                except Exception:
+                    pass
+            return result
         except (ValueError, KeyError, TypeError):
             return {"error": text("parameters")}
         except Exception as exc:
@@ -72,11 +79,14 @@ class Relay:
         return True
 
     async def run(self):
-        delay = 2
+        delay = 1
+        active_until = 0
         while True:
             try:
                 worked = await self.step()
-                delay = 0.4 if worked else min(5, delay + 0.5)
+                if worked:
+                    active_until = time.monotonic() + 45
+                delay = 0.25 if time.monotonic() < active_until else 1.5
             except Exception as exc:
                 logging.warning(text("relay_error"), type(exc).__name__)
                 delay = min(60, max(3, delay * 2))

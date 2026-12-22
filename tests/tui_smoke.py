@@ -2,7 +2,7 @@
 """A smoke test of the panel: it drives `mse_setup.py` through a pty, exactly as a live terminal would.
 
 It checks the three things that break most often:
-  1) the banner and the main menu are drawn, and all nine actions are in the menu;
+  1) the banner and the main menu are drawn, and all three sections are in the menu;
   2) the arrows + Enter open an action screen (Model, Quota & Keys) — the KeyReader is alive;
   3) without a tty (`mse`) the panel prints the state and does not wait for input.
 
@@ -76,19 +76,18 @@ def main() -> int:
     menu = run_pty([])
     expect("banner: MSE · Control Center", "MSE · Control Center" in menu, menu[-400:])
     expect("badge line: router/backend/tunnel/bot", all(x in menu for x in ("router:", "backend:", "tunnel:", "bot:")), "")
-    for label in ("Health & Status", "Gateway Domain", "Install / Self-Heal", "Service Control",
-                  "Settings & Credentials", "Telegram Serverless"):
+    for label in ("Setup", "Config", "Doctor"):
         expect("menu item: " + label, label in menu)
     expect("footer: keycaps", "move" in menu and "confirm" in menu)
 
-    health = run_pty([b"\r"])
+    health = run_pty([DOWN, DOWN, b"\r"])
     expect("health menu", all(label in health for label in ("Diagnostics", "Ping", "Version")))
-    maintenance = run_pty([DOWN, DOWN, b"\r"])
+    maintenance = run_pty([b"\r"])
     expect("maintenance menu", "Update MSE" in maintenance and "Uninstall MSE" in maintenance)
-    domain = run_pty([DOWN] * 1 + [b"\r"])
+    domain = run_pty([DOWN, b"\r", DOWN, DOWN, b"\r"])
     expect("arrow+enter opens Gateway Domain", "Gateway Domain" in domain and "Cloudflared" not in domain and "Tailscale" in domain, domain[-600:])
 
-    settings = run_pty([DOWN] * 4 + [b"\r"])
+    settings = run_pty([DOWN, b"\r", b"\r"])
     expect("arrow+enter opens Settings & Credentials", "Settings & Credentials" in settings and "model name" in settings, settings[-600:])
     expect("settings screen lists the bot token field", "bot token" in settings, "")
 

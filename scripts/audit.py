@@ -189,6 +189,10 @@ def scan_text(rel: str, text: str) -> list[Hit]:
             continue
         for m in RULE_IP.pattern.finditer(line):
             ip = m.group(0)
+            if rel == 'Server/mse-provider.js' and line[m.start():].startswith((
+                "100.64.0.0/10'", "127.0.0.0/8'", "192.0.0.0/24'", "198.18.0.0/15'", "224.0.0.0/3'",
+            )):
+                continue
             if ip in ALLOWED_IPS or ip.startswith(PRIVATE_PREFIXES):
                 continue
             if any(int(part) > 255 for part in ip.split('.')):

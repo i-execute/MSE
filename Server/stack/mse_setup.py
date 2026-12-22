@@ -1446,7 +1446,27 @@ class Stack:
             health.get("devices", 0), health.get("allow", 0),
         )
 
+    def admin_models(self, refresh=False):
+        base = self.env.get("MSE_ADMIN_URL") or f"http://127.0.0.1:{self.port}"
+        req = urllib.request.Request(base + "/admin/models", data=b"{}" if refresh else None,
+                                     headers={"x-admin-token": self.env.get("MSE_ADMIN_TOKEN", "")})
+        with urllib.request.urlopen(req, timeout=10 if refresh else 2) as response:
+            return json.load(response)
+
+    def external_provider(self):
+        if self.env.get("MSE_ADMIN_TOKEN"):
+            try:
+                status = self.admin_models()
+                if status.get("providerBase"):
+                    return status
+            except (OSError, ValueError):
+                pass
+        return None
+
     def probe_backend(self) -> tuple[str, str]:
+        provider = self.external_provider()
+        if provider:
+            return ("up" if provider["ok"] else "down"), provider["providerBase"]
         health_data = {}
         try:
             health_data = http_json(f"http://{self.upstream_host}:{self.upstream_port}/health", timeout=1)
@@ -1552,6 +1572,20 @@ class Stack:
             "test_completion": "untested",
             "error": "",
         }
+        provider = self.external_provider()
+        if provider:
+            url = urllib.parse.urlsplit(provider["providerBase"])
+            res.update(host=url.hostname, port=url.port or 443, endpoint=provider["providerBase"],
+                       type="OpenAI compatible", total_providers=1)
+            try:
+                live = self.admin_models(refresh=True)
+                res.update(models=live["models"], latency_ms=round((time.time() - t0) * 1000, 1),
+                           status="up" if live["ok"] else "down", active_providers=int(live["ok"]),
+                           error=live.get("reason") or "")
+            except (OSError, ValueError) as exc:
+                res["error"] = str(exc)
+            return res
+        res["endpoint"] = f"http://{self.upstream_host}:{self.upstream_port}"
         health_data = {}
         try:
             health_data = http_json(f"http://{self.upstream_host}:{self.upstream_port}/health", timeout=2)
@@ -1696,46 +1730,43 @@ class Setup:
                 + paint("%3d%%" % int(100 * done / total), theme.muted))
 
     def ask_action(self) -> bool:
-        installed = self.stack.installed()
-        menu = Menu(
-            paint("1", theme.accent, theme.bold) + paint(" " + g.half + " ", theme.muted) + paint("Control Center", theme.title),
-            [
-                RadioOption("health", "Health & Status", "Router, AI backend, tunnel and bot: what is alive, where it lives", "status"),
-                RadioOption("domain", "Gateway Domain", "Tailscale Funnel and HTTPS diagnostics", "tunnel"),
-                RadioOption("install", "Install / Self-Heal", "Install, repair, update or uninstall MSE", "repair" if installed else "install"),
-                RadioOption("service", "Service Control", "Start, stop, restart services and view journal logs", "control"),
-                RadioOption("settings", "Settings & Credentials", "Model, daily quota, bot token, owner id, ports", "config"),
-                RadioOption("miniapp", "Telegram Serverless", "Link the dashboard with a Serverless token", "deploy"),
-            ],
-            subtitle="Arrows to move, Space to select, Enter to run.",
-            step_note=paint("main menu", theme.muted),
-        )
-        choice = menu.ask(0)
-        if choice < 0:
-            return False
-        self.action = menu.items[choice].key
+        sections = [
+            RadioOption("setup", "Setup", "Install, repair, update or remove MSE"),
+            RadioOption("config", "Config", "Credentials, Telegram Serverless and Tailscale"),
+            RadioOption("doctor", "Doctor", "Health, diagnostics, services and logs"),
+        ]
         groups = {
-            "health": [
-                RadioOption("health", "Status", "Service health"),
-                RadioOption("diag", "Diagnostics", "Check gateway and model providers"),
-                RadioOption("router", "Router diagnostics", "Inspect backend and models"),
-                RadioOption("ping", "Ping", "Measure latency"),
-                RadioOption("version", "Version", "Show installed version"),
-            ],
-            "install": [
+            "setup": [
                 RadioOption("install", "Install / Self-Heal", "Install or repair all services"),
                 RadioOption("update", "Update MSE", "Keep settings and data"),
                 RadioOption("uninstall", "Uninstall MSE", "Remove services and code", "danger"),
             ],
+            "config": [
+                RadioOption("settings", "Settings & Credentials", "Model, limits, ports and keys"),
+                RadioOption("miniapp", "Telegram Serverless", "Publish the Mini App"),
+                RadioOption("domain", "Gateway Domain", "Tailscale for the extension"),
+            ],
+            "doctor": [
+                RadioOption("health", "Status", "Service health"),
+                RadioOption("diag", "Diagnostics", "Check gateway and model providers"),
+                RadioOption("router", "Router diagnostics", "Inspect backend and models"),
+                RadioOption("ping", "Ping", "Measure latency"),
+                RadioOption("service", "Service Control", "Start, stop, restart and view logs"),
+                RadioOption("version", "Version", "Show installed version"),
+            ],
         }
-        if self.action in groups:
-            options = groups[self.action]
-            index = Menu("Diagnostics" if self.action == "health" else "Maintenance", options).ask(0)
-            if index < 0:
+        choice = 0
+        while True:
+            choice = Menu("Control Center", sections, step_note=paint("main menu", theme.muted)).ask(choice)
+            if choice < 0:
                 return False
-            self.action = options[index].key
-        self.quick = True
-        return True
+            section = sections[choice]
+            options = groups[section.key]
+            index = Menu(section.label, options).ask(0)
+            if index >= 0:
+                self.action = options[index].key
+                self.quick = True
+                return True
 
     def show_health(self) -> None:
         self.limit = width()
@@ -1769,7 +1800,7 @@ class Setup:
         panel("gateway diagnostics", gw_rows, self.limit, theme.frame, pill(gw["status"].upper(), theme.badge_ok if gw["status"] == "up" else theme.badge_bad))
 
         rt_rows = [
-            self.pill_for(rt["status"]) + " " + paint("Endpoint:   ", theme.key) + paint(f"http://{rt['host']}:{rt['port']}", theme.text),
+            self.pill_for(rt["status"]) + " " + paint("Endpoint:   ", theme.key) + paint(rt["endpoint"], theme.text),
             paint("  Latency:    ", theme.key) + paint(f"{rt['latency_ms']} ms", theme.good if rt['status'] == 'up' else theme.bad),
             paint("  Type:       ", theme.key) + paint(rt["type"], theme.text),
             paint("  Providers:  ", theme.key) + paint(f"{rt['active_providers']}/{rt['total_providers']} active", theme.good if rt['active_providers'] > 0 else theme.muted),
@@ -1796,7 +1827,7 @@ class Setup:
         self.limit = width()
         rt = self.stack.diagnose_router()
         rt_rows = [
-            self.pill_for(rt["status"]) + " " + paint("Endpoint:   ", theme.key) + paint(f"http://{rt['host']}:{rt['port']}", theme.text),
+            self.pill_for(rt["status"]) + " " + paint("Endpoint:   ", theme.key) + paint(rt["endpoint"], theme.text),
             paint("  Latency:    ", theme.key) + paint(f"{rt['latency_ms']} ms", theme.good if rt['status'] == 'up' else theme.bad),
             paint("  Type:       ", theme.key) + paint(rt["type"], theme.text),
             paint("  Providers:  ", theme.key) + paint(f"{rt['active_providers']}/{rt['total_providers']} active", theme.good if rt['active_providers'] > 0 else theme.muted),
@@ -1813,7 +1844,7 @@ class Setup:
         rt = self.stack.diagnose_router()
         write(paint("MSE Latency Ping:", theme.title))
         write("  " + (self.pill_for(gw["status"])) + " " + paint(f"Gateway (http://{gw['host']}:{gw['port']}):", theme.key) + " " + paint(f"{gw['latency_ms']} ms", theme.good if gw["status"] == "up" else theme.bad))
-        write("  " + (self.pill_for(rt["status"])) + " " + paint(f"AI Router (http://{rt['host']}:{rt['port']}):", theme.key) + " " + paint(f"{rt['latency_ms']} ms", theme.good if rt["status"] == "up" else theme.bad))
+        write("  " + (self.pill_for(rt["status"])) + " " + paint(f"AI Router ({rt['endpoint']}):", theme.key) + " " + paint(f"{rt['latency_ms']} ms", theme.good if rt["status"] == "up" else theme.bad))
         return 0 if (gw["status"] == "up" and rt["status"] == "up") else 1
 
     def installer_env(self) -> dict[str, str]:
@@ -2062,11 +2093,7 @@ class Setup:
         models: list[str] = []
         current_model = self.settings["MODEL"]
         try:
-            import urllib.request
-            base = self.env.get("MSE_ADMIN_URL") or f"http://127.0.0.1:{self.stack.port}"
-            req = urllib.request.Request(base + "/admin/models", headers={"x-admin-token": self.env.get("MSE_ADMIN_TOKEN", "")})
-            with urllib.request.urlopen(req, timeout=3) as response:
-                health = json.load(response)
+            health = self.stack.admin_models()
             models = [str(item) for item in health.get("models", []) if isinstance(item, str) and item.strip()]
             if health.get("model"):
                 current_model = str(health["model"])
@@ -2343,7 +2370,7 @@ class Setup:
                 paint(g.check + " MSE is installed", theme.good, theme.bold),
                 self.pill_for(kind) + " " + paint("router: " + note, theme.text),
                 "",
-                paint("address and mode: Gateway Domain · model and keys: Settings & Credentials", theme.muted),
+                paint("Config · Gateway Domain, Settings & Credentials", theme.muted),
                 paint("live journal: journalctl -u mse-router -f", theme.muted),
             ]
             panel("done in %.1fs" % (time.time() - self.started), rows, self.limit, theme.good)

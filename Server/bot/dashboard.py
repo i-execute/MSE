@@ -56,6 +56,18 @@ def execute(gw, action, args):
         return gw.allow(mid, args.get("name", ""))
     if action == "disallow":
         return gw.disallow(mid)
+    if action == "previewProvider":
+        try:
+            return gw.preview_provider(args["base"].strip(), args["key"].strip())
+        except GatewayError:
+            return {"error": message("provider_failed")}
+    if action == "applyProvider":
+        try:
+            result = gw.apply_provider(args["ticket"], args["model"])
+        except GatewayError:
+            return {"error": message("provider_expired")}
+        save("MSE_MODEL", result["model"])
+        return result
     if action == "models":
         return gw.models(True)
     if action == "model" and re.fullmatch(r"[a-zA-Z0-9_.:/@+-]{1,180}", value):

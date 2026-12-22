@@ -40,6 +40,8 @@ const here = __dirname;
 
 
 const DATA_DIR = path.resolve(process.env.MSE_DATA_DIR || process.env.MSE_STATE_DIR || path.join(require('os').homedir(), '.local', 'share', 'mse'));
+const { Provider, lookup } = require('./mse-provider');
+const provider = new Provider(path.join(DATA_DIR, 'provider.json'));
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const PORT = Number(process.env.MSE_PORT);
 const HOST = process.env.MSE_HOST || '127.0.0.1';
@@ -439,8 +441,7 @@ function registerDevice(body) {
 }
 
 function getCandidateModels(requestedModel) {
-  const envModel = String(process.env.MSE_MODEL || '').trim();
-  const primary = requestedModel || envModel || CFG.model || (CFG.models && CFG.models[0]) || '';
+  const primary = requestedModel || CFG.model || (CFG.models && CFG.models[0]) || '';
   const candidates = [];
   if (primary) candidates.push(primary);
   (CFG.models || []).forEach((m) => {
@@ -456,9 +457,8 @@ function proxyStream(req, res, bodyText, rec) {
     bodyObj = parseJson(bodyText);
   }
   const isChat = !!(bodyObj && typeof bodyObj === 'object');
-  const envModel = String(process.env.MSE_MODEL || '').trim();
   if (isChat && (!bodyObj.model || !String(bodyObj.model).trim())) {
-    bodyObj.model = envModel || CFG.model || (CFG.models && CFG.models[0]) || '';
+    bodyObj.model = CFG.model || (CFG.models && CFG.models[0]) || '';
   }
   const candidates = isChat ? getCandidateModels(bodyObj.model) : [null];
   let candidateIdx = 0;
@@ -470,17 +470,19 @@ function proxyStream(req, res, bodyText, rec) {
       bodyObj.model = activeModel;
       activeBody = JSON.stringify(bodyObj);
     }
-    const url = new URL(CFG.upstreamUrl + req.url);
+    const url = provider.active ? provider.url(req.url) : new URL(CFG.upstreamUrl + req.url);
     const lib = url.protocol === 'https:' ? https : http;
     const headers = { 'content-type': req.headers['content-type'] || 'application/json', accept: req.headers.accept || '*/*' };
-    if (UPSTREAM_KEY) headers.authorization = 'Bearer ' + UPSTREAM_KEY;
+    const apiKey = provider.active?.key || UPSTREAM_KEY;
+    if (apiKey) headers.authorization = 'Bearer ' + apiKey;
     if (activeBody) headers['content-length'] = Buffer.byteLength(activeBody);
 
     const reqOpts = {
       method: req.method, hostname: url.hostname, port: url.port || (url.protocol === 'https:' ? 443 : 80),
       path: url.pathname + url.search, headers, timeout: CFG.timeoutMs
     };
-    if (CFG.aiProxy) {
+    if (provider.active) reqOpts.lookup = lookup;
+    else if (CFG.aiProxy) {
       reqOpts.createConnection = (options, cb) => {
         createSocksConnection(CFG.aiProxy, options.hostname || url.hostname, Number(options.port) || (url.protocol === 'https:' ? 443 : 80), CFG.timeoutMs, cb);
       };
@@ -536,18 +538,19 @@ function modelsFallback() {
   return saved.filter((m) => typeof m === 'string' && m.trim()).map((m) => m.trim());
 }
 function refreshModels() {
+  const current = provider.active;
   return new Promise((resolve) => {
     let done = false;
     const finish = (list, source, reason) => {
       if (done) return;
       done = true;
+      if (current !== provider.active) return resolve({ok:false});
       if (list && list.length) {
         CFG.models = list;
         CFG.modelsSource = source;
         CFG.modelsAt = now();
         state.settings = Object.assign({}, state.settings, { models: list.slice(0, 100) });
-        const envModel = String(process.env.MSE_MODEL || '').trim();
-        const wanted = envModel || CFG.model;
+        const wanted = CFG.model;
         if (wanted && list.includes(wanted)) {
           CFG.model = wanted;
         } else if (!wanted) {
@@ -567,6 +570,10 @@ function refreshModels() {
       }
       resolve({ ok: !!(list && list.length), models: CFG.models, source: CFG.modelsSource, reason: reason || null });
     };
+    if (current) {
+      provider.models().then(ids => finish(ids, 'backend'), () => finish(null, 'none', 'Provider unavailable'));
+      return;
+    }
     const url = new URL(CFG.upstreamUrl + '/v1/models');
     const lib = url.protocol === 'https:' ? https : http;
     const headers = { accept: 'application/json' };
@@ -902,19 +909,21 @@ function buildAgentPrompt(body) {
 
 function upstreamJson(method, pathname, payload, onContent, abortEmitter) {
   return new Promise((resolve) => {
-    const url = new URL(CFG.upstreamUrl + pathname);
+    const url = provider.active ? provider.url(pathname) : new URL(CFG.upstreamUrl + pathname);
     const lib = url.protocol === 'https:' ? https : http;
     const body = payload ? JSON.stringify(payload) : null;
     const headers = { accept: onContent ? 'text/event-stream, application/json' : 'application/json' };
     if (body) { headers['content-type'] = 'application/json'; headers['content-length'] = Buffer.byteLength(body); }
-    if (UPSTREAM_KEY) headers.authorization = 'Bearer ' + UPSTREAM_KEY;
+    const apiKey = provider.active?.key || UPSTREAM_KEY;
+    if (apiKey) headers.authorization = 'Bearer ' + apiKey;
     let finished = false;
     function finish(result) { if (!finished) { finished = true; resolve(result); } }
     const reqOpts = {
       method, hostname: url.hostname, port: url.port || (url.protocol === 'https:' ? 443 : 80),
       path: url.pathname + url.search, headers, timeout: CFG.timeoutMs
     };
-    if (CFG.aiProxy) {
+    if (provider.active) reqOpts.lookup = lookup;
+    else if (CFG.aiProxy) {
       reqOpts.createConnection = (options, cb) => {
         createSocksConnection(CFG.aiProxy, options.hostname || url.hostname, Number(options.port) || (url.protocol === 'https:' ? 443 : 80), CFG.timeoutMs, cb);
       };
@@ -1465,6 +1474,7 @@ async function handleAdmin(req, res, url) {
       backend: 'tailscale',
       publicUrl: CFG.publicUrl || null,
       upstream: CFG.upstreamUrl,
+      providerBase: provider.active?.base || null,
       proxy: CFG.aiProxy || null,
       model: CFG.model,
       models: CFG.models, modelsCount: CFG.models.length, modelsSource: CFG.modelsSource,
@@ -1584,10 +1594,32 @@ async function handleAdmin(req, res, url) {
     note('disallow ' + moodleId);
     return send(req, res, 200, { ok: true, allow: state.allow });
   }
+  if (req.method === 'POST' && url.pathname === '/admin/provider/preview') {
+    try {
+      return send(req, res, 200, await provider.preview(body));
+    } catch {
+      return oaiError(req, res, 400, 'Cannot load provider models', 'provider_failed');
+    }
+  }
+  if (req.method === 'POST' && url.pathname === '/admin/provider/apply') {
+    ensureDataDir();
+    try {
+      CFG.models = provider.apply(body);
+    } catch {
+      return oaiError(req, res, 400, 'Cannot save provider', 'provider_failed');
+    }
+    CFG.model = provider.active.model;
+    CFG.upstreamUrl = provider.active.base;
+    CFG.modelsSource = 'backend';
+    CFG.modelsAt = now();
+    Object.assign(state.settings, { model: CFG.model, models: CFG.models.slice(0, 100) });
+    saveState();
+    return send(req, res, 200, { ok: true, model: CFG.model, providerBase: CFG.upstreamUrl });
+  }
   if (url.pathname === '/admin/models') {
     
     const r = req.method === 'POST' ? await refreshModels() : { ok: CFG.models.length > 0, models: CFG.models, reason: null };
-    return send(req, res, 200, { ok: r.ok, models: CFG.models, count: CFG.models.length, source: CFG.modelsSource, model: CFG.model, reason: r.reason });
+    return send(req, res, 200, { ok: r.ok, models: CFG.models, count: CFG.models.length, providerBase: provider.active?.base || null, source: CFG.modelsSource, model: CFG.model, reason: r.reason });
   }
   if (url.pathname === '/admin/model') {
     const wanted = String(body.model || '').trim();
@@ -1595,6 +1627,7 @@ async function handleAdmin(req, res, url) {
     if (CFG.models.length && !CFG.models.includes(wanted)) {
       return oaiError(req, res, 400, 'the backend does not offer "' + wanted + '": ' + CFG.models.slice(0, 5).join(', '), 'unknown_model');
     }
+    if (provider.active) provider.persist({ ...provider.active, model: wanted });
     CFG.model = wanted;
     state.settings = Object.assign({}, state.settings, { model: wanted });
     saveState();
@@ -1822,6 +1855,9 @@ const handler = async (req, res) => {
       res.setHeader('retry-after', '60');
       return oaiError(req, res, 429, 'daily quota is over', 'quota_exceeded');
     }
+    if (provider.active && (req.method !== 'POST' || req.url !== '/v1/chat/completions')) {
+      return oaiError(req, res, 404, 'Unsupported provider route', 'not_found');
+    }
     const bodyText = req.method === 'POST' ? await readBody(req) : '';
     return proxyStream(req, res, bodyText, rec);
   } catch (e) {
@@ -1832,6 +1868,10 @@ const handler = async (req, res) => {
 };
 
 loadState();
+if (provider.active) {
+  CFG.upstreamUrl = provider.active.base;
+  CFG.model = provider.active.model;
+}
 const server = http.createServer(handler);
 
 
@@ -1861,7 +1901,7 @@ if (require.main === module) {
   askModelsAtStart();
   server.listen(PORT, HOST, () => {
     console.log('MSE router ' + VERSION + ' on http://' + HOST + ':' + PORT + '  (public: ' + (CFG.publicUrl || 'not set yet') + ')');
-    console.log('  AI backend:', CFG.upstreamUrl, '(loopback only; the model key stays there)');
+    console.log('  AI backend:', CFG.upstreamUrl);
     console.log('  model     :', CFG.model || '(the backend names it)', '· quota', CFG.dailyQuota, '/day');
     console.log('  admin     :', process.env.MSE_ADMIN_TOKEN ? 'MSE_ADMIN_TOKEN' : path.join(DATA_DIR, 'admin-token.txt'));
   console.log('  state     :', STATE_FILE);

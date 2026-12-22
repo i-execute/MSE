@@ -31,6 +31,12 @@ def respond(req):
     if action == "approve":
         assert req["args"]["device"] == "device-1"
         device["status"] = "active"
+    if action == "previewProvider":
+        assert req["args"] == {"base": "https://example.com/v1", "key": "fixture"}
+        return {"ticket": "test", "models": ["one", "two"], "base": req["args"]["base"]}
+    if action == "applyProvider":
+        assert req["args"] == {"ticket": "test", "model": "two"}
+        state.update(providerBase="https://example.com/v1", models=["one", "two"], model="two")
     if action == "quota":
         state["quota"] = int(req["args"]["value"])
     values = {
@@ -69,7 +75,7 @@ with sync_playwright() as pw:
     assert page.locator("img").count() == 0
     page.get_by_text("Approve", exact=True).click()
     expect(page.get_by_text("No pending requests")).to_be_visible()
-    for title in ("Access", "Models", "Activity", "System", "Overview"):
+    for title in ("Access", "Gateway", "Activity", "System", "Overview"):
         page.locator("nav").get_by_text(title).click()
         expect(page.locator("h1")).to_have_text(title)
         assert page.evaluate("document.body.scrollWidth <= innerWidth"), title
@@ -77,7 +83,16 @@ with sync_playwright() as pw:
             page.get_by_text("Revoke").click()
             page.get_by_text("Cancel").click()
             assert "revoke" not in actions
-        if title == "Models":
+        if title == "Gateway":
+            assert actions.count("state") == 2, actions
+            page.get_by_label("Base URL").fill("https://example.com/v1")
+            page.get_by_label("API key").fill("fixture")
+            page.get_by_text("Load models", exact=True).click()
+            page.locator("#provider select").select_option("two")
+            assert "fixture" not in page.locator("main").inner_html()
+            page.get_by_text("Use this router").click()
+            expect(page.locator("form[data-action=model] select")).to_have_value("two")
+            assert state["model"] == "two"
             page.get_by_label("Requests per device").fill("99")
             page.get_by_text("Save request limit", exact=True).click()
             expect(page.locator("#status")).to_have_text("Saved")

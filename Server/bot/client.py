@@ -222,7 +222,15 @@ class Gateway:
         pending_devs = len([d for d in devices if d.get("status") in ("pending", "waiting")])
         revoked_devs = len([d for d in devices if d.get("status") in ("revoked", "banned")])
 
-        r_health = self.router_health(st.get("upstream"))
+        if st.get("providerBase"):
+            import time
+            start = time.monotonic()
+            live = self.models(True)
+            r_health = {"ok": live["ok"], "url": st["providerBase"], "models": live["models"],
+                        "latency_ms": round((time.monotonic() - start) * 1000), "is_repo_router": True,
+                        "active_providers": int(live["ok"]), "total_providers": 1}
+        else:
+            r_health = self.router_health(st.get("upstream"))
 
         checks: list[dict[str, Any]] = [
             {
@@ -289,6 +297,12 @@ class Gateway:
 
     def set_dump_quota(self, value: int) -> dict[str, Any]:
         return self._call("POST", "/admin/dump-quota", {"dumpQuota": value})
+
+    def preview_provider(self, base, key):
+        return self._call("POST", "/admin/provider/preview", {"base": base, "key": key})
+
+    def apply_provider(self, ticket, model):
+        return self._call("POST", "/admin/provider/apply", {"ticket": ticket, "model": model})
 
     def admin_state(self) -> dict[str, Any]:
         return self._call("GET", "/admin/state")

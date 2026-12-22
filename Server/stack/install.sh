@@ -525,7 +525,7 @@ start_services() {
     else
       note "the router did not answer on 127.0.0.1:${MSE_PORT} after 15 s"
       note "look at it with:  journalctl -u mse-router -n 40 --no-pager"
-      note "restart it with:  sudo mse  ->  Service Control  ->  Restart mse-router"
+      note "restart it with:  sudo mse  ->  Doctor  ->  Service Control  ->  Restart mse-router"
     fi
   fi
   run systemctl enable mse-watchdog.timer >/dev/null 2>&1 || true
@@ -719,7 +719,7 @@ if [ "$DRY" = 0 ] && [ "$WITH_BOT" = 1 ] && have systemctl; then
   if valid_token "$(env_get MSE_BOT_TOKEN)" && valid_owner "$(env_get MSE_OWNER_ID)" &&
      valid_owner "$(env_get MSE_API_ID)" && valid_hash "$(env_get MSE_API_HASH)"; then
     systemctl enable mse-bot.service >/dev/null 2>&1 || true
-    systemctl restart mse-bot.service || note "Open mse and check Service Control"
+    systemctl restart mse-bot.service || note "Open mse and check Doctor > Service Control"
   else
     note "Open mse to finish Telegram setup."
   fi

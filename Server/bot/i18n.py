@@ -1,4 +1,6 @@
 EN = {
+    "provider_failed": "Could not load models. Check the public HTTPS base URL and API key.",
+    "provider_expired": "Could not save this connection. Load the models again.",
     "invalid_dump": "invalid dump id",
     "unexpected": "the gateway answered in an unexpected format",
     "unnamed": "unnamed",

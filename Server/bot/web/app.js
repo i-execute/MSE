@@ -11,11 +11,12 @@ const pages = [
     t.access,
     'M16 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4q6 3 0 7M18 14q4 1 4 7',
   ],
-  [t.models, 'M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5'],
+  [t.gateway, 'M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5'],
   [t.journal, 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h3'],
   [t.system, 'M3 6h9m4 0h5M3 12h3m4 0h11M3 18h11m4 0h3M12 4h4v4h-4zM6 10h4v4H6zM14 16h4v4h-4z'],
 ]
 let state,
+  stateAt = 0,
   busy = false,
   page = 0
 const esc = (v) =>
@@ -54,10 +55,12 @@ async function request(action, args = {}) {
   await call({ id, action, args, auth: tg.initData })
   const deadline = Date.now() + 150000
   const parts = []
+  let delay = 140
   while (Date.now() < deadline) {
     const result = await call({ id, part: parts.length })
     if (result.waiting) {
-      await new Promise(resolve => setTimeout(resolve, 850))
+      await new Promise(resolve => setTimeout(resolve, delay))
+      delay = Math.min(750, delay + 100)
       continue
     }
     parts.push(result.chunk)
@@ -110,15 +113,20 @@ function access() {
     <h2>${t.permissions}</h2>${state.allow.map((a) => `<div class="row line"><div>${esc(a.name)} · ${esc(a.moodleId)}</div>${button(t.remove, 'disallow', { id: String(a.moodleId) }, 'danger', t.removePrompt + a.moodleId + '?')}</div>`).join('') || empty(t.empty)}`
 }
 
+const modelPicker = (items, current, name) =>
+  `<label>${name === 'model' ? t.pickModelLabel : t.currentModel}<select required name="${name}">${items.map(id =>
+    `<option value="${esc(id)}" ${id === current ? 'selected' : ''}>${esc(id)}</option>`).join('')}</select></label>`
+
 function models() {
+  const connection = field('base', t.baseUrl, state.providerBase, 'url')
+    .replace('<input', '<input placeholder="https://api.openai.com/v1" autocapitalize="none"') +
+    field('key', t.apiKey, '', 'password')
   return (
-    form(
-      'model',
-      field('value', t.currentModel, state.model).replace('<input', '<input list="models"') +
-        `<datalist id="models">${state.models.map((m) => `<option value="${esc(m)}"></option>`).join('')}</datalist>`,
-      t.apply,
-    ) +
-    `<div class="tools">${button(t.refreshModels, 'models')}${button(t.testModel, 'test')}</div><h2>${t.limits}</h2><small>${t.limitsHint}</small>` +
+    `<h2>${t.routers}</h2><article><b>${t.openai}</b><small>${esc(state.providerBase || t.localBackend)}</small>
+    <details ${state.providerBase ? '' : 'open'}><summary>${t.configure}</summary>
+    <section id="provider">${form('previewProvider', connection, t.loadModels)}</section></details></article>` +
+    '<section id="active-model">' + form('model', modelPicker([...new Set([state.model, ...state.models].filter(Boolean))], state.model, 'value'), t.apply) +
+    `<div class="tools">${button(t.refreshModels, 'models')}${button(t.testModel, 'test')}</div></section><h2>${t.limits}</h2><small>${t.limitsHint}</small>` +
     form('quota', field('value', t.requestsPerDevice, state.quota, 'number'), t.saveQuota) +
     form(
       'dumpQuota',
@@ -194,9 +202,10 @@ async function system() {
     <h2>${t.update}</h2>${button(t.updateMse, 'update', {}, 'danger', t.updatePrompt)}`
 }
 
-async function render() {
-  if (page !== 4) {
+async function render(force = true) {
+  if (page !== 4 && (force || !state || state.gatewayOffline || Date.now() - stateAt > 15000)) {
     state = await request('state')
+    stateAt = Date.now()
     if (state.gatewayOffline) page = 4
   }
   const content = await [overview, access, models, journal, system][page]()
@@ -235,6 +244,10 @@ async function run(fn) {
 }
 
 async function act(action, args) {
+  if (action === 'cancelProvider') {
+    await render(false)
+    return
+  }
   if (action === 'export') {
     const items = []
     for (const { id } of (await request('dumps')).dumps) items.push((await request('dump', { id })).dump)
@@ -248,6 +261,14 @@ async function act(action, args) {
     return t.exported
   }
   const data = await request(action, args)
+  if (action === 'previewProvider') {
+    document.querySelector('#active-model').hidden = true
+    document.querySelector('#provider').innerHTML = line(t.baseUrl, data.base) +
+      form('applyProvider', `<input type="hidden" name="ticket" value="${esc(data.ticket)}">` +
+        modelPicker(data.models, state.model, 'model'), t.useRouter) +
+      button(t.cancel, 'cancelProvider')
+    return t.pickModel
+  }
   if (['log', 'dump', 'diagnostics', 'ping', 'test', 'tunnel'].includes(action)) {
     const out = document.querySelector('#output')
     out.innerHTML = data.checks
@@ -261,8 +282,13 @@ async function act(action, args) {
     window.scrollTo(0, 0)
     return data.ok === false ? t.failed : t.complete
   }
+  stateAt = 0
   if (data.queued) return t.queued
-  await render()
+  if (data.dashboardState) {
+    state = data.dashboardState
+    stateAt = Date.now()
+  }
+  await render(!data.dashboardState)
   return data.ok === false ? t.refreshError : t.saved
 }
 
@@ -275,7 +301,7 @@ document.addEventListener('click', async (e) => {
       const previous = page
       page = Number(b.dataset.page)
       try {
-        await render()
+        await render(false)
       } catch (error) {
         page = previous
         throw error
@@ -296,6 +322,7 @@ main.addEventListener('submit', (e) => {
   e.preventDefault()
   const f = e.target
   const args = Object.fromEntries(new FormData(f))
+  if (f.dataset.action === 'previewProvider') f.elements.key.value = ''
   if (f.dataset.id) args.id = f.dataset.id
   run(() => act(f.dataset.action, args))
 })
