@@ -107,7 +107,16 @@ async def integration(data):
         assert (await request.json())["messages"][0]["content"] == "Ping"
         return web.json_response({"choices": [{"message": {"content": "Pong"}}]})
 
+    replies = []
+
+    async def limited(request):
+        replies.append(await request.json())
+        if len(replies) <= 3:
+            return web.json_response({"parameters": {"retry_after": 7}}, status=429)
+        return web.json_response({"ok": True, "result": {"result": True}})
+
     backend = web.Application()
+    backend.router.add_post("/limited", limited)
     backend.router.add_post("/v1/chat/completions", upstream)
     backend.router.add_get("/v1/models", lambda request: web.json_response({"data": [{"id": "sample"}]}))
     server = web.AppRunner(backend)
@@ -132,6 +141,12 @@ async def integration(data):
                                admin_url=f"http://127.0.0.1:{private}", admin_token="fixture-admin")
         async with ClientSession() as session:
             relay = Relay(keys, session)
+            relay.url = f"http://127.0.0.1:{server.addresses[0][1]}/limited"
+            with patch("bot.relay.asyncio.sleep", new_callable=AsyncMock) as sleep:
+                assert await relay.exchange({"reply": {"chunk": "fixture"}})
+                assert [c.args for c in sleep.await_args_list] == [(7.5,)] * 3
+            assert len(replies) == 4 and all(body == replies[0] for body in replies)
+            assert relay.throttled_until > time.monotonic()
             for path in ("/MSE/index.html", "/MSE/app.js", "/miniapp", "/admin/state"):
                 async with session.get(url + path, headers={"x-admin-token": "fixture-admin"}) as response:
                     assert response.status == 404

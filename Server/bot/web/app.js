@@ -53,14 +53,18 @@ function call(payload) {
 async function request(action, args = {}) {
   const id = crypto.randomUUID().replaceAll('-', '')
   await call({ id, action, args, auth: tg.initData })
-  const deadline = Date.now() + 150000
+  const started = Date.now()
+  const deadline = started + (action === 'state' ? 45000 : 150000)
   const parts = []
   let delay = 140
   while (Date.now() < deadline) {
     const result = await call({ id, part: parts.length })
     if (result.waiting) {
+      if (action === 'state' && Date.now() - started > 3000) {
+        statusLine.textContent = t.waiting + Math.floor((Date.now() - started) / 1000) + t.seconds
+      }
       await new Promise(resolve => setTimeout(resolve, delay))
-      delay = Math.min(750, delay + 100)
+      delay = Math.min(1500, delay + 200)
       continue
     }
     parts.push(result.chunk)

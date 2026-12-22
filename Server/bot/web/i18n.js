@@ -92,6 +92,8 @@ const t = Object.freeze({
   "replace": "Replace",
   "updateMse": "Update MSE",
   "updatePrompt": "Run the installer and restart services?",
+  "waiting": "Waiting for the gateway · ",
+  "seconds": " s",
   "loading": "Loading…",
   "updated": "Updated at ",
   "exported": "Export ready",
