@@ -2,7 +2,7 @@
 
 A3: the state (devices, allow list, log) must survive a restart, and the data directory must be one place that the
     router makes itself — the "state not saved: ENOENT mkdir /opt/mse/data" line must never appear again.
-A4: the goygram vault must be in the data directory, not in the code directory, and it must survive an update
+A4: the Telethon vault must be in the data directory, not in the code directory, and it must survive an update
     (an update wipes the code tree, it must not touch the data tree).
 
     python3 tests/state_persistence.py
@@ -159,22 +159,22 @@ def main() -> int:
     router.stop()
 
     print("\n== A4: the vault lives in the data directory, and an update does not take it away")
-    vault = data / "mse-bot.vault"
-    vault.write_text('{"note": "stand-in for the goygram session vault"}', encoding="utf-8")
+    vault = data / "mse-bot-123.session"
+    vault.write_text('{"note": "stand-in for the Telethon session vault"}', encoding="utf-8")
     os.chmod(vault, 0o600)
     env_vault = subprocess.run(
         ["node", "-e", "process.env.MSE_DATA_DIR=%r; const p=require(%r); " % (str(data), str(ROUTER))],
         capture_output=True, text=True)
     del env_vault                                                                        
-    check((data / "mse-bot.vault").is_file(), "the vault is in the data directory")
-    check(not (code / "mse-bot.vault").exists(), "there is no vault in the code directory")
+    check((data / "mse-bot-123.session").is_file(), "the vault is in the data directory")
+    check(not (code / "mse-bot-123.session").exists(), "there is no vault in the code directory")
 
     for item in code.iterdir():
         if item.is_file():
             item.unlink()
     shutil.rmtree(code, ignore_errors=True)
     code.mkdir()
-    check((data / "mse-bot.vault").is_file(), "an update (code wiped) keeps the vault")
+    check((data / "mse-bot-123.session").is_file(), "an update (code wiped) keeps the vault")
     check((data / "state.json").is_file(), "an update keeps the state")
 
     shutil.copy2(ROUTER, code / "mse-router.js")

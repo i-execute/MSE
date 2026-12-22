@@ -1,4 +1,3 @@
-import asyncio
 import http.server
 import json
 import socket
@@ -6,18 +5,11 @@ import sys
 import threading
 from pathlib import Path
 from typing import Any
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import Server.bot.commands as commands
-import Server.bot.main as bot_main
-import Server.bot.screens as screens
 from Server.bot.client import Gateway
-from Server.bot.main import Bot
-
-
 def get_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -68,7 +60,7 @@ class MockGatewayAndRouterHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
 
     def do_POST(self) -> None:
-        if self.path == "/v1/chat/completions":
+        if self.path == "/admin/test-model":
             resp = {
                 "id": "chatcmpl-test",
                 "object": "chat.completion",
@@ -120,25 +112,6 @@ class MockRouterHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
 
 
-def test_commands_registry():
-    assert commands.canonical("diag") == "diag"
-    assert commands.canonical("diagnostics") == "diag"
-    assert commands.canonical("check") == "diag"
-    assert commands.canonical("health") == "diag"
-    assert commands.canonical("router") == "router"
-    assert commands.canonical("upstream") == "router"
-    assert commands.canonical("rotator") == "router"
-    assert commands.canonical("ai") == "router"
-    assert commands.canonical("ping") == "ping"
-    assert commands.canonical("test") == "ping"
-    assert commands.canonical("latency") == "ping"
-
-    cmd_names = [c.name for c in commands.COMMANDS]
-    assert "diag" in cmd_names
-    assert "router" in cmd_names
-    assert "ping" in cmd_names
-
-
 def test_gateway_and_router_diagnostics():
     gw_port = get_free_port()
     r_port = get_free_port()
@@ -172,21 +145,10 @@ def test_gateway_and_router_diagnostics():
         assert diag["router"]["ok"] is True
         assert len(diag["checks"]) == 5
 
-        comp = gw.test_completion(prompt="Ping test")
+        comp = gw.test_completion()
         assert comp["ok"] is True
         assert comp["reply"] == "Pong!"
 
-        diag_scr = screens.diag_screen(diag)
-        rendered_diag = diag_scr.to_html()
-        assert "ALL SYSTEMS OPERATIONAL" in rendered_diag
-        assert "Gateway" in rendered_diag
-        assert "AI Router" in rendered_diag
-
-        r_scr = screens.router_screen(r_health)
-        rendered_r = r_scr.to_html()
-        assert "AI Router Online" in rendered_r
-        assert "openai-1" in rendered_r
-        assert "claude-1" in rendered_r
     finally:
         gw_srv.shutdown()
         gw_srv.server_close()
@@ -214,72 +176,9 @@ def test_diagnostics_when_router_offline():
         assert diag["verdict"] == "CRITICAL"
         assert diag["router"]["ok"] is False
 
-        diag_scr = screens.diag_screen(diag)
-        rendered = diag_scr.to_html()
-        assert "CRITICAL ISSUES" in rendered
     finally:
         gw_srv.shutdown()
         gw_srv.server_close()
-
-
-@pytest.mark.anyio
-async def test_bot_dispatch_diag_and_router():
-    gw_port = get_free_port()
-    r_port = get_free_port()
-
-    gw_srv = http.server.HTTPServer(("127.0.0.1", gw_port), MockGatewayAndRouterHandler)
-    gw_srv.router_port = r_port
-    threading.Thread(target=gw_srv.serve_forever, daemon=True).start()
-
-    r_srv = http.server.HTTPServer(("127.0.0.1", r_port), MockRouterHandler)
-    threading.Thread(target=r_srv.serve_forever, daemon=True).start()
-
-    bot_main.OWNER_ID = 123456
-
-    sent_messages: list[tuple[int, str]] = []
-
-    def mock_sink(mid: int, text: str) -> None:
-        sent_messages.append((mid, text))
-
-    bot = Bot()
-    bot.gw = Gateway(f"http://127.0.0.1:{gw_port}", "test-token")
-    bot.sink = mock_sink
-
-    async def mock_toast(evt: object, msg: str, alert: bool = False) -> None:
-        pass
-
-    bot.toast = mock_toast
-
-    class MockEvent:
-        def __init__(self, text: str = "", data: str = "", from_id: int = 123456, chat_id: int = 123456):
-            self.text = text
-            self.data = data
-            self.from_id = from_id
-            self.chat_id = chat_id
-            self.id = 1
-            self.msg_id = 1
-
-    try:
-        await bot.on_message(MockEvent(text="/diag"))
-        assert len(sent_messages) >= 1
-        assert "System Diagnostics" in sent_messages[-1][1]
-
-        await bot.on_message(MockEvent(text="/router"))
-        assert "AI Router Status" in sent_messages[-1][1]
-
-        await bot.on_message(MockEvent(text="/ping"))
-        assert any("Ping Latency Benchmark" in m[1] for m in sent_messages)
-
-        await bot.on_callback(MockEvent(data="diag:show"))
-        assert "System Diagnostics" in sent_messages[-1][1]
-
-        await bot.on_callback(MockEvent(data="router:show"))
-        assert "AI Router Status" in sent_messages[-1][1]
-    finally:
-        gw_srv.shutdown()
-        gw_srv.server_close()
-        r_srv.shutdown()
-        r_srv.server_close()
 
 
 def test_setup_tui_diagnostics_and_cli():

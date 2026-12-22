@@ -41,11 +41,6 @@ const here = __dirname;
 
 const DATA_DIR = path.resolve(process.env.MSE_DATA_DIR || process.env.MSE_STATE_DIR || path.join(require('os').homedir(), '.local', 'share', 'mse'));
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
-const VAULT_FILE = path.join(DATA_DIR, 'default.vault');
-
-
-process.env.GOYGRAM_VAULT = process.env.GOYGRAM_VAULT || VAULT_FILE;
-process.env.MSE_BOT_VAULT = process.env.MSE_BOT_VAULT || VAULT_FILE;
 const PORT = Number(process.env.MSE_PORT);
 const HOST = process.env.MSE_HOST || '127.0.0.1';
 const VERSION = '2.19.1';
@@ -1430,6 +1425,14 @@ async function handleAgent(req, res, rec) {
 async function handleAdmin(req, res, url) {
   if (!isAdmin(req)) return oaiError(req, res, 401, 'admin token required', 'admin_denied');
   
+  if (url.pathname === '/admin/test-model' && req.method === 'POST') {
+    const result = await upstreamJson('POST', '/v1/chat/completions', {
+      model: CFG.model || CFG.models[0], messages: [{ role: 'user', content: 'Ping' }], max_tokens: 10
+    });
+    const answer = parseJson(result.text || '')?.choices?.[0]?.message?.content;
+    if (!answer) return oaiError(req, res, 502, 'model test failed', 'test_failed');
+    return send(req, res, 200, { choices: [{ message: { content: String(answer).slice(0, 500) } }] });
+  }
   if (url.pathname === '/admin/applications' && req.method === 'GET') {
     const take = url.searchParams.get('take') === '1';
     const items = Array.isArray(state.applications) ? state.applications.slice() : [];
@@ -1619,6 +1622,24 @@ async function handleAdmin(req, res, url) {
 
 
 const handler = async (req, res) => {
+  if (req.url === '/miniapp') {
+    if (!['OPTIONS', 'POST'].includes(req.method)) return send(req, res, 405, {});
+    const upstream = http.request({
+      socketPath: path.join(DATA_DIR, 'miniapp.sock'), path: '/miniapp', method: req.method,
+      headers: { origin: req.headers.origin || '', 'content-type': 'application/json' },
+      timeout: 135000
+    }, response => {
+      res.writeHead(response.statusCode, response.headers);
+      response.pipe(res);
+    });
+    upstream.on('timeout', () => upstream.destroy());
+    upstream.on('error', () => {
+      if (!res.headersSent) send(req, res, 503, {});
+      else res.destroy();
+    });
+    req.on('aborted', () => upstream.destroy());
+    return req.pipe(upstream);
+  }
   cors(req, res);
   const url = new URL(req.url, 'http://' + (req.headers.host || 'localhost'));
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }

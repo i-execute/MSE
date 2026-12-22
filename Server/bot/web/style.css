@@ -1,0 +1,275 @@
+:root {
+  color-scheme: dark;
+  --bg: #101317;
+  --ink: #f3f5ef;
+  --soft: #a4aeb9;
+  --line: #30373d;
+  --surface: #1a2026;
+  --lime: #c0f67c;
+  --red: #ffa59a;
+  font:
+    16px/1.45 -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: auto;
+  max-width: 760px;
+  padding: calc(16px + env(safe-area-inset-top)) 18px calc(110px + env(safe-area-inset-bottom));
+  overflow-wrap: anywhere;
+}
+header,
+footer,
+.row,
+header b,
+nav:not([hidden]),
+.tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+header b {
+  font-size: 20px;
+  letter-spacing: 1px;
+}
+header svg,
+.good {
+  color: var(--lime);
+}
+h1 {
+  font-size: 32px;
+  letter-spacing: -1.3px;
+  margin: 18px 0;
+}
+h2 {
+  font-size: 19px;
+  letter-spacing: -0.4px;
+  margin: 26px 0 12px;
+}
+p {
+  margin: 6px 0;
+}
+small,
+label,
+time,
+#status {
+  font-size: 13px;
+  color: var(--soft);
+}
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 10px 13px;
+  background: var(--surface);
+  max-width: 100%;
+}
+button {
+  font-size: 14px;
+  cursor: pointer;
+  font-weight: 600;
+  touch-action: manipulation;
+}
+button:hover,
+button:focus-visible,
+input:focus,
+select:focus {
+  border-color: var(--lime);
+}
+button:active {
+  transform: scale(0.97);
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.primary {
+  color: #15200f;
+  background: var(--lime);
+  border-color: transparent;
+}
+.danger,
+.error,
+#status.error {
+  color: var(--red);
+}
+#status {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg);
+  padding: 9px 0;
+  min-height: 32px;
+}
+#status.error {
+  border-bottom: 1px solid currentColor;
+}
+nav {
+  position: fixed;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(100%, 760px);
+  padding: 9px 4px calc(9px + env(safe-area-inset-bottom));
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+  z-index: 3;
+}
+nav:not([hidden]) {
+  gap: 0;
+}
+nav button {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  flex: 1;
+  background: none;
+  border: 0;
+  color: var(--soft);
+  font-size: 11px;
+  padding: 5px 1px;
+}
+nav svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+nav [aria-current='true'] {
+  color: var(--lime);
+}
+.hero {
+  background: var(--lime);
+  color: #182114;
+  padding: 21px;
+  border-radius: 20px;
+}
+.hero small {
+  color: #39482b;
+}
+.hero strong {
+  display: block;
+  font:
+    600 52px/1.2 ui-monospace,
+    monospace;
+  letter-spacing: -3px;
+  margin: 6px 0 18px;
+}
+.hero .row {
+  align-items: flex-start;
+}
+.hero .row b {
+  font-size: 22px;
+  display: block;
+}
+.meter {
+  display: flex;
+  height: 12px;
+  gap: 3px;
+  margin-bottom: 15px;
+}
+.meter i {
+  background: #24341a;
+  border-radius: 2px;
+  min-width: 3px;
+}
+.meter i:nth-child(2) {
+  background: #769848;
+}
+.meter i:last-child {
+  background: #a3cf6c;
+}
+article,
+.row.line,
+details {
+  padding: 15px 0;
+  border-bottom: 1px solid var(--line);
+}
+.row > div {
+  min-width: 0;
+}
+article small,
+label {
+  display: block;
+}
+.tools {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  margin: 12px 0 4px;
+  gap: 7px;
+}
+label {
+  margin-top: 13px;
+}
+input,
+select {
+  font-size: 16px;
+  width: 100%;
+  margin-top: 5px;
+  color: var(--ink);
+}
+form > button {
+  margin-top: 12px;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--surface);
+  padding: 14px;
+  border-radius: 12px;
+  font:
+    13px/1.6 ui-monospace,
+    monospace;
+  max-height: 58vh;
+  overflow: auto;
+}
+summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+dialog {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: inherit;
+  border-radius: 20px;
+  width: min(92%, 400px);
+  padding: 22px;
+}
+dialog h2 {
+  margin-top: 0;
+}
+dialog::backdrop {
+  background: #000a;
+}
+footer {
+  margin-top: 22px;
+}
+.empty {
+  padding: 18px 0;
+  color: var(--soft);
+}
+@media (min-width: 620px) {
+  .hero {
+    padding: 30px;
+  }
+  .hero strong {
+    font-size: 66px;
+  }
+  nav button {
+    font-size: 13px;
+  }
+}

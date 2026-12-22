@@ -35,15 +35,7 @@ ts() {
 }
 
 cmd_notify_bot() {
-  local msg="$1"
-  local token owner
-  token="$(env_get MSE_BOT_TOKEN)"
-  owner="$(env_get MSE_OWNER_ID)"
-  if [ -n "$token" ] && [ -n "$owner" ] && have curl; then
-    curl -4 -fsS -X POST "https://api.telegram.org/bot${token}/sendMessage" \
-      -d "chat_id=${owner}" \
-      --data-urlencode "text=${msg}" >/dev/null 2>&1 || true
-  fi
+  (umask 077; printf '%s\n' "$1" > "$STATE_DIR/tunnel-notice")
 }
 
 cmd_notify_url_change() {
@@ -78,7 +70,7 @@ print(1)
 PY
 )"
   if [ "$should_notify" = "1" ]; then
-    cmd_notify_bot "Gateway URL updated (Cloudflare Quick Tunnel — temporary):
+    cmd_notify_bot "Gateway URL updated (Cloudflare Quick Tunnel, temporary):
 $url"
   fi
 }
@@ -545,7 +537,7 @@ PY
 
 cmd_wait() {
   local timeout=60 quiet=0
-  while [ $
+  while [ $# -gt 0 ]; do
     case "$1" in
       --timeout) timeout="$2"; shift 2 ;;
       --quiet) quiet=1; shift ;;
@@ -622,7 +614,7 @@ log_to_router() {
 
 cmd_watchdog() {
   local once=0 interval=60
-  while [ $
+  while [ $# -gt 0 ]; do
     case "$1" in
       --once) once=1; shift ;;
       --interval) interval="$2"; shift 2 ;;
@@ -736,7 +728,7 @@ PY
 
 cmd_doctor() {
   local json=0 log_file="${MSE_DOCTOR_LOG:-}"
-  while [ $
+  while [ $# -gt 0 ]; do
     case "$1" in
       --json) json=1; shift ;;
       --log-file) log_file="$2"; shift 2 ;;

@@ -276,7 +276,7 @@ function pick() {
 pick();
 NODE
 }
-valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (( 10
+valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
 
 find_existing_ports() {
   local p_router="" p_upstream=""
@@ -361,6 +361,7 @@ MSE_TAILSCALE_KEY=${MSE_TAILSCALE_KEY:-}
 MSE_TAILSCALE_HOSTNAME=${MSE_TAILSCALE_HOSTNAME:-mse-gateway}
 MSE_TAILSCALE_TAGS=
 MSE_BOT_TOKEN=${MSE_BOT_TOKEN:-}
+MSE_TGCLOUD_TOKEN=${MSE_TGCLOUD_TOKEN:-}
 MSE_OWNER_ID=${MSE_OWNER_ID:-}
 MSE_API_ID=${MSE_API_ID:-}
 MSE_API_HASH=${MSE_API_HASH:-}
@@ -375,7 +376,7 @@ ENV
 merge_env_from_environment() {
   if [ "$DRY" = "1" ]; then return 0; fi
   [ -f "$ENV_FILE" ] || return 0
-  for key in MSE_BOT_TOKEN MSE_OWNER_ID MSE_OWNER_USERNAME MSE_API_ID MSE_API_HASH MSE_TAILSCALE_KEY MSE_MODEL MSE_DAILY_QUOTA MSE_UPSTREAM_PORT MSE_PORT MSE_EMOJI AI_PROXY; do
+  for key in MSE_BOT_TOKEN MSE_TGCLOUD_TOKEN MSE_OWNER_ID MSE_OWNER_USERNAME MSE_API_ID MSE_API_HASH MSE_TAILSCALE_KEY MSE_MODEL MSE_DAILY_QUOTA MSE_UPSTREAM_PORT MSE_PORT MSE_EMOJI AI_PROXY; do
     val="${!key:-}"
     [ -n "$val" ] || continue
     [ "$(env_get "$key")" = "$val" ] && continue
@@ -390,9 +391,10 @@ setup_bot_env() {
     [ -x "$PREFIX/venv/bin/python" ] || run "$PY_BIN" -m venv "$PREFIX/venv"
     if [ "$DRY" = "0" ]; then
       "$PREFIX/venv/bin/pip" install --quiet --upgrade pip >/dev/null 2>&1 || true
-      say "  bot:       installing goygram"
-      "$PREFIX/venv/bin/pip" install --quiet goygram || note "goygram did not install: the bot will not start, everything else works"
+      say "  bot:       installing Telethon and aiohttp"
+      "$PREFIX/venv/bin/pip" install --quiet -r "$PREFIX/bot/requirements.txt" || die "could not install Telethon dependencies"
     fi
+    have npx || pkg_install npm || note "Install npm for mse miniapp"
     say "  bot:       venv $PREFIX/venv"
   else
     say "  bot:       system python"
@@ -414,7 +416,6 @@ EnvironmentFile=$ENV_FILE
 Environment=HOME=$STATE_DIR
 Environment=MSE_DATA_DIR=$STATE_DIR
 Environment=MSE_STATE_DIR=$STATE_DIR
-Environment=GOYGRAM_VAULT=$STATE_DIR/default.vault
 WorkingDirectory=$PREFIX
 ExecStart=$NODE_BIN $PREFIX/mse-router.js
 Restart=always
@@ -430,9 +431,11 @@ StandardError=journal
 [Install]
 WantedBy=multi-user.target
 UNIT
+  local BOT_PYTHON="$PREFIX/venv/bin/python"
+  [ "$WITH_VENV" = "1" ] || BOT_PYTHON="${PY_BIN:-/usr/bin/python3}"
   cat > $UNIT_DIR/mse-bot.service <<UNIT
 [Unit]
-Description=MSE telegram control panel (goygram)
+Description=MSE telegram control panel (Telethon)
 After=network-online.target mse-router.service
 Wants=network-online.target mse-router.service
 
@@ -442,12 +445,12 @@ EnvironmentFile=$ENV_FILE
 Environment=HOME=$STATE_DIR
 Environment=MSE_DATA_DIR=$STATE_DIR
 Environment=MSE_STATE_DIR=$STATE_DIR
-Environment=GOYGRAM_VAULT=$STATE_DIR/default.vault
 Environment=MSE_ENV_FILE=$ENV_FILE
+Environment=MSE_INSTALL_SCRIPT=$PREFIX/stack/install.sh
 Environment=MSE_TUNNEL_SCRIPT=$BIN_DIR/mse-tunnel.sh
 Environment=PYTHONPATH=$PREFIX
 WorkingDirectory=$STATE_DIR
-ExecStart=$PREFIX/venv/bin/python -m bot.main
+ExecStart=${BOT_PYTHON} -m bot.main
 Restart=always
 RestartSec=5
 UMask=0077
@@ -524,14 +527,13 @@ start_services() {
       note "restart it with:  sudo mse  ->  Service Control  ->  Restart mse-router"
     fi
   fi
-  if [ "$WITH_BOT" = "1" ] && [ -n "$(env_get MSE_BOT_TOKEN)" ]; then
+  if [ "$WITH_BOT" = "1" ] && [ -n "$(env_get MSE_BOT_TOKEN)" ] && [ -n "$(env_get MSE_TGCLOUD_TOKEN)" ] && [ -n "$(env_get MSE_API_ID)" ] && [ -n "$(env_get MSE_API_HASH)" ]; then
     run systemctl enable mse-bot.service >/dev/null 2>&1 || true
     run systemctl restart mse-bot.service || note "mse-bot did not start: journalctl -u mse-bot -n 40"
     say "  bot:       mse-bot.service is running"
   elif [ "$WITH_BOT" = "1" ]; then
-    note "the bot was NOT started: it has no token, and the token is required."
-    note "one step to fix it:  MSE_BOT_TOKEN=1234567890:AAH... bash $PREFIX/stack/install.sh --update --yes"
-    note "or from the panel:   sudo mse  ->  Keys  ->  bot token"
+    run systemctl disable --now mse-bot.service >/dev/null 2>&1 || true
+    note "Configure Telethon and publish Telegram Mini App with sudo mse miniapp"
   fi
   run systemctl enable mse-watchdog.timer >/dev/null 2>&1 || true
   run systemctl restart mse-watchdog.timer >/dev/null 2>&1 || true

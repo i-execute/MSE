@@ -42,33 +42,11 @@ DEFAULT_PREFIX = "/opt/mse"
 DEFAULT_STATE = "/var/lib/mse"
 DEFAULT_ENV = "/etc/mse/mse.env"
 MAX_WIDTH = 90
-INLINE_WARN_TEXT = "THE BOT IS ALIVE, BUT INLINE MODE IS OFF IN BOTFATHER"
-
-
-def probe_bot_inline(token: str, timeout: float = 5.0) -> tuple[bool, bool | None, str]:
-    tok = str(token or "").strip()
-    if not tok or ":" not in tok or "dry-run-sample" in tok:
-        return False, None, ""
-    url = "https://api.telegram.org/bot%s/getMe" % tok
-    req = urllib.request.Request(url, headers={"User-Agent": "mse-setup/2"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read(32768).decode("utf-8", "replace"))
-    except Exception:
-        return False, None, ""
-    if not isinstance(payload, dict) or not payload.get("ok"):
-        return False, None, ""
-    result = payload.get("result")
-    if not isinstance(result, dict):
-        return True, None, ""
-    uname = str(result.get("username") or "")
-    supports = result.get("supports_inline_queries")
-    return True, (bool(supports) if isinstance(supports, bool) else None), uname
 MIN_WIDTH = 44
 ESC_TIMEOUT = 0.15
 SEQ_TIMEOUT = 0.25
 CRLF_TIMEOUT = 0.015
-SECRET_ENV = ("BOT_TOKEN", "API_HASH", "TAILSCALE_KEY")
+SECRET_ENV = ("TGCLOUD_TOKEN", "BOT_TOKEN", "API_HASH", "TAILSCALE_KEY")
 TOKEN_RE = re.compile(r"^[0-9]{5,}:[A-Za-z0-9_-]{30,}$")
 HASH_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 TSKEY_RE = re.compile(r"^tskey-(?:auth|client|api)-[A-Za-z0-9_-]{10,}$")
@@ -359,7 +337,7 @@ def mask_secret(name: str, value: str) -> str:
     text = str(value or "")
     if not text:
         return ""
-    if name in ("BOT_TOKEN",):
+    if name in ("BOT_TOKEN", "TGCLOUD_TOKEN"):
         head = text.split(":", 1)[0]
         return head + ":" + "*" * 6
     if name in SECRET_ENV:
@@ -1137,7 +1115,11 @@ class Field:
     def check(self) -> str:
         if self.name == "BOT_TOKEN" and self.value and not TOKEN_RE.match(self.value):
             return "must look like 123456:ABC-DEF"
-        if self.name == "OWNER_ID" and self.value and not (self.value.lstrip("-").isdigit()):
+        if self.name == "TGCLOUD_TOKEN" and self.value and not re.fullmatch(r"app[0-9]+:[A-Za-z0-9_-]+", self.value):
+            return "expected app<id>:<secret>"
+        if self.name == "API_HASH" and self.value and not HASH_RE.fullmatch(self.value):
+            return "expected 32 hexadecimal characters"
+        if self.name in ("OWNER_ID", "API_ID") and self.value and not re.fullmatch(r"[1-9][0-9]{0,18}", self.value):
             return "must be a numeric Telegram user id"
         if self.name == "TAILSCALE_KEY" and self.value and not TSKEY_RE.match(self.value):
             return "must look like tskey-auth-... or tskey-client-..."
@@ -1172,7 +1154,7 @@ class FieldEditor:
         if not self.draft:
             return paint("_", theme.accent, theme.bold)
         if field.secret:
-            visible = self.draft[:6] + ("*" * max(0, len(self.draft) - 6))
+            visible = "*" * len(self.draft)
             return paint(visible, theme.accent) + paint("_", theme.bright)
         return paint(self.draft, theme.accent) + paint("_", theme.bright)
 
@@ -1737,6 +1719,7 @@ class Setup:
                 RadioOption("install", "Install / Self-Heal", "Install or repair the stack: code, venv, systemd services", "repair" if installed else "install"),
                 RadioOption("service", "Service Control", "Start, stop, restart services and view journal logs", "control"),
                 RadioOption("settings", "Settings & Credentials", "Model, daily quota, bot token, owner id, ports", "config"),
+                RadioOption("miniapp", "Telegram Mini App", "Set owner ID and Serverless token, publish dashboard", "deploy"),
                 RadioOption("uninstall", "Uninstall MSE", "Remove services, binaries, and optional full data wipe", "danger"),
             ],
             subtitle="Arrows to move, Space to select, Enter to run.",
@@ -2098,8 +2081,8 @@ class Setup:
             Field("UPSTREAM_PORT", "backend port", False, self.settings["UPSTREAM_PORT"], "127.0.0.1:<port> — where the AI backend lives"),
             Field("BOT_TOKEN", "bot token", True, self.contrib_or("BOT_TOKEN"), "Required. @BotFather -> /newbot (or /token); without it the bot stays off"),
             Field("OWNER_ID", "owner id", False, self.contrib_or("OWNER_ID"), "Your numeric Telegram id (the person the bot answers)"),
-            Field("API_ID", "api id", False, self.contrib_or("API_ID"), "my.telegram.org → App api_id (optional, for the MTProto transport)"),
-            Field("API_HASH", "api hash", True, self.contrib_or("API_HASH"), "my.telegram.org → App api_hash (optional, masked)"),
+            Field("API_ID", "api id", False, self.contrib_or("API_ID"), "my.telegram.org → App api_id (required for Telethon)"),
+            Field("API_HASH", "api hash", True, self.contrib_or("API_HASH"), "my.telegram.org → App api_hash (required for Telethon, masked)"),
         ]
         if not self.is_cloudflared_active():
             fields.append(Field("TAILSCALE_KEY", "tailscale key", True, self.contrib_or("TAILSCALE_KEY"), "tskey-auth-… (or empty and log in by link)"))
@@ -2160,6 +2143,40 @@ class Setup:
     def contrib_or(self, name: str) -> str:
         return self.credentials.get(name, "") or self.env.get("MSE_" + name, "")
 
+    def miniapp(self) -> int:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from bot.deploy import publish
+        fields = [
+            Field("TGCLOUD_TOKEN", "serverless token", True, self.contrib_or("TGCLOUD_TOKEN"), "Dedicated BotFather CLI token, app<id>:<secret>"),
+            Field("OWNER_ID", "owner id", False, self.contrib_or("OWNER_ID"), "Only this numeric Telegram ID can open the dashboard"),
+            Field("BOT_TOKEN", "bot token", True, self.contrib_or("BOT_TOKEN"), "BotFather token for Telethon"),
+            Field("API_ID", "api id", False, self.contrib_or("API_ID"), "my.telegram.org"),
+            Field("API_HASH", "api hash", True, self.contrib_or("API_HASH"), "my.telegram.org"),
+        ]
+        if not FieldEditor("Telegram Mini App", fields, subtitle="Enter saves credentials and deploys to Telegram Serverless", step_note="MSE").ask():
+            return 130
+        if any(not f.value.strip() or f.check() for f in fields):
+            write("All five Telegram fields are required")
+            return 2
+        updates = {"MSE_" + f.name: f.value.strip() for f in fields}
+        if self.dry_run:
+            return 0
+        write("Publishing Mini App...")
+        try:
+            url = publish(updates["MSE_TGCLOUD_TOKEN"], updates["MSE_OWNER_ID"], self.env.get("MSE_PUBLIC_URL", ""))
+            updates["MSE_MINIAPP_GATEWAY"] = self.env["MSE_PUBLIC_URL"]
+            env_write(self.stack.env_file, updates)
+            subprocess.run(["systemctl", "enable", "mse-bot"], check=True, timeout=60)
+            subprocess.run(["systemctl", "restart", "mse-bot"], check=True, timeout=60)
+        except ValueError as exc:
+            write(str(exc))
+            return 2
+        except (OSError, subprocess.SubprocessError) as exc:
+            write("Check npx, Serverless token and mse-bot.service: " + type(exc).__name__)
+            return 1
+        write("Mini App: " + url + "  Open /start in the bot.")
+        return 0
+
     def push_settings(self) -> tuple[bool, str]:
         """Some settings live in the file, some in the running router: the quota goes to it right away."""
         token = self.env.get("MSE_ADMIN_TOKEN", "")
@@ -2193,6 +2210,8 @@ class Setup:
                     pass
             except Exception as exc:                
                 return False, "quota applied; model not accepted (%s)" % type(exc).__name__
+        if not self.env.get("MSE_TGCLOUD_TOKEN"):
+            return True, "settings applied; run mse miniapp to configure Telethon"
         subprocess.run(["systemctl", "restart", "mse-bot"], capture_output=True, text=True, timeout=60)
         return True, "quota and model applied; bot restarted" if model else "quota applied; bot restarted"
 
@@ -2283,6 +2302,8 @@ class Setup:
                 return 130
             self.do_service()
             return 0
+        if action == "miniapp":
+            return self.miniapp()
         if action == "settings":
             self.ask_settings()
             return 0
@@ -2314,7 +2335,7 @@ class Setup:
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    allowed = {"--status", "--version", "--help", "-h", "--diag", "--diagnostics", "diag", "--router", "router", "--ping", "ping"}
+    allowed = {"miniapp", "--status", "--version", "--help", "-h", "--diag", "--diagnostics", "diag", "--router", "router", "--ping", "ping"}
     if [a for a in args if a not in allowed]:
         write(paint("  unknown flag: " + " ".join(a for a in args if a not in allowed), theme.bad))
         write(paint("  usage: mse [--status] [--diag] [--router] [--ping] [--version] [--help]", theme.muted))
@@ -2326,6 +2347,7 @@ def main(argv: list[str] | None = None) -> int:
         write(paint("                mse --diag      Run deep Gateway & AI Router diagnostics", theme.muted))
         write(paint("                mse --router    Run dedicated AI Router diagnostics", theme.muted))
         write(paint("                mse --ping      Measure Gateway and AI Router latency", theme.muted))
+        write(paint("                mse miniapp     Configure and publish the Telegram dashboard", theme.muted))
         write(paint("                mse --version   Show version", theme.muted))
         return 0
     setup = Setup(args)
@@ -2343,6 +2365,8 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(signal, "SIGWINCH"):
             prev_winch = signal.getsignal(signal.SIGWINCH)
             signal.signal(signal.SIGWINCH, _on_winch)
+        if "miniapp" in args:
+            return setup.miniapp()
         return setup.run()
     except KeyboardInterrupt:
         restore_terminal()

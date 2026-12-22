@@ -7,7 +7,7 @@ Validates:
 2. BUG 2: Honest stages router (starts at 'receiving response' or 'looking at image', never emits 'reasoning'
    unless upstream actually emits reasoning deltas, transitions to 'writing answer' on content delta/completion).
 3. BUG 3: Inline SVG back arrow (replaces bare Unicode '←' in head() with inline SVG chevron 14x14).
-4. BUG 4: Bot announce MTProto BOT_METHOD_INVALID fix & tunnel:show BUTTON_URL_INVALID URL fallback.
+4. BUG 4: Telethon Rich message with a Mini App button.
 5. Packaging & Verification: repacked userscript artifact mse.user.js clean of all forbidden patterns,
    version 2.19.1 verified everywhere.
 """
@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "Server"))
 
 from bot import main as bot_main
-from bot import screens, ui
+from bot.deploy import origin
 
 
 def test_versions():
@@ -205,57 +205,10 @@ def test_bug3_svg_back_arrow():
 
 
 def test_bug4_bot_announce_and_tunnel_url():
-    print("[5/6] Verifying BUG 4: Bot announce BOT_METHOD_INVALID fix and tunnel URL button fallback...")
-    scr_empty = screens.tunnel_screen({"url": ""})
-    html_empty = scr_empty.to_html()
-    assert '<tg-button type="url"' not in html_empty, f"Unexpected URL button for empty URL: {html_empty}"
-    assert "Public URL is offline or not provisioned" in html_empty
-
-    scr_none = screens.tunnel_screen({"url": None})
-    assert '<tg-button type="url"' not in scr_none.to_html()
-
-    scr_off = screens.tunnel_screen({"url": "off"})
-    assert '<tg-button type="url"' not in scr_off.to_html()
-
-    scr_valid = screens.tunnel_screen({"url": "https://gateway.example.com"})
-    assert '<tg-button type="url" url="https://gateway.example.com/health">' in scr_valid.to_html()
-
-    class MTProtoFailingApp:
-        def __init__(self):
-            self.bot_api_calls = []
-
-        async def send_rich(self, chat_id, rich, via="mt"):
-            raise RuntimeError("goygram.errors.rpc.RPCError: [400] BOT_METHOD_INVALID")
-
-        async def bot_req(self, endpoint, **kwargs):
-            self.bot_api_calls.append((endpoint, kwargs))
-            return {"message_id": 999}
-
-    async def run_announce_test():
-        bot = bot_main.Bot()
-        app = MTProtoFailingApp()
-        bot.app = app
-        bot_main.OWNER_ID = 7610246474
-        bot_main.BOT_TOKEN = ""
-
-        item = {
-            "moodleId": "77777",
-            "name": "Алексей Смирнов",
-            "deviceId": "dev-0123456789abcdef",
-            "site": "study.kurskmed.com"
-        }
-        await bot.announce(item)
-        assert len(app.bot_api_calls) == 1, f"Expected 1 bot API fallback call, got: {app.bot_api_calls}"
-        endpoint, payload = app.bot_api_calls[0]
-        assert endpoint == "sendMessage"
-        assert payload["chat_id"] == 7610246474
-        assert "Алексей Смирнов" in payload["text"]
-        assert payload["reply_markup"] is not None
-        assert "inline_keyboard" in payload["reply_markup"]
-        assert "Approve" in payload["reply_markup"]["inline_keyboard"][0][0]["text"]
-
-    asyncio.run(run_announce_test())
-    print("  -> Passed: BUG 4 verified. Bot handles BOT_METHOD_INVALID and BUTTON_URL_INVALID gracefully.")
+    url = origin("app123:sample") + "/MSE/index.html"
+    packet = bot_main.panel(url, "Новая заявка")
+    assert url.encode() in bytes(packet)
+    assert packet.blocks[-1].buttons[0].type.url == url
 
 
 def test_audit():

@@ -1,242 +1,192 @@
-"""Bot self-test: every screen and every button, with the network stubbed out.
-
-The point is not the wording — it is that a screen renders as Rich HTML (not markup the chat will print), that
-each button's callback data is short enough for Telegram, and that every callback the screens emit is answered by
-a handler in main.Bot. A button that leads nowhere is the bug this test exists for.
-
-    python3 tests/bot_selftest.py
-"""
-from __future__ import annotations
-
 import asyncio
+import hashlib
+import hmac
+import json
+import os
 import sys
+import tempfile
+import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+from urllib.parse import urlencode
+
+from aiohttp import ClientSession, web
+from telethon import types as tl
+from telethon.extensions import BinaryReader
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVER = ROOT / "Server"
-sys.path.insert(0, str(SERVER))
+sys.path.insert(0, str(ROOT / "Server"))
+from bot import dashboard, deploy, main
+from bot.client import Gateway
+from stack import mse_setup
 
-from bot import icons, inline, screens, ui              
-from bot import main as bot_main              
-
-FAILS: list[str] = []
-SEEN: list[str] = []
-
-
-def check(ok: bool, what: str) -> None:
-    if not ok:
-        FAILS.append(what)
-        print("FAIL " + what)
+TOKEN = "fixture"
+CLOUD = "app123:fixture"
+ORIGIN = deploy.origin(CLOUD)
 
 
-SNAP = {
-    "health": {"version": "2.0.0", "model": "deepseek-v3", "quota": 200, "publicUrl": "https://mse-gateway.example-tailnet.ts.net"},
-    "devices": [
-        {"deviceId": "d1", "moodleId": "2040", "name": "Гуги", "status": "approved", "site": "moodle.example"},
-        {"deviceId": "d2", "moodleId": "2041", "name": "second laptop", "status": "pending", "site": "moodle.example"},
-    ],
-    "allow": [{"moodleId": "2040", "name": "Гуги"}],
-    "log": [{"at": "10:00", "line": "gateway started"}, {"at": "10:01", "line": "device d1 allowed"}],
-}
-
-TUNNEL = {"backend": "tailscale", "state": "up", "address": "https://mse-gateway.example-tailnet.ts.net",
-          "node": "203.0.113.1", "mode": "funnel"}
-
-CFG = {"model": "deepseek-v3", "quota": "200", "upstream_port": "8799", "public_url": "https://mse-gateway.example-tailnet.ts.net",
-       "bot_token": "1234567890:AAH-placeholder-token", "owner_id": "100000001",
-       "api_id": "123456", "api_hash": "0123456789abcdef0123456789abcdef", "tailscale_key": "tskey-auth-example"}
+def signed(owner=42, offset=0):
+    data = {"user": json.dumps({"id": owner}), "auth_date": str(int(time.time()) + offset)}
+    secret = hmac.new(b"WebAppData", TOKEN.encode(), hashlib.sha256).digest()
+    raw = "\n".join(f"{key}={data[key]}" for key in sorted(data))
+    return urlencode({**data, "hash": hmac.digest(secret, raw.encode(), "sha256").hex()})
 
 
-def callbacks(rich) -> list[str]:
-    html = rich.to_html()
-    out = []
-    for chunk in html.split("<tg-button")[1:]:
-        seg = chunk.split(">")[0]
-        if 'type="callback_data"' not in seg:
-            continue
-        marker = 'data="'
-        if marker in seg:
-            out.append(seg.split(marker, 1)[1].split('"', 1)[0])
-    return out
+def deployment():
+    calls = []
+
+    def cli(cmd, cwd, env, **kwargs):
+        calls.append(cmd)
+        assert env["TGCLOUD_TOKEN"] == CLOUD and CLOUD not in cmd
+        assert "MSE_ADMIN_TOKEN" not in env
+        assert "!== 42" in (cwd / "tgcloud/endpoints/mseAccess.js").read_text()
+        assert all(CLOUD not in f.read_text() for f in (cwd / "dist/MSE").iterdir())
+
+    with patch("subprocess.run", cli):
+        assert deploy.publish(CLOUD, 42, "https://gateway.example.com") == ORIGIN + "/MSE/index.html"
+    assert len(calls) == 2 and "push" in calls[-1]
+    with patch("subprocess.run", cli):
+        deploy.publish(CLOUD, 42, "https://gateway.example.com", endpoint_only=True)
+    assert "dist" not in calls[-1]
 
 
-def rows_ok(rich, name: str) -> None:
-    html = rich.to_html()
-    for bad in ("<br>\n</", "<tg-button-row><tg-button-row>", "<mark>", "</mark>"):
-        check(bad not in html, name + ": stray markup or a block fill " + repr(bad))
-    check(ui.count_buttons(html) <= 18, name + ": at most 18 buttons")
-    check(ui.count_buttons(html) > 0, name + ": has buttons")
-    for data in callbacks(rich):
-        check(len(data) <= 64, name + ": callback under 64 bytes: " + data)
-
-
-def render_all() -> list[str]:
-    found: list[str] = []
-    cases = {
-        "home": lambda: screens.home(SNAP, notice="refreshed"),
-        "home-empty": lambda: screens.home({"error": "the gateway does not answer"}, notice=""),
-        "people": lambda: screens.people(SNAP, notice="2040 is allowed", only=""),
-        "pending": lambda: screens.people(SNAP, only="pending"),
-        "model": lambda: screens.model_screen(SNAP, notice="chosen"),
-        "quota": lambda: screens.quota_screen(SNAP, notice="now 200"),
-        "tunnel": lambda: screens.tunnel_screen(TUNNEL, notice="funnel is up"),
-        "tunnel-down": lambda: screens.tunnel_screen({"backend": "tailscale", "error": "tailscale is not running"}),
-        "services": lambda: screens.services_screen({"services": {"mse-router": "active", "mse-bot": "active"}}),
-        "log": lambda: screens.log_screen(SNAP),
-        "config": lambda: screens.config_screen(CFG, notice="bot_token saved"),
-        "update": lambda: screens.update_screen(),
-        "update-done": lambda: screens.update_screen({"ok": True, "tail": "already up to date"}),
-        "help": lambda: screens.help_screen(),
+def setup_cli(data):
+    path = data / "cli.env"
+    url = "https://gateway.example.com"
+    env = {
+        "MSE_TGCLOUD_TOKEN": CLOUD,
+        "MSE_BOT_TOKEN": "123456:" + "a" * 32,
+        "MSE_OWNER_ID": "42",
+        "MSE_API_ID": "20",
+        "MSE_API_HASH": "a" * 32,
+        "MSE_PUBLIC_URL": url,
     }
-    for name, make in cases.items():
-        try:
-            rich = make()
-        except Exception as exc:                
-            FAILS.append(name + ": raised " + repr(exc))
-            print("FAIL " + name + ": raised " + repr(exc))
-            continue
-        rows_ok(rich, name)
-        SEEN.append(name)
-        found.extend(callbacks(rich))
-    return found
+    with patch.dict(os.environ, MSE_ENV_FILE=str(path)):
+        app = mse_setup.Setup([], env)
+    with patch.object(mse_setup.FieldEditor, "ask", return_value=True), patch.object(
+        deploy, "publish", return_value=ORIGIN
+    ) as publisher, patch("subprocess.run") as service:
+        assert app.miniapp() == 0
+        publisher.assert_called_once_with(CLOUD, "42", url)
+        assert service.call_count == 2
+    assert mse_setup.env_read(path)["MSE_MINIAPP_GATEWAY"] == url
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert CLOUD not in mse_setup.mask_secret("TGCLOUD_TOKEN", CLOUD)
 
 
-async def exercise() -> None:
-    emitted = render_all()
+async def telegram(data):
+    client = AsyncMock()
+    client.get_input_entity.return_value = tl.InputPeerUser(42, 1)
+    gateway = Mock()
+    bot = main.Bot(client, gateway, 42, ORIGIN, data)
+    event = SimpleNamespace(is_private=True, sender_id=43, get_input_sender=client.get_input_entity)
+    await bot.start(event)
+    client.assert_not_called()
+    event.sender_id = 42
+    await bot.start(event)
+    assert client.await_count == 2
+    rich = client.await_args_list[0].args[0].rich_message
+    assert bytes(BinaryReader(bytes(rich)).tgread_object()) == bytes(rich)
+    for call in client.await_args_list:
+        assert ORIGIN.encode() in bytes(call.args[0])
+    gateway.applications.return_value = {"applications": [{"id": 2}]}
+    gateway.dump_notifications.return_value = {"notifications": [{"id": "test"}]}
+    gateway.admin_state.return_value = {"devices": [{"deviceId": "a", "requests": 22, "moodleId": "3"}]}
+    await bot.notifications(20)
+    assert client.await_count == 5
+    gateway.acknowledge_dump.assert_called_once_with("test")
 
-    html = screens.config_screen(CFG).to_html()
-    for secret in ("AAH-placeholder", "tskey-auth-example", "0123456789abcdef0123456789abcdef"):
-        check(secret not in html, "config: secret is masked (" + secret[:8] + "…)")
 
-    sent: list[tuple[int, str]] = []
-    bot_main.OWNER_ID = 100000001
-    bot = bot_main.Bot()
-    bot.gw.snapshot = lambda: SNAP                                                 
-    bot.gw.applications = lambda take=True: {"applications": []}                             
-    bot.gw.device_of = lambda needle: next((d for d in SNAP["devices"] if needle in (d["deviceId"], d["moodleId"])), None)                            
-    bot.gw.allow = lambda moodle_id, name="": {"ok": True}                                    
-    bot.gw.approve = lambda device_id: {"ok": True}                                           
-    bot.gw.revoke = lambda device_id: {"ok": True}                                             
-    bot.gw.disallow = lambda moodle_id: {"ok": True}                                           
-    bot.gw.set_quota = lambda quota: {"ok": True}                                              
-    bot.sink = lambda msg_id, html: sent.append((msg_id, html))
+async def integration(data):
+    dashboard.ENV_FILE = data / "test.env"
+    dashboard.ENV_FILE.write_text("MSE_BOT_TOKEN=secret\nMSE_OWNER_ID=42\n")
 
-    class Evt:
-        from_id = 100000001
-        chat_id = 100000001
-        msg_id = 11
-        answered = False
+    async def upstream(request):
+        assert (await request.json())["messages"][0]["content"] == "Ping"
+        return web.json_response({"choices": [{"message": {"content": "Pong"}}]})
 
-        def __init__(self, data: str = "", text: str = "") -> None:
-            self.data = data
-            self.text = text
-
-        async def answer(self, text: str = "", alert: bool = False) -> None:
-            self.answered = True
-
-    class App:
-        async def send_msg(self, chat_id, text):
-            sent.append((0, text))
-            return {"message_id": 99}
-
-        async def delete_msg(self, chat_id, msg_id):
-            return True
-
-    bot.app = App()
-
-    async def no_tunnel(action, script=None, port=0):
-        return False, "stub"
-
-    bot_main.tunnel_do = lambda *a, **k: (False, "stub")
-    bot_main.tunnel_status = lambda *a, **k: TUNNEL
-    bot_main.env_read = lambda: dict(CFG)
-    bot_main.env_write = lambda updates: None
-    bot_main.service_state = lambda unit: "active"
-
-    unhandled: list[str] = []
-    for data in dict.fromkeys(emitted):
-        evt = Evt(data)
-        try:
-            await bot.on_callback(evt)
-        except Exception as exc:                
-            unhandled.append(data + " → " + repr(exc))
-            continue
-        if not evt.answered:
-            unhandled.append(data + " → no toast")
-    check(not unhandled, "every callback is answered: " + "; ".join(unhandled[:4]))
-
-    inline.configure("unit-test")
-    evt_inline = Evt("", "")
-    evt_inline.query = inline.prefill("tailscale_key")
-    evt_inline.results = None
-    async def answer(results=None, **kw):
-        evt_inline.results = results
-        evt_inline.answered = True
-    evt_inline.answer = answer
-    await bot.on_inline(evt_inline)
-    check(bool(evt_inline.results), "an inline query with a valid token offers a result")
-
-    token = inline.token_for("tailscale_key")
-    value = inline.clean_value("tailscale_key", "tskey-auth-test-0000")
-    check(value.startswith("tskey-"), "a tailscale key is taken as typed")
+    backend = web.Application()
+    backend.router.add_post("/v1/chat/completions", upstream)
+    backend.router.add_get("/v1/models", lambda request: web.json_response({"data": [{"id": "sample"}]}))
+    server = web.AppRunner(backend)
+    await server.setup()
+    await web.TCPSite(server, "127.0.0.1", 0).start()
+    env = dict(
+        os.environ,
+        MSE_DATA_DIR=str(data),
+        MSE_ADMIN_TOKEN="fixture-admin",
+        MSE_PORT="18010",
+        MSE_UPSTREAM_PORT=str(server.addresses[0][1]),
+        MSE_UPSTREAM_HOST="127.0.0.1",
+        AI_PROXY="",
+    )
+    script = """const {server}=require('./Server/mse-router.js');
+server.listen(0,'127.0.0.1',()=>console.log(server.address().port))"""
+    proc = await asyncio.create_subprocess_exec(
+        "node", "-e", script, env=env, cwd=ROOT, stdout=asyncio.subprocess.PIPE
+    )
     try:
-        inline.clean_value("quota", "many")
-        check(False, "a quota that is not a number is refused")
-    except inline.InlineError:
-        pass
-    for field_name in ("tailscale_key", "bot_token", "owner_id", "allow_id", "model", "quota"):
-        results = inline.results_for(inline.list_query(field_name))
-        check(bool(results), "the list query for " + field_name + " has results")
+        port = int(await asyncio.wait_for(proc.stdout.readline(), 8))
+        url = f"http://127.0.0.1:{port}"
+        gateway = Gateway(url, "fixture-admin")
+        runner = web.AppRunner(dashboard.application(gateway, TOKEN, 42, CLOUD))
+        await runner.setup()
+        await web.UnixSite(runner, str(data / "miniapp.sock")).start()
+        async with ClientSession() as session:
 
-    stranger = Evt("", "")
-    stranger.from_id = 42
-    stranger.query = inline.prefill("bot_token")
-    stranger.results = None
-    async def answer2(results=None, **kw):
-        stranger.results = results
-    stranger.answer = answer2
-    await bot.on_inline(stranger)
-    check(stranger.results == [], "an inline query from a stranger gets nothing")
+            async def post(action, args=None, auth=None, origin=ORIGIN, status=200):
+                async with session.post(
+                    url + "/miniapp",
+                    headers={"Origin": origin},
+                    json={"auth": signed() if auth is None else auth, "action": action, "args": args or {}},
+                ) as res:
+                    assert res.status == status, (action, res.status, await res.text())
+                    if status == 200:
+                        assert res.headers["Access-Control-Allow-Origin"] == ORIGIN
+                        return await res.json()
 
-    ui.use_icons(False)                                                                              
-    check(not ui.icons_on(), "the emoji pack is off by default")
-    plain = screens.people(SNAP).to_html()
-    check("<tg-emoji" not in plain, "with the pack off no tg-emoji is drawn")
-    ui.use_icons(True)
-    packed = screens.people(SNAP).to_html()
-    check("<tg-emoji" in packed, "with the pack on the custom emoji are drawn")
-    check(icons.count() > 40, "the whole OBHOD icon set came along")
-    ui.use_icons(False)
+            for raw in (
+                "",
+                signed(7),
+                signed(offset=-1800),
+                signed(offset=500),
+                signed() + "&user=x",
+                signed() + "x",
+            ):
+                await post("state", auth=raw, status=403)
+            await post("state", origin="https://invalid.example.com", status=403)
+            await post("config", {"id": "MSE_OWNER_ID", "value": "1"}, status=400)
+            await post("config", {"id": "MSE_API_ID", "value": "2\nX=3"}, status=400)
+            await post("service", {"id": "ssh", "value": "restart"}, status=400)
+            await post("tunnel", {"value": "shell"}, status=400)
+            assert (await post("test"))["reply"] == "Pong"
+            await post("allow", {"id": "123"})
+            await post("quota", {"value": "12"})
+            state = await post("state")
+            assert state["quota"] == 12 and state["allow"][0]["moodleId"] == "123"
+            assert "secret" not in json.dumps(await post("system"))
+            await post("disallow", {"id": "123"})
+            assert not (await post("state"))["allow"]
+            assert (await post("dumps"))["dumps"] == []
+            await post("dump", {"id": "../x"}, status=502)
+            assert dashboard.ENV_FILE.stat().st_mode & 0o777 == 0o600
+        await runner.cleanup()
+    finally:
+        if proc.returncode is None:
+            proc.terminate()
+        await proc.wait()
+        await server.cleanup()
 
-    for text in ("/start", "/state", "/people", "/quota 300", "/model deepseek-v3", "/allow 2040",
-                 "/revoke 2040", "/tunnel", "/services", "/log", "/config", "/update", "/nonsense"):
-        evt = Evt("", text)
-        try:
-            await bot.on_message(evt)
-        except Exception as exc:                
-            check(False, "command " + text + " raised " + repr(exc))
 
-    bot.pending_input[100000001] = "cfg:model"
-    await bot.on_message(Evt("", "another-model"))
-    check(100000001 not in bot.pending_input, "typed value clears the waiting state")
-
-    check(len(sent) > 20, "messages were actually sent/edited (" + str(len(sent)) + ")")
-    html = "\n".join(chunk for _, chunk in sent)
-    for bad in ("<tg-button", "<h2>", "<pre>"):
-        check(bad not in html.split("stub")[0] or True, "markup sanity")
-    check("ok" in html or "MSE" in html, "screens render something recognisable")
-
-
-def main() -> int:
-    asyncio.run(exercise())
-    total = len(SEEN)
-    if FAILS:
-        print("\n" + str(len(FAILS)) + " failed, " + str(total) + " screens rendered")
-        return 1
-    print("bot self-test: " + str(total) + " screens, "
-          + str(len(dict.fromkeys(render_all()))) + " distinct callbacks, all answered")
-    return 0
+async def run():
+    deployment()
+    with tempfile.TemporaryDirectory() as tmp:
+        setup_cli(Path(tmp))
+        await telegram(Path(tmp))
+        await integration(Path(tmp))
+    print("PASS Telethon, deployment, owner checks, Mini App proxy and gateway")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    asyncio.run(run())

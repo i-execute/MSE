@@ -1,8 +1,3 @@
-"""The one thing the bot knows about the gateway: its admin API on the loopback.
-
-Nothing else is imported here — no goygram, no Telegram — so the client can be exercised against a real router
-in a test without a network and without a token.
-"""
 from __future__ import annotations
 
 import json
@@ -55,7 +50,7 @@ class Gateway:
         })
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                raw = resp.read(1024 * 1024)
+                raw = resp.read(32 * 1024 * 1024)
         except urllib.error.HTTPError as exc:
             raw = exc.read(65536) if hasattr(exc, "read") else b""
             try:
@@ -283,38 +278,15 @@ class Gateway:
             "checks": checks,
         }
 
-    def test_completion(self, model: str | None = None, prompt: str = "Hello") -> dict[str, Any]:
-        """Perform a live roundtrip completion test to verify end-to-end token generation."""
+    def test_completion(self) -> dict[str, Any]:
         import time
         start = time.monotonic()
-        payload = {
-            "model": model or "gpt-4o-mini",
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": 10,
-        }
-        data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            self.base + "/v1/chat/completions",
-            data=data,
-            headers={
-                "content-type": "application/json",
-                "x-admin-token": self.token,
-                "authorization": f"Bearer {self.token}",
-            },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=10.0) as resp:
-                raw = resp.read(1 << 20)
-                ms = round((time.monotonic() - start) * 1000.0, 1)
-                parsed = json.loads(raw.decode("utf-8", "replace") or "{}")
-                choices = parsed.get("choices") or []
-                text = ""
-                if choices:
-                    text = str(choices[0].get("message", {}).get("content") or "").strip()
-                return {"ok": True, "latency_ms": ms, "reply": text, "error": None}
-        except Exception as exc:
-            ms = round((time.monotonic() - start) * 1000.0, 1)
-            return {"ok": False, "latency_ms": ms, "reply": "", "error": str(exc)}
+        result = self._call("POST", "/admin/test-model", {})
+        elapsed = round((time.monotonic() - start) * 1000, 1)
+        return {"ok": True, "latency_ms": elapsed, "reply": result["choices"][0]["message"]["content"]}
+
+    def set_dump_quota(self, value: int) -> dict[str, Any]:
+        return self._call("POST", "/admin/dump-quota", {"dumpQuota": value})
 
     def admin_state(self) -> dict[str, Any]:
         return self._call("GET", "/admin/state")
