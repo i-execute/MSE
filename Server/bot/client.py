@@ -6,6 +6,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from .i18n import text as tr
+
 
 class GatewayError(Exception):
     def __init__(self, message: str, status: int = 0):
@@ -29,7 +31,7 @@ class Gateway:
 
     def dump(self, dump_id: str) -> dict[str, Any]:
         if len(dump_id) != 32 or any(c not in "0123456789abcdef" for c in dump_id):
-            raise GatewayError("invalid dump id")
+            raise GatewayError(tr("invalid_dump"))
         return self._call("GET", "/admin/dumps/" + dump_id)
 
     def dump_notifications(self) -> dict[str, Any]:
@@ -60,11 +62,11 @@ class Gateway:
                 message = str(exc)
             raise GatewayError(str(message), exc.code)
         except (urllib.error.URLError, OSError) as exc:
-            raise GatewayError("the gateway does not answer: " + str(getattr(exc, "reason", exc)), 0)
+            raise GatewayError(tr("unreachable") + str(getattr(exc, "reason", exc)), 0)
         try:
             return json.loads(raw.decode("utf-8", "replace") or "{}")
         except Exception:
-            raise GatewayError("the gateway answered in an unexpected format", 0)
+            raise GatewayError(tr("unexpected"), 0)
 
     def health(self) -> dict[str, Any]:
         headers = {"accept": "application/json"}
@@ -75,9 +77,9 @@ class Gateway:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return json.loads(resp.read(1 << 20).decode("utf-8", "replace") or "{}")
         except urllib.error.HTTPError as exc:
-            raise GatewayError("the gateway answered " + str(exc.code), exc.code)
+            raise GatewayError(tr("gateway_reply") + str(exc.code), exc.code)
         except (urllib.error.URLError, OSError) as exc:
-            raise GatewayError("the gateway does not answer: " + str(getattr(exc, "reason", exc)), 0)
+            raise GatewayError(tr("unreachable") + str(getattr(exc, "reason", exc)), 0)
 
     def gateway_ping(self) -> dict[str, Any]:
         """Measure roundtrip ping to gateway and return basic connectivity metrics."""
@@ -149,7 +151,7 @@ class Gateway:
                 clean_providers: list[dict[str, Any]] = []
                 for p in providers:
                     clean_providers.append({
-                        "name": str(p.get("name") or "unnamed"),
+                        "name": str(p.get("name") or tr("unnamed")),
                         "mode": str(p.get("mode") or "openai"),
                         "healthy": bool(p.get("healthy", False)),
                         "weight": int(p.get("weight") or 1),
@@ -202,7 +204,7 @@ class Gateway:
                 "supported_modes": [],
                 "providers": [],
                 "models": [],
-                "error": f"Connection failed: {exc}",
+                "error": tr("failed_connection", error=exc),
             }
 
     def diagnose_all(self) -> dict[str, Any]:
@@ -224,29 +226,29 @@ class Gateway:
 
         checks: list[dict[str, Any]] = [
             {
-                "name": "Gateway Service",
+                "name": tr("gateway"),
                 "ok": gw_ping.get("ok", False),
-                "detail": f"Port {gw_ping.get('port', 8787)} ({gw_ping.get('latency_ms', 0)} ms)" if gw_ping.get("ok") else gw_ping.get("error", "offline"),
+                "detail": tr("port", number=gw_ping.get("port", 8787), ms=gw_ping.get("latency_ms", 0)) if gw_ping.get("ok") else gw_ping.get("error", tr("offline")),
             },
             {
-                "name": "Moodle Device Auth",
+                "name": tr("devices"),
                 "ok": True,
-                "detail": f"{active_devs} active · {pending_devs} pending · {len(devices)} total",
+                "detail": tr("counts", active=active_devs, pending=pending_devs, total=len(devices)),
             },
             {
-                "name": "AI Router Link",
+                "name": tr("router"),
                 "ok": r_health.get("ok", False),
-                "detail": f"{r_health.get('url')} ({r_health.get('latency_ms', 0)} ms)" if r_health.get("ok") else r_health.get("error", "offline"),
+                "detail": f"{r_health.get('url')} ({r_health.get('latency_ms', 0)} ms)" if r_health.get("ok") else r_health.get("error", tr("offline")),
             },
             {
-                "name": "AI Provider Pool",
+                "name": tr("providers"),
                 "ok": bool(r_health.get("active_providers", 0) > 0 or not r_health.get("is_repo_router")),
-                "detail": f"{r_health.get('active_providers', 0)} of {r_health.get('total_providers', 0)} active" if r_health.get("is_repo_router") else ("Connected" if r_health.get("ok") else "Down"),
+                "detail": tr("pool", active=r_health.get("active_providers", 0), total=r_health.get("total_providers", 0)) if r_health.get("is_repo_router") else (tr("connected") if r_health.get("ok") else tr("down")),
             },
             {
-                "name": "Model Route",
+                "name": tr("model"),
                 "ok": bool(st.get("model") or r_health.get("models")),
-                "detail": str(st.get("model") or (r_health.get("models", ["none"])[0] if r_health.get("models") else "none")),
+                "detail": str(st.get("model") or (r_health.get("models", [tr("none")])[0] if r_health.get("models") else tr("none"))),
             },
         ]
 
@@ -370,11 +372,11 @@ def tunnel_status(script: str = "/usr/local/bin/mse-tunnel.sh", timeout: float =
     except (OSError, subprocess.SubprocessError) as exc:
         return {"backend": "tailscale", "error": str(exc)}
     if out.returncode != 0:
-        return {"backend": "tailscale", "error": (out.stderr or out.stdout or "mse-tunnel.sh failed").strip()[:200]}
+        return {"backend": "tailscale", "error": (out.stderr or out.stdout or tr("tunnel_failed")).strip()[:200]}
     try:
         return json.loads(out.stdout or "{}")
     except Exception:
-        return {"backend": "tailscale", "error": "mse-tunnel.sh answered with something that is not JSON"}
+        return {"backend": "tailscale", "error": tr("tunnel_invalid")}
 
 
 def tunnel_do(action: str, script: str = "/usr/local/bin/mse-tunnel.sh", port: int | None = None, timeout: float = 120.0) -> tuple[bool, str]:

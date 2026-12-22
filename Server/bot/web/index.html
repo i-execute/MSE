@@ -1,12 +1,13 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <meta name="referrer" content="no-referrer" />
-    <title>MSE · Управление</title>
+    <title>MSE</title>
     <link rel="stylesheet" href="style.css" />
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script defer src="i18n.js"></script>
     <script defer src="app.js"></script>
   </head>
   <body>
@@ -15,17 +16,17 @@
         ><svg viewBox="0 0 34 22" width="32" fill="none" stroke="currentColor" stroke-width="4">
           <path d="M2 20V4l8 9 7-9v16M24 3h9M24 11h7M24 19h9" /></svg
         >MSE</b
-      ><button id="refresh">Обновить</button>
+      ><button id="refresh" data-text="refresh"></button>
     </header>
-    <div id="status" role="status">Проверяем доступ…</div>
+    <div id="status" role="status" data-text="checking"></div>
     <main></main>
     <nav hidden></nav>
     <dialog>
       <form method="dialog">
-        <h2>Подтверждение</h2>
+        <h2 data-text="confirmation"></h2>
         <p></p>
         <footer>
-          <button value="cancel">Отмена</button><button class="danger" value="yes">Продолжить</button>
+          <button value="cancel" data-text="cancel"></button><button class="danger" value="yes" data-text="proceed"></button>
         </footer>
       </form>
     </dialog>

@@ -54,29 +54,10 @@ ensure_root() {
   note "warning: run the same command with sudo for a complete install"
 }
 
-valid_token() {
-  case "${1:-}" in
-    "" | *" "* | *$'\t'*) return 1 ;;
-    *:*) [ "${#1}" -ge 20 ] ;;
-    *) return 1 ;;
-  esac
-}
-
-valid_owner() {
-  case "${1:-}" in
-    "" | *[!0-9-]*) return 1 ;;
-    -*) [ "${#1}" -ge 2 ] ;;
-    *) [ "${#1}" -ge 5 ] ;;
-  esac
-}
-
-valid_tskey() {
-  case "${1:-}" in
-    "" | *" "* | *$'\t'*) return 1 ;;
-    tskey-*) [ "${#1}" -ge 20 ] ;;
-    *) return 1 ;;
-  esac
-}
+valid_token() { [[ "$1" =~ ^[0-9]{5,}:[A-Za-z0-9_-]{30,}$ ]]; }
+valid_owner() { [[ "$1" =~ ^[1-9][0-9]{0,18}$ ]]; }
+valid_hash() { [[ "$1" =~ ^[0-9a-fA-F]{32}$ ]]; }
+valid_tskey() { [[ "$1" =~ ^tskey-auth-[A-Za-z0-9_-]{10,}$ ]]; }
 
 ask_one() {
   key="$1"; prompt="$2"; hint="$3"; validator="$4"; current="$5"
@@ -85,10 +66,14 @@ ask_one() {
     return 0
   fi
   [ -n "$current" ] && note "  $key in the settings does not look right: it will be asked again"
+  tty_mode="$(stty -g)"
+  trap 'stty "$tty_mode" <&3' EXIT
+  stty -echo
   i=0
   while [ "$i" -lt 3 ]; do
     printf '  %s: ' "$prompt" >&2
     IFS= read -r answer || answer=""
+    printf '\n' >&2
     if "$validator" "$answer"; then
       printf '%s\n' "$answer"
       return 0
@@ -102,47 +87,29 @@ ask_one() {
 }
 
 first_run_dialogue() {
-  MSE_BOT_TOKEN="${MSE_BOT_TOKEN:-$(env_get MSE_BOT_TOKEN)}"
-  MSE_OWNER_ID="${MSE_OWNER_ID:-$(env_get MSE_OWNER_ID)}"
-  MSE_TAILSCALE_KEY="${MSE_TAILSCALE_KEY:-$(env_get MSE_TAILSCALE_KEY)}"
-
-  [ "$WITH_TUNNEL" = "1" ] || MSE_TAILSCALE_KEY="${MSE_TAILSCALE_KEY:-skip}"
-  [ "$WITH_BOT" = "1" ] || MSE_BOT_TOKEN="${MSE_BOT_TOKEN:-skip}"
-  [ "$WITH_BOT" = "1" ] || MSE_OWNER_ID="${MSE_OWNER_ID:-12345}"
-
-  local tunnel_backend
-  tunnel_backend="$(env_get MSE_TUNNEL_BACKEND)"
-  if [ "$tunnel_backend" = "cloudflared" ] || [[ "$(env_get MSE_PUBLIC_URL)" =~ cloudflare ]]; then
-    MSE_TAILSCALE_KEY="${MSE_TAILSCALE_KEY:-skip}"
-  fi
-
-  if [ "$ASSUME_YES" = "1" ] || ! { [ -t 0 ] && [ -t 1 ]; }; then
-    if ! valid_token "$MSE_BOT_TOKEN"; then
-      note "the bot token is required, and this shell cannot ask for it."
-      note "  run:  MSE_BOT_TOKEN=1234567890:AAH... MSE_OWNER_ID=<your id> MSE_TAILSCALE_KEY=tskey-auth-... bash install.sh --update --yes"
-      note "  or:   sudo mse   ->  Model, Quota & Keys   (bot token, owner id, tailscale key)"
+  local field label validator value
+  while read -r field validator label; do
+    if [ "$field" = MSE_TAILSCALE_KEY ]; then
+      [ "$WITH_TUNNEL" = 1 ] || continue
+    else
+      [ "$WITH_BOT" = 1 ] || continue
     fi
-    if ! valid_owner "$MSE_OWNER_ID"; then
-      note "the owner id is required (the numeric telegram id the bot answers)."
-      note "  find it: message @userinfobot once, it answers with your id"
+    value="${!field:-$(env_get "$field")}"
+    if ! "$validator" "$value"; then
+      if [ "$ASSUME_YES" = 1 ] || [ "$DRY" = 1 ] || ! [ -t 3 ]; then
+        note "Missing $label. Open mse to finish first setup."
+        continue
+      fi
+      value="$(ask_one "$field" "$label" "a valid $label" "$validator" "$value" <&3)" || die "Invalid $label"
     fi
-    if [ "$WITH_TUNNEL" = "1" ] && [ "$MSE_TAILSCALE_KEY" != "skip" ] && ! valid_tskey "$MSE_TAILSCALE_KEY"; then
-      note "the tailscale auth key is required for the tunnel (https://login.tailscale.com/admin/settings/keys)."
-      note "  without it the router installs and answers on 127.0.0.1 only"
-    fi
-    return 0
-  fi
-
-  if [ -z "$MSE_BOT_TOKEN" ]; then
-    MSE_BOT_TOKEN="$(ask_one bot_token "bot token" "a bot token (1234567890:AAH...)" valid_token "$MSE_BOT_TOKEN")" || true
-  fi
-  if [ -z "$MSE_OWNER_ID" ]; then
-    MSE_OWNER_ID="$(ask_one owner_id "owner telegram id" "a telegram id (a number, e.g. 100000001)" valid_owner "$MSE_OWNER_ID")" || true
-  fi
-  if [ "$WITH_TUNNEL" = "1" ] && [ "$MSE_TAILSCALE_KEY" != "skip" ] && [ -z "$MSE_TAILSCALE_KEY" ]; then
-    MSE_TAILSCALE_KEY="$(ask_one tailscale_key "tailscale auth key" "a tailscale auth key (tskey-auth-...)" valid_tskey "$MSE_TAILSCALE_KEY")" || true
-  fi
-  return 0
+    printf -v "$field" '%s' "$value"
+  done 3<&0 <<FIELDS
+MSE_API_ID valid_owner api id
+MSE_API_HASH valid_hash api hash
+MSE_BOT_TOKEN valid_token bot token
+MSE_OWNER_ID valid_owner user id
+MSE_TAILSCALE_KEY valid_tskey tailscale auth key
+FIELDS
 }
 PKG=""
 pkg_manager() {
@@ -335,6 +302,11 @@ choose_ports() {
     say "  ports:     allocated backend port $MSE_UPSTREAM_PORT"
   fi
   [ "$MSE_PORT" != "$MSE_UPSTREAM_PORT" ] || die "router and backend ports must differ"
+  MSE_ADMIN_PORT="$(env_get MSE_ADMIN_PORT)"
+  if ! valid_port "$MSE_ADMIN_PORT" || [ "$MSE_ADMIN_PORT" = "$MSE_PORT" ] || [ "$MSE_ADMIN_PORT" = "$MSE_UPSTREAM_PORT" ]; then
+    MSE_ADMIN_PORT="$(free_port "$MSE_PORT")"
+    while [ "$MSE_ADMIN_PORT" = "$MSE_UPSTREAM_PORT" ]; do MSE_ADMIN_PORT="$(free_port "$MSE_PORT")"; done
+  fi
 }
 
 write_env() {
@@ -367,7 +339,8 @@ MSE_API_ID=${MSE_API_ID:-}
 MSE_API_HASH=${MSE_API_HASH:-}
 MSE_OWNER_USERNAME=${MSE_OWNER_USERNAME:-}
 MSE_EMOJI=${MSE_EMOJI:-0}
-MSE_ADMIN_URL=http://127.0.0.1:${MSE_PORT}
+MSE_ADMIN_PORT=$MSE_ADMIN_PORT
+MSE_ADMIN_URL=http://127.0.0.1:${MSE_ADMIN_PORT}
 ENV
   chmod 600 "$ENV_FILE"
   say "  settings:  created ($ENV_FILE)"
@@ -394,7 +367,7 @@ setup_bot_env() {
       say "  bot:       installing Telethon and aiohttp"
       "$PREFIX/venv/bin/pip" install --quiet -r "$PREFIX/bot/requirements.txt" || die "could not install Telethon dependencies"
     fi
-    have npx || pkg_install npm || note "Install npm for mse miniapp"
+    have npx || pkg_install npm || note "npm is optional for Telegram Serverless"
     say "  bot:       venv $PREFIX/venv"
   else
     say "  bot:       system python"
@@ -416,6 +389,7 @@ EnvironmentFile=$ENV_FILE
 Environment=HOME=$STATE_DIR
 Environment=MSE_DATA_DIR=$STATE_DIR
 Environment=MSE_STATE_DIR=$STATE_DIR
+UnsetEnvironment=MSE_TGCLOUD_TOKEN MSE_BOT_TOKEN MSE_API_HASH MSE_API_ID MSE_TAILSCALE_KEY
 WorkingDirectory=$PREFIX
 ExecStart=$NODE_BIN $PREFIX/mse-router.js
 Restart=always
@@ -464,6 +438,32 @@ StandardError=journal
 WantedBy=multi-user.target
 UNIT
 
+  cat > "$UNIT_DIR/mse-dashboard.service" <<UNIT
+[Unit]
+Description=MSE Telegram Serverless connector
+After=network-online.target mse-router.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=$ENV_FILE
+Environment=MSE_ENV_FILE=$ENV_FILE
+Environment=MSE_DATA_DIR=$STATE_DIR
+Environment=MSE_STATE_DIR=$STATE_DIR
+Environment=MSE_INSTALL_SCRIPT=$PREFIX/stack/install.sh
+Environment=MSE_TUNNEL_SCRIPT=$BIN_DIR/mse-tunnel.sh
+Environment=PYTHONPATH=$PREFIX
+WorkingDirectory=$STATE_DIR
+ExecStart=$BOT_PYTHON -m bot.relay
+Restart=always
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
   cat > $UNIT_DIR/mse-watchdog.service <<UNIT
 [Unit]
 Description=MSE tunnel auto-recovery watchdog
@@ -473,6 +473,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 EnvironmentFile=-$ENV_FILE
+UnsetEnvironment=MSE_API_HASH MSE_BOT_TOKEN MSE_ADMIN_TOKEN MSE_TGCLOUD_TOKEN
 Environment=HOME=$STATE_DIR
 Environment=MSE_DATA_DIR=$STATE_DIR
 Environment=MSE_STATE_DIR=$STATE_DIR
@@ -526,14 +527,6 @@ start_services() {
       note "look at it with:  journalctl -u mse-router -n 40 --no-pager"
       note "restart it with:  sudo mse  ->  Service Control  ->  Restart mse-router"
     fi
-  fi
-  if [ "$WITH_BOT" = "1" ] && [ -n "$(env_get MSE_BOT_TOKEN)" ] && [ -n "$(env_get MSE_TGCLOUD_TOKEN)" ] && [ -n "$(env_get MSE_API_ID)" ] && [ -n "$(env_get MSE_API_HASH)" ]; then
-    run systemctl enable mse-bot.service >/dev/null 2>&1 || true
-    run systemctl restart mse-bot.service || note "mse-bot did not start: journalctl -u mse-bot -n 40"
-    say "  bot:       mse-bot.service is running"
-  elif [ "$WITH_BOT" = "1" ]; then
-    run systemctl disable --now mse-bot.service >/dev/null 2>&1 || true
-    note "Configure Telethon and publish Telegram Mini App with sudo mse miniapp"
   fi
   run systemctl enable mse-watchdog.timer >/dev/null 2>&1 || true
   run systemctl restart mse-watchdog.timer >/dev/null 2>&1 || true
@@ -703,7 +696,8 @@ choose_ports
 write_env
 merge_env_from_environment
 if [ "$DRY" = "0" ]; then
-  env_set MSE_ADMIN_URL "http://127.0.0.1:${MSE_PORT}"
+  env_set MSE_ADMIN_PORT "$MSE_ADMIN_PORT"
+  env_set MSE_ADMIN_URL "http://127.0.0.1:${MSE_ADMIN_PORT}"
 fi
 setup_bot_env
 prepare_data_dir
@@ -713,14 +707,29 @@ start_services
 if [ "$DRY" = "0" ]; then
   rm -f "$PREFIX/stack/tui.py" 2>/dev/null || true
   cat > "$BIN_DIR/mse" <<PANEL
-case "\${1:-}" in
-  update|upgrade) shift; exec bash $PREFIX/stack/install.sh --update "\$@" ;;
-esac
-exec $PY_BIN $PREFIX/stack/mse_setup.py "\$@"
+#!/bin/sh
+export MSE_PREFIX="$PREFIX" MSE_UNIT_DIR="$UNIT_DIR" MSE_ENV_DIR="$ENV_DIR" MSE_BIN_DIR="$BIN_DIR" MSE_ENV_FILE="$ENV_FILE" MSE_STATE_DIR="$STATE_DIR" MSE_TUNNEL_SCRIPT="$BIN_DIR/mse-tunnel.sh"
+exec "${PY_BIN:-python3}" "$PREFIX/stack/mse_setup.py" "\$@"
 PANEL
   chmod 755 "$BIN_DIR/mse"
 fi
-say "  panel:     sudo mse   (update: sudo mse update)"
+say "  panel:     sudo mse"
+
+if [ "$DRY" = 0 ] && [ "$WITH_BOT" = 1 ] && have systemctl; then
+  if valid_token "$(env_get MSE_BOT_TOKEN)" && valid_owner "$(env_get MSE_OWNER_ID)" &&
+     valid_owner "$(env_get MSE_API_ID)" && valid_hash "$(env_get MSE_API_HASH)"; then
+    systemctl enable mse-bot.service >/dev/null 2>&1 || true
+    systemctl restart mse-bot.service || note "Open mse and check Service Control"
+  else
+    note "Open mse to finish Telegram setup."
+  fi
+  if [ -n "$(env_get MSE_TGCLOUD_TOKEN)" ]; then
+    systemctl enable mse-dashboard.service
+    systemctl restart mse-dashboard.service
+  else
+    note "Open mse and select Telegram Serverless to connect the dashboard."
+  fi
+fi
 
 setup_tunnel
 restart_router_after_tunnel
@@ -747,14 +756,8 @@ final_summary() {
 
   local tunnel_status="disabled"
   local pub_url; pub_url="$(env_get MSE_PUBLIC_URL)"
-  if [ -n "$pub_url" ]; then
-    if [[ "$pub_url" =~ \.trycloudflare\.com ]]; then
-      tunnel_status="quick ($pub_url)"
-    elif [[ "$pub_url" =~ \.ts\.net ]]; then
-      tunnel_status="ts ($pub_url)"
-    else
-      tunnel_status="active ($pub_url)"
-    fi
+  if [[ "$pub_url" == https://*.ts.net ]]; then
+    tunnel_status="ts ($pub_url)"
   elif [ "$WITH_TUNNEL" = "1" ] && [ -n "$(env_get MSE_TAILSCALE_KEY)" ] && [ "$(env_get MSE_TAILSCALE_KEY)" != "skip" ]; then
     tunnel_status="configured"
   fi

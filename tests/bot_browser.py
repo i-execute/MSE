@@ -19,13 +19,12 @@ state = {
     "allow": [],
     "quota": 20,
     "dumpQuota": 0,
-    "log": ["Запуск"],
+    "log": ["Start"],
 }
 actions = []
 
 
-def respond(route):
-    req = route.request.post_data_json
+def respond(req):
     assert req["auth"] == "fixture"
     action = req["action"]
     actions.append(action)
@@ -39,7 +38,7 @@ def respond(route):
         "dumps": {"dumps": []},
         "system": {"services": {"mse-bot": "active"}, "config": {}, "interval": 20, "owner": 42},
     }
-    route.fulfill(json=values.get(action, {"ok": True}), headers={"access-control-allow-origin": "*"})
+    return values.get(action, {"ok": True})
 
 
 with sync_playwright() as pw:
@@ -48,33 +47,46 @@ with sync_playwright() as pw:
     page.set_default_timeout(4000)
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.expose_function("respond", respond)
     page.route(
         "https://telegram.org/**",
         lambda route: route.fulfill(
             content_type="application/javascript",
-            body="""window.Telegram={WebApp:{ready(){},expand(){},initData:'fixture',
-          Serverless:{call(name,args,callback){callback(null,{gateway:'https://gateway.example.com'})}}}}""",
+            body="""const replies = new Map()
+            window.Telegram={WebApp:{ready(){},expand(){},initData:'fixture',
+              Serverless:{async call(name,args,callback){
+                if (name !== 'mseAccess') throw Error(name)
+                if (args.action) {
+                  replies.set(args.id, await window.respond(args))
+                  callback(null,{waiting:true})
+                } else callback(null,{chunk:JSON.stringify(replies.get(args.id)),total:1})
+              }}}}""",
         ),
     )
-    page.route("https://gateway.example.com/miniapp", respond)
-    page.goto((WEB / "index.html").as_uri())
-    expect(page.locator("h1")).to_have_text("Обзор")
+    page.route("https://miniapp.example.com/MSE/*", lambda route: route.fulfill(path=WEB / route.request.url.split("/")[-1]))
+    page.goto("https://miniapp.example.com/MSE/index.html")
+    expect(page.locator("h1")).to_have_text("Overview")
     assert page.locator("img").count() == 0
-    page.get_by_text("Разрешить", exact=True).click()
-    expect(page.get_by_text("Нет новых заявок")).to_be_visible()
-    for title in ("Доступ", "Модели", "Журнал", "Система", "Обзор"):
+    page.get_by_text("Approve", exact=True).click()
+    expect(page.get_by_text("No pending requests")).to_be_visible()
+    for title in ("Access", "Models", "Activity", "System", "Overview"):
         page.locator("nav").get_by_text(title).click()
         expect(page.locator("h1")).to_have_text(title)
         assert page.evaluate("document.body.scrollWidth <= innerWidth"), title
-        if title == "Доступ":
-            page.get_by_text("Отозвать").click()
-            page.get_by_text("Отмена").click()
+        if title == "Access":
+            page.get_by_text("Revoke").click()
+            page.get_by_text("Cancel").click()
             assert "revoke" not in actions
-        if title == "Модели":
-            page.get_by_label("Запросы на устройство").fill("99")
-            page.get_by_text("Сохранить лимит", exact=True).click()
-            expect(page.locator("#status")).to_have_text("Сохранено")
+        if title == "Models":
+            page.get_by_label("Requests per device").fill("99")
+            page.get_by_text("Save request limit", exact=True).click()
+            expect(page.locator("#status")).to_have_text("Saved")
             assert state["quota"] == 99
+    page.unroute("https://telegram.org/**")
+    page.route("https://telegram.org/**", lambda route: route.fulfill(content_type="application/javascript",body=""))
+    page.reload()
+    expect(page.locator("#status")).to_have_text("Open the dashboard from your Telegram bot.")
+    assert page.locator("main").inner_text() == ""
     assert not errors, errors
     browser.close()
     print("PASS mobile dashboard, navigation, escaping, approval, cancellation, quota")

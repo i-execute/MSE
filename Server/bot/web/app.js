@@ -6,17 +6,16 @@ const nav = document.querySelector('nav')
 const statusLine = document.querySelector('#status')
 const dialog = document.querySelector('dialog')
 const pages = [
-  ['Обзор', 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'],
+  [t.overview, 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'],
   [
-    'Доступ',
+    t.access,
     'M16 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4q6 3 0 7M18 14q4 1 4 7',
   ],
-  ['Модели', 'M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5'],
-  ['Журнал', 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h3'],
-  ['Система', 'M3 6h9m4 0h5M3 12h3m4 0h11M3 18h11m4 0h3M12 4h4v4h-4zM6 10h4v4H6zM14 16h4v4h-4z'],
+  [t.models, 'M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5'],
+  [t.journal, 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h3'],
+  [t.system, 'M3 6h9m4 0h5M3 12h3m4 0h11M3 18h11m4 0h3M12 4h4v4h-4zM6 10h4v4H6zM14 16h4v4h-4z'],
 ]
-let gateway,
-  state,
+let state,
   busy = false,
   page = 0
 const esc = (v) =>
@@ -34,26 +33,41 @@ const field = (name, label, value = '', type = 'text') =>
 const form = (action, content, label, id = '') =>
   `<form data-action="${action}" data-id="${id}">${content}<button class="primary">${label}</button></form>`
 const empty = (text) => `<p class="empty">${text}</p>`
-const names = { active: 'Активен', pending: 'Ожидает', revoked: 'Отозван' }
-const format = (value) => new Intl.NumberFormat('ru').format(value)
-const clock = (value) => new Date(value).toLocaleString('ru', { dateStyle: 'short', timeStyle: 'short' })
+const names = { active: t.active, pending: t.pending, revoked: t.revoked }
+const format = (value) => new Intl.NumberFormat('en').format(value)
+const clock = (value) => new Date(value).toLocaleString('en', { dateStyle: 'short', timeStyle: 'short' })
+
+function call(payload) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error(t.timeout)), 15000)
+    tg.Serverless.call('mseAccess', payload, (err, result) => {
+      clearTimeout(timer)
+      if (err || !result) reject(Error(t.unavailable))
+      else if (result.error) reject(Error(t[result.error] || t.unavailable))
+      else resolve(result)
+    })
+  })
+}
 
 async function request(action, args = {}) {
-  const response = await fetch(gateway + '/miniapp', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    redirect: 'error',
-    body: JSON.stringify({ action, args, auth: tg.initData }),
-    signal: AbortSignal.timeout(135000),
-  })
-  const data = await response.json()
-  if (response.status === 403) {
-    main.replaceChildren()
-    nav.hidden = true
-    state = null
+  const id = crypto.randomUUID().replaceAll('-', '')
+  await call({ id, action, args, auth: tg.initData })
+  const deadline = Date.now() + 150000
+  const parts = []
+  while (Date.now() < deadline) {
+    const result = await call({ id, part: parts.length })
+    if (result.waiting) {
+      await new Promise(resolve => setTimeout(resolve, 850))
+      continue
+    }
+    parts.push(result.chunk)
+    if (parts.length === result.total) {
+      const data = JSON.parse(parts.join(''))
+      if (data.error) throw Error(data.error)
+      return data
+    }
   }
-  if (!response.ok) throw Error(data.error || 'Сервис недоступен')
-  return data
+  throw Error(t.timeout)
 }
 
 function accessRows(pendingOnly) {
@@ -63,13 +77,13 @@ function accessRows(pendingOnly) {
         const status = a.status || d.status
         if (pendingOnly && status !== 'pending') return ''
         const args = { device: d.deviceId, id: String(a.moodleId || '') }
-        return `<article><div class="row"><b>${esc(a.name || d.name || d.deviceName || 'Устройство')}</b><small>${esc(names[status] || status)}</small></div>
-      <small>Moodle ${esc(args.id)} · ${esc(d.deviceName || d.deviceId)}</small>
-      <small>${esc(a.site || d.site)} · Запросов сегодня ${esc(d.quotaUsed)} / ${esc(state.quota)}</small>
+        return `<article><div class="row"><b>${esc(a.name || d.name || d.deviceName || t.device)}</b><small>${esc(names[status] || status)}</small></div>
+      <small>${t.moodle}${esc(args.id)} · ${esc(d.deviceName || d.deviceId)}</small>
+      <small>${esc(a.site || d.site)} · ${t.today} ${esc(d.quotaUsed)} / ${esc(state.quota)}</small>
       <div class="tools">
-      ${status !== 'active' ? button('Разрешить', 'approve', args, 'primary') : ''}
-      ${status !== 'revoked' ? button('Отозвать', 'revoke', args, 'danger', 'Отозвать доступ к аккаунту ' + args.id + '?') : ''}
-      ${a !== d ? button('Отвязать', 'disassociate', args, '', 'Отвязать аккаунт ' + args.id + ' от устройства?') : ''}</div></article>`
+      ${status !== 'active' ? button(t.approve, 'approve', args, 'primary') : ''}
+      ${status !== 'revoked' ? button(t.revoke, 'revoke', args, 'danger', t.revokePrompt + args.id + '?') : ''}
+      ${a !== d ? button(t.unlink, 'disassociate', args, '', t.unlinkPrompt + args.id + t.fromDevice) : ''}</div></article>`
       }),
     )
     .join('')
@@ -80,45 +94,45 @@ function overview() {
     (s) => state.devices.filter((d) => d.status === s).length,
   )
   const total = state.devices.reduce((n, d) => n + d.requests, 0)
-  return `<section class="hero"><small>Запросы всех устройств</small><strong>${format(total)}</strong>
+  return `<section class="hero"><small>${t.total}</small><strong>${format(total)}</strong>
     <div class="meter">${stats.map((n) => `<i style="flex:${n};visibility:${n ? 'visible' : 'hidden'}"></i>`).join('')}</div>
-    <div class="row">${stats.map((n, i) => `<div><b>${n}</b><small>${['Активные', 'Ожидают', 'Отозваны'][i]}</small></div>`).join('')}</div></section>
-    ${line('Модель', state.model || 'Не выбрана')}${line('Лимит в сутки', state.quota)}
-    <h2>Заявки</h2>${accessRows(true) || empty('Нет новых заявок')}
-    <h2>Шлюз · ${esc(state.version)}</h2><small>${esc(state.publicUrl || 'Адрес не задан')}</small>
-    <div class="tools">${button('Диагностика', 'diagnostics')}${button('Пинг', 'ping')}</div>`
+    <div class="row">${stats.map((n, i) => `<div><b>${n}</b><small>${[t.activeDevices, t.pendingDevices, t.revokedDevices][i]}</small></div>`).join('')}</div></section>
+    ${line(t.model, state.model || t.noModel)}${line(t.daily, state.quota)}
+    <h2>${t.applications}</h2>${accessRows(true) || empty(t.noApplications)}
+    <h2>${t.gateway} · ${esc(state.version)}</h2><small>${esc(state.publicUrl || t.noAddress)}</small>
+    <div class="tools">${button(t.diagnostics, 'diagnostics')}${button(t.ping, 'ping')}</div>`
 }
 
 function access() {
-  return `<details><summary>Разрешить по Moodle ID</summary>${form('allow', field('id', 'Moodle ID') + '<label>Имя<input name="name"></label>', 'Добавить')}</details>
-    <h2>Устройства и аккаунты</h2><input placeholder="Поиск по имени, устройству или ID" type="search" aria-label="Поиск">
-    <section id="devices">${accessRows(false) || empty('Нет устройств')}</section>
-    <h2>Список разрешений</h2>${state.allow.map((a) => `<div class="row line"><div>${esc(a.name)} · ${esc(a.moodleId)}</div>${button('Удалить', 'disallow', { id: String(a.moodleId) }, 'danger', 'Удалить разрешение ' + a.moodleId + '?')}</div>`).join('') || empty('Список пуст')}`
+  return `<details><summary>${t.allow}</summary>${form('allow', field('id', t.moodleId) + `<label>${t.name}<input name="name"></label>`, t.add)}</details>
+    <h2>${t.accounts}</h2><input placeholder="${t.placeholder}" type="search" aria-label="${t.search}">
+    <section id="devices">${accessRows(false) || empty(t.noDevices)}</section>
+    <h2>${t.permissions}</h2>${state.allow.map((a) => `<div class="row line"><div>${esc(a.name)} · ${esc(a.moodleId)}</div>${button(t.remove, 'disallow', { id: String(a.moodleId) }, 'danger', t.removePrompt + a.moodleId + '?')}</div>`).join('') || empty(t.empty)}`
 }
 
 function models() {
   return (
     form(
       'model',
-      field('value', 'Текущая модель', state.model).replace('<input', '<input list="models"') +
+      field('value', t.currentModel, state.model).replace('<input', '<input list="models"') +
         `<datalist id="models">${state.models.map((m) => `<option value="${esc(m)}"></option>`).join('')}</datalist>`,
-      'Применить',
+      t.apply,
     ) +
-    `<div class="tools">${button('Обновить список', 'models')}${button('Тест модели', 'test')}</div><h2>Суточные лимиты</h2><small>При нуле запросы блокируются, а дампы сохраняются без ограничений.</small>` +
-    form('quota', field('value', 'Запросы на устройство', state.quota, 'number'), 'Сохранить лимит') +
+    `<div class="tools">${button(t.refreshModels, 'models')}${button(t.testModel, 'test')}</div><h2>${t.limits}</h2><small>${t.limitsHint}</small>` +
+    form('quota', field('value', t.requestsPerDevice, state.quota, 'number'), t.saveQuota) +
     form(
       'dumpQuota',
-      field('value', 'Дампы на устройство', state.dumpQuota, 'number'),
-      'Сохранить лимит дампов',
+      field('value', t.dumpsPerDevice, state.dumpQuota, 'number'),
+      t.saveDumps,
     )
   )
 }
 
 async function journal() {
   const { dumps } = await request('dumps')
-  return `<div class="tools">${button('Серверный лог', 'log')}${button('Экспорт всего', 'export')}</div><h2>Дампы</h2>
-    ${dumps.map((d) => `<div class="row line"><div>${esc(d.type)} · ${esc(d.moodleId)}<br><time>${clock(d.at)}</time></div>${button('Открыть', 'dump', { id: d.id })}</div>`).join('') || empty('Дампов нет')}
-    <h2>События</h2>${
+  return `<div class="tools">${button(t.serverLog, 'log')}${button(t.exportAll, 'export')}</div><h2>${t.dumps}</h2>
+    ${dumps.map((d) => `<div class="row line"><div>${esc(d.type)} · ${esc(d.moodleId)}<br><time>${clock(d.at)}</time></div>${button(t.open, 'dump', { id: d.id })}</div>`).join('') || empty(t.noDumps)}
+    <h2>${t.events}</h2>${
       state.log
         .slice()
         .reverse()
@@ -126,38 +140,36 @@ async function journal() {
           (e) =>
             `<article>${esc(typeof e === 'string' ? e : e.text || e.msg || JSON.stringify(e))}<br><time>${e.at ? clock(e.at) : ''}</time></article>`,
         )
-        .join('') || empty('Событий нет')
+        .join('') || empty(t.noEvents)
     }`
 }
 
 async function system() {
   const { services, config, interval, owner } = await request('system')
   const labels = {
-    MSE_BOT_TOKEN: 'Токен бота',
-    MSE_API_ID: 'API ID',
-    MSE_API_HASH: 'API hash',
-    MSE_TAILSCALE_KEY: 'Ключ Tailscale',
+    MSE_BOT_TOKEN: t.botToken,
+    MSE_API_ID: t.apiId,
+    MSE_API_HASH: t.apiHash,
+    MSE_TAILSCALE_KEY: t.tailscaleKey,
   }
-  return `<small>Владелец Telegram · ${esc(owner)}</small>
+  return `<small>${t.owner} · ${esc(owner)}</small>
     ${Object.entries(services)
       .map(
         ([
           id,
           s,
         ]) => `<article><div class="row"><b>${esc(id)}</b><small class="${s === 'active' ? 'good' : ''}">${esc(s)}</small></div>
-    <div class="tools">${['start', 'restart', 'stop'].map((value, i) => button(['Запуск', 'Перезапуск', 'Стоп'][i], 'service', { id, value }, i === 2 ? 'danger' : '', i ? 'Связь с панелью прервётся. После остановки потребуется запуск через mse. Продолжить?' : '')).join('')}</div></article>`,
+    <div class="tools">${['start', 'restart', 'stop'].map((value, i) => button([t.start, t.restart, t.stop][i], 'service', { id, value }, i === 2 ? 'danger' : '', i ? t.servicePrompt : '')).join('')}</div></article>`,
       )
       .join('')}
-    <h2>Туннель</h2><div class="tools">${Object.entries({
-      '': 'Статус',
-      doctor: 'Проверить',
-      up: 'Войти',
-      funnel: 'Funnel',
-      serve: 'Serve',
-      cloudflared: 'Cloudflare',
-      'cloudflared-off': 'Стоп Cloudflare',
-      'funnel-reset': 'Сброс Funnel',
-      off: 'Выключить',
+    <h2>${t.tunnel}</h2><div class="tools">${Object.entries({
+      '': t.status,
+      doctor: t.check,
+      up: t.login,
+      funnel: t.funnel,
+      serve: t.serve,
+      'funnel-reset': t.reset,
+      off: t.off,
     })
       .map(([value, label]) =>
         button(
@@ -166,30 +178,30 @@ async function system() {
           { value },
           '',
           value && value !== 'doctor'
-            ? 'Связь может прерваться. После смены адреса обновите панель через минуту. Продолжить?'
+            ? t.tunnelPrompt
             : '',
         ),
       )
       .join('')}</div>
-    <h2>Уведомления</h2>${form('config', field('value', 'Интервал в запросах, 0 отключает', interval, 'number'), 'Сохранить', 'MSE_REQUEST_NOTIFY_EVERY')}
-    <h2>Настройки</h2><small>Изменения ключей вступят в силу после перезапуска службы. ID владельца и Serverless меняются через mse miniapp.</small>
+    <h2>${t.notifications}</h2>${form('config', field('value', t.interval, interval, 'number'), t.save, 'MSE_REQUEST_NOTIFY_EVERY')}
+    <h2>${t.settings}</h2><small>${t.settingsHint}</small>
     ${Object.entries(labels)
       .map(
         ([id, title]) =>
-          `<details><summary>${title} · ${config[id] ? 'задан' : 'пусто'}</summary>${form('config', field('value', 'Новое значение', '', 'password'), 'Заменить', id)}</details>`,
+          `<details><summary>${title} · ${config[id] ? t.configured : t.unset}</summary>${form('config', field('value', t.newValue, '', 'password'), t.replace, id)}</details>`,
       )
       .join('')}
-    <h2>Обновление</h2>${button('Обновить MSE', 'update', {}, 'danger', 'Запустить установщик и перезапустить службы?')}`
+    <h2>${t.update}</h2>${button(t.updateMse, 'update', {}, 'danger', t.updatePrompt)}`
 }
 
 async function render() {
-  try {
+  if (page !== 4) {
     state = await request('state')
-  } catch (error) {
-    if (page !== 4) throw error
+    if (state.gatewayOffline) page = 4
   }
   const content = await [overview, access, models, journal, system][page]()
-  main.innerHTML = `<h1>${pages[page][0]}</h1><section id="output"></section>${content}`
+  const notice = state?.gatewayOffline ? `<p class="error">${t.offline}</p>` : ''
+  main.innerHTML = `<h1>${pages[page][0]}</h1>${notice}<section id="output"></section>${content}`
   nav.hidden = false
   nav.innerHTML = pages
     .map(
@@ -203,14 +215,19 @@ async function run(fn) {
   if (busy) return
   busy = true
   statusLine.className = ''
-  statusLine.textContent = 'Загрузка…'
+  statusLine.textContent = t.loading
   document.querySelectorAll('button').forEach((b) => (b.disabled = true))
   try {
-    statusLine.textContent = (await fn()) || 'Обновлено в ' + new Date().toLocaleTimeString('ru')
+    statusLine.textContent = (await fn()) || t.updated + new Date().toLocaleTimeString('en')
   } catch (e) {
+    if (e.message === t.denied || e.message === t.telegramOnly) {
+      main.replaceChildren()
+      nav.hidden = true
+      state = null
+    }
     statusLine.className = 'error'
     statusLine.textContent =
-      e.message === 'Failed to fetch' ? 'Нет связи с MSE. Проверьте шлюз и бота.' : e.message
+      e.message || t.unavailable
   } finally {
     busy = false
     document.querySelectorAll('button').forEach((b) => (b.disabled = false))
@@ -228,25 +245,25 @@ async function act(action, args) {
     a.download = 'mse.json'
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 30000)
-    return 'Экспорт подготовлен'
+    return t.exported
   }
   const data = await request(action, args)
   if (['log', 'dump', 'diagnostics', 'ping', 'test', 'tunnel'].includes(action)) {
     const out = document.querySelector('#output')
     out.innerHTML = data.checks
       ? data.checks.map((c) => line(c.name, c.detail)).join('') +
-        '<details><summary>Подробности</summary>' +
+        `<details><summary>${t.details}</summary>` +
         json(data) +
         '</details>'
       : action === 'log'
-        ? `<pre>${esc(data.log || 'Лог пуст')}</pre>`
+        ? `<pre>${esc(data.log || t.emptyLog)}</pre>`
         : json(data.dump || data)
     window.scrollTo(0, 0)
-    return data.ok === false ? 'Проверка не пройдена' : 'Результат получен'
+    return data.ok === false ? t.failed : t.complete
   }
-  if (data.queued) return 'Команда отправлена. Обновите статус через несколько секунд.'
+  if (data.queued) return t.queued
   await render()
-  return data.ok === false ? 'Не удалось обновить список' : 'Сохранено'
+  return data.ok === false ? t.refreshError : t.saved
 }
 
 document.addEventListener('click', async (e) => {
@@ -290,24 +307,11 @@ main.addEventListener('input', (e) => {
 })
 
 async function connect() {
-  if (!tg?.initData || !tg.Serverless) throw Error('Откройте панель через бота в Telegram')
-  const response = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(Error('Serverless не отвечает')), 15000)
-    tg.Serverless.call('mseAccess', {}, (err, res) => {
-      clearTimeout(timer)
-      if (err) reject(Error('Ошибка Telegram Serverless'))
-      else resolve(res)
-    })
-  })
-  if (!response?.gateway) {
-    main.replaceChildren()
-    nav.hidden = true
-    gateway = null
-    throw Error('Нет доступа к панели')
-  }
-  gateway = response.gateway
+  if (!tg?.initData || !tg.Serverless) throw Error(t.telegramOnly)
   await render()
 }
+document.title = t.title
+document.querySelectorAll('[data-text]').forEach(el => {el.textContent = t[el.dataset.text]})
 tg?.ready()
 tg?.expand()
 run(connect)

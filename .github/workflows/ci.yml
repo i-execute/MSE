@@ -40,7 +40,7 @@ jobs:
       - name: get.sh finds the local tree
         run: bash Storage/get.sh --dry-run --no-tunnel --yes
       - name: panel (no tty → status)
-        run: python3 Server/stack/mse_setup.py --status || true
+        run: python3 Server/stack/mse_setup.py || true
       - name: panel renders with a pty
         run: python3 tests/tui_smoke.py
       - name: installer dialogue and port persistence (pty)
@@ -60,6 +60,7 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - name: self-test
         run: |
+          node --test tests/serverless.test.js
           python3 tests/bot_selftest.py
           python3 tests/bot_browser.py
           python3 -m pytest -q tests/test_tui_diagnostics.py

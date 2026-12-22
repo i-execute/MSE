@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import socket
 import sys
 import tempfile
 import time
@@ -17,7 +18,8 @@ from telethon.extensions import BinaryReader
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "Server"))
-from bot import dashboard, deploy, main
+from bot import credentials, deploy, main
+from bot.relay import Relay
 from bot.client import Gateway
 from stack import mse_setup
 
@@ -44,23 +46,18 @@ def deployment():
         assert all(CLOUD not in f.read_text() for f in (cwd / "dist/MSE").iterdir())
 
     with patch("subprocess.run", cli):
-        assert deploy.publish(CLOUD, 42, "https://gateway.example.com") == ORIGIN + "/MSE/index.html"
+        assert deploy.publish(CLOUD, 42) == ORIGIN + "/MSE/index.html"
     assert len(calls) == 2 and "push" in calls[-1]
-    with patch("subprocess.run", cli):
-        deploy.publish(CLOUD, 42, "https://gateway.example.com", endpoint_only=True)
-    assert "dist" not in calls[-1]
 
 
 def setup_cli(data):
     path = data / "cli.env"
-    url = "https://gateway.example.com"
     env = {
         "MSE_TGCLOUD_TOKEN": CLOUD,
         "MSE_BOT_TOKEN": "123456:" + "a" * 32,
         "MSE_OWNER_ID": "42",
         "MSE_API_ID": "20",
         "MSE_API_HASH": "a" * 32,
-        "MSE_PUBLIC_URL": url,
     }
     with patch.dict(os.environ, MSE_ENV_FILE=str(path)):
         app = mse_setup.Setup([], env)
@@ -68,9 +65,9 @@ def setup_cli(data):
         deploy, "publish", return_value=ORIGIN
     ) as publisher, patch("subprocess.run") as service:
         assert app.miniapp() == 0
-        publisher.assert_called_once_with(CLOUD, "42", url)
+        publisher.assert_called_once_with(CLOUD, "42")
         assert service.call_count == 2
-    assert mse_setup.env_read(path)["MSE_MINIAPP_GATEWAY"] == url
+    assert mse_setup.env_read(path)["MSE_TGCLOUD_TOKEN"] == CLOUD
     assert path.stat().st_mode & 0o777 == 0o600
     assert CLOUD not in mse_setup.mask_secret("TGCLOUD_TOKEN", CLOUD)
 
@@ -99,8 +96,12 @@ async def telegram(data):
 
 
 async def integration(data):
-    dashboard.ENV_FILE = data / "test.env"
-    dashboard.ENV_FILE.write_text("MSE_BOT_TOKEN=secret\nMSE_OWNER_ID=42\n")
+    credentials.ENV_FILE = data / "test.env"
+    credentials.ENV_FILE.write_text("MSE_BOT_TOKEN=secret\nMSE_OWNER_ID=42\n")
+    with socket.socket() as a, socket.socket() as b:
+        a.bind(("127.0.0.1", 0))
+        b.bind(("127.0.0.1", 0))
+        public, private = a.getsockname()[1], b.getsockname()[1]
 
     async def upstream(request):
         assert (await request.json())["messages"][0]["content"] == "Ping"
@@ -116,35 +117,35 @@ async def integration(data):
         os.environ,
         MSE_DATA_DIR=str(data),
         MSE_ADMIN_TOKEN="fixture-admin",
-        MSE_PORT="18010",
+        MSE_PORT=str(public), MSE_ADMIN_PORT=str(private), MSE_HOST="127.0.0.1",
         MSE_UPSTREAM_PORT=str(server.addresses[0][1]),
         MSE_UPSTREAM_HOST="127.0.0.1",
         AI_PROXY="",
     )
-    script = """const {server}=require('./Server/mse-router.js');
-server.listen(0,'127.0.0.1',()=>console.log(server.address().port))"""
     proc = await asyncio.create_subprocess_exec(
-        "node", "-e", script, env=env, cwd=ROOT, stdout=asyncio.subprocess.PIPE
+        "node", "Server/mse-router.js", env=env, cwd=ROOT, stdout=asyncio.subprocess.PIPE
     )
     try:
-        port = int(await asyncio.wait_for(proc.stdout.readline(), 8))
-        url = f"http://127.0.0.1:{port}"
-        gateway = Gateway(url, "fixture-admin")
-        runner = web.AppRunner(dashboard.application(gateway, TOKEN, 42, CLOUD))
-        await runner.setup()
-        await web.UnixSite(runner, str(data / "miniapp.sock")).start()
+        assert await asyncio.wait_for(proc.stdout.readline(), 8)
+        url = f"http://127.0.0.1:{public}"
+        keys = SimpleNamespace(owner=42, token=TOKEN, cloud=CLOUD,
+                               admin_url=f"http://127.0.0.1:{private}", admin_token="fixture-admin")
         async with ClientSession() as session:
+            relay = Relay(keys, session)
+            for path in ("/MSE/index.html", "/MSE/app.js", "/miniapp", "/admin/state"):
+                async with session.get(url + path, headers={"x-admin-token": "fixture-admin"}) as response:
+                    assert response.status == 404
+            async with session.get(url + "/health") as response:
+                assert response.status == 200
 
-            async def post(action, args=None, auth=None, origin=ORIGIN, status=200):
-                async with session.post(
-                    url + "/miniapp",
-                    headers={"Origin": origin},
-                    json={"auth": signed() if auth is None else auth, "action": action, "args": args or {}},
-                ) as res:
-                    assert res.status == status, (action, res.status, await res.text())
-                    if status == 200:
-                        assert res.headers["Access-Control-Allow-Origin"] == ORIGIN
-                        return await res.json()
+            async def post(action, args=None, auth=None, status=200):
+                job = {"id": "a" * 32, "owner": 42, "created": int(time.time() * 1000),
+                       "auth": signed() if auth is None else auth, "action": action, "args": args or {}}
+                relay.exchange = AsyncMock(side_effect=[job, True])
+                assert await relay.step()
+                result = json.loads(relay.exchange.await_args.args[0]["reply"]["chunk"])
+                assert ("error" in result) == (status != 200), (action, result)
+                return result
 
             for raw in (
                 "",
@@ -155,7 +156,6 @@ server.listen(0,'127.0.0.1',()=>console.log(server.address().port))"""
                 signed() + "x",
             ):
                 await post("state", auth=raw, status=403)
-            await post("state", origin="https://invalid.example.com", status=403)
             await post("config", {"id": "MSE_OWNER_ID", "value": "1"}, status=400)
             await post("config", {"id": "MSE_API_ID", "value": "2\nX=3"}, status=400)
             await post("service", {"id": "ssh", "value": "restart"}, status=400)
@@ -170,8 +170,7 @@ server.listen(0,'127.0.0.1',()=>console.log(server.address().port))"""
             assert not (await post("state"))["allow"]
             assert (await post("dumps"))["dumps"] == []
             await post("dump", {"id": "../x"}, status=502)
-            assert dashboard.ENV_FILE.stat().st_mode & 0o777 == 0o600
-        await runner.cleanup()
+            assert credentials.ENV_FILE.stat().st_mode & 0o777 == 0o600
     finally:
         if proc.returncode is None:
             proc.terminate()
@@ -185,7 +184,7 @@ async def run():
         setup_cli(Path(tmp))
         await telegram(Path(tmp))
         await integration(Path(tmp))
-    print("PASS Telethon, deployment, owner checks, Mini App proxy and gateway")
+    print("PASS Telethon, deployment, owner checks, Serverless relay and gateway")
 
 
 if __name__ == "__main__":

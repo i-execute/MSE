@@ -1,4 +1,3 @@
-import asyncio
 import hashlib
 import hmac
 import json
@@ -6,24 +5,14 @@ import os
 import re
 import subprocess
 import time
-from pathlib import Path
 from urllib.parse import parse_qsl
 
-from aiohttp import web
-
 from .client import GatewayError, tunnel_do, tunnel_status
-from .deploy import origin
+from .credentials import FIELDS, save, settings
+from .i18n import text as message
 
-ENV_FILE = Path(os.getenv("MSE_ENV_FILE", "/etc/mse/mse.env"))
 UNITS = ("mse-router", "mse-bot")
 TUNNEL = os.getenv("MSE_TUNNEL_SCRIPT", "/usr/local/bin/mse-tunnel.sh")
-FIELDS = {
-    "MSE_REQUEST_NOTIFY_EVERY": r"[0-9]{1,8}",
-    "MSE_TAILSCALE_KEY": r"tskey-[a-zA-Z0-9_-]+",
-    "MSE_API_ID": r"[1-9][0-9]{0,9}",
-    "MSE_API_HASH": r"[0-9a-fA-F]{32}",
-    "MSE_BOT_TOKEN": r"[0-9]+:[a-zA-Z0-9_-]{20,}",
-}
 
 
 def authorized(raw, token, owner):
@@ -47,28 +36,17 @@ def authorized(raw, token, owner):
         return False
 
 
-def settings():
-    return dict(
-        line.split("=", 1)
-        for line in ENV_FILE.read_text().splitlines()
-        if "=" in line and not line.startswith("#")
-    )
-
-
-def save(key, value):
-    lines = [line for line in ENV_FILE.read_text().splitlines() if not line.startswith(key + "=")]
-    tmp = ENV_FILE.with_suffix(".dashboard.tmp")
-    with os.fdopen(os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW, 0o600), "w") as f:
-        f.write("\n".join([*lines, f"{key}={value}", ""]))
-    tmp.replace(ENV_FILE)
-
-
 def execute(gw, action, args):
     device = args.get("device", "")
     mid = args.get("id", "")
     value = args.get("value", "")
     if action == "state":
-        state = gw.admin_state()
+        try:
+            state = gw.admin_state()
+        except GatewayError as exc:
+            if exc.status:
+                raise
+            return {"gatewayOffline": True}
         state.pop("proxy", None)
         state.pop("upstream", None)
         return state
@@ -142,53 +120,9 @@ def execute(gw, action, args):
             "off",
             "doctor",
             "funnel-reset",
-            "cloudflared",
-            "cloudflared-off",
         ):
             ok, text = tunnel_do(value, TUNNEL, int(os.environ["MSE_PORT"]))
             if ok and value in ("funnel", "serve") and re.fullmatch(r"https://[a-zA-Z0-9.-]+", text):
                 save("MSE_PUBLIC_URL", text)
             return {"ok": ok, "result": text}
-    raise ValueError("Invalid command")
-
-
-def application(gw, token, owner, cloud):
-    allowed = origin(cloud)
-    lock = asyncio.Lock()
-
-    async def api(request):
-        if request.headers.get("Origin") != allowed:
-            raise web.HTTPForbidden()
-        headers = {
-            "Access-Control-Allow-Origin": allowed,
-            "Cache-Control": "no-store",
-            "Access-Control-Allow-Headers": "content-type",
-            "Access-Control-Allow-Methods": "POST",
-        }
-        if request.method == "OPTIONS":
-            return web.Response(status=204, headers=headers)
-        try:
-            data = await request.json()
-            if not isinstance(data, dict) or not authorized(data.get("auth"), token, owner):
-                return web.json_response(
-                    {"error": "Откройте панель заново из Telegram"}, status=403, headers=headers
-                )
-            args = data.get("args", {})
-            if not isinstance(args, dict) or any(not isinstance(v, str) for v in args.values()):
-                raise ValueError
-            async with lock:
-                result = await asyncio.to_thread(execute, gw, data.get("action"), args)
-            return web.json_response(result, headers=headers)
-        except GatewayError as exc:
-            return web.json_response({"error": exc.message[:250]}, status=502, headers=headers)
-        except (ValueError, TypeError, RecursionError):
-            return web.json_response({"error": "Проверьте параметры"}, status=400, headers=headers)
-        except (OSError, subprocess.SubprocessError):
-            return web.json_response(
-                {"error": "Системная операция не выполнена"}, status=503, headers=headers
-            )
-
-    app = web.Application(client_max_size=16384)
-    app.router.add_post("/miniapp", api)
-    app.router.add_options("/miniapp", api)
-    return app
+    raise ValueError(message("parameters"))

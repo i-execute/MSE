@@ -216,7 +216,8 @@ def test_setup_tui_diagnostics_and_cli():
     assert setup.show_router_diagnostics() == 0
     assert setup.show_diagnostics() == 0
 
-    assert mse_setup.main(["--help"]) == 0
+    for arg in ("--help", "--diag", "miniapp", "update", "--status"):
+        assert mse_setup.main([arg]) == 2
 
     gw_srv.shutdown()
     gw_srv.server_close()

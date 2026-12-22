@@ -4,7 +4,7 @@ Three runs, each in a throwaway sandbox (PREFIX/ENV_DIR/STATE_DIR under /tmp, no
 
   1. a pipe (no terminal): the installer must install what it can and print the exact commands for the three
      values it could not ask for;
-  2. a pty (a terminal): it must ask for bot token / owner id / tailscale key, validate each, write them into
+  2. a pty (a terminal): it must ask for API ID / API hash / bot token / user ID / Tailscale key, validate each, write them into
      mse.env with mode 600, and accept nothing that does not look right;
   3. order: on a run that gets a tailscale key, the tunnel step must come after the files and before the router
      restart, and the restart must only happen when a public address actually arrived;
@@ -23,6 +23,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import atexit
 import time
 from pathlib import Path
 
@@ -75,6 +76,7 @@ esac
 
 def sandbox() -> dict:
     base = Path(tempfile.mkdtemp(prefix="mse-inst-"))
+    atexit.register(shutil.rmtree, base, ignore_errors=True)
     bin_dir = base / "bin"
     bin_dir.mkdir()
     for name, body in STUBS.items():
@@ -150,7 +152,7 @@ def pty_run(answers: list[str], extra_env: dict | None = None, timeout: float = 
                 break
             output += chunk
         text = output.decode("utf-8", "replace")
-        asked = len(re.findall(r"(?m)^\s*(bot token|owner telegram id|tailscale auth key):", text))
+        asked = len(re.findall(r"(?m)^\s*(api id|api hash|bot token|user id|tailscale auth key):", text))
         while pending and typed < asked:
             os.write(master, (pending.pop(0) + "\n").encode())
             typed += 1
@@ -242,27 +244,29 @@ def main() -> int:
     print("== 1. a pipe: no terminal, so no questions — exact commands instead")
     proc, text = pipe_run({})
     check(proc.returncode == 0, "the pipe run finishes (exit " + str(proc.returncode) + ")")
-    check("MSE_BOT_TOKEN=1234567890:AAH" in text, "it prints the exact command for the bot token")
-    check("@userinfobot" in text, "it says where the owner id comes from")
-    check("login.tailscale.com" in text, "it says where the tailscale key comes from")
-    check("cannot ask" in text, "it says plainly why it did not ask")
+    check("Open mse" in text, "non-interactive installation points to mse")
 
-    print("\n== 2. a terminal: it asks for all three and validates them")
-    answers = ["not-a-token", "1234567890:AAH-test-token-0123456789",                                    
-               "abc", "100000001",                                                                     
-               "tskey-auth-test-0000000000"]                                     
+    print("\n== 2. Five credentials in order")
+    answers = ["12345", "a" * 32, "not-a-token", "1234567890:" + "a" * 30 + "0123456789",
+               "abc", "100000001", "tskey-auth-test-0000000000"]
     text, box = pty_run(answers)
     check(re.findall(r"bot token:", text).__len__() >= 2, "the bot token is asked again after a bad answer")
     check("does not look like" in text, "a bad answer is called out, not accepted")
-    check("owner telegram id" in text, "the owner id is asked")
+    check("user id" in text, "the owner id is asked")
     check("tailscale auth key" in text, "the tailscale key is asked")
     env = read_env(box)
+    check(env.get("MSE_API_ID") == "12345" and env.get("MSE_API_HASH") == "a"*32, "API credentials persisted")
+    check("a"*32 not in text and "tskey-auth-test-" not in text, "secrets stay hidden")
     check(env.get("MSE_BOT_TOKEN", "").endswith("0123456789"), "the bot token lands in mse.env")
     check(env.get("MSE_OWNER_ID") == "100000001", "the owner id lands in mse.env")
     check(env.get("MSE_TAILSCALE_KEY", "").startswith("tskey-auth-"), "the tailscale key lands in mse.env")
     ports = [int(env.get(key, "0")) for key in ("MSE_PORT", "MSE_UPSTREAM_PORT")]
     check(all(20000 <= port <= 60000 for port in ports) and ports[0] != ports[1], "two distinct random ports land in mse.env")
-    check(env.get("MSE_ADMIN_URL") == "http://127.0.0.1:" + str(ports[0]), "admin URL uses the selected router port")
+    admin = int(env["MSE_ADMIN_PORT"])
+    check(admin not in ports and env["MSE_ADMIN_URL"] == f"http://127.0.0.1:{admin}", "administration uses its own loopback port")
+    check(all((Path(box["MSE_UNIT_DIR"]) / name).is_file() for name in (
+        "mse-router.service", "mse-bot.service", "mse-dashboard.service", "mse-watchdog.timer"
+    )), "service units installed")
     unit = Path(box["MSE_UNIT_DIR"]) / "mse-router.service"
     check(unit.exists() and ("EnvironmentFile=" + str(Path(box["MSE_ENV_DIR"]) / "mse.env")) in unit.read_text(), "router unit reads the selected ports from env")
     env_file = Path(box["MSE_ENV_DIR"]) / "mse.env"
@@ -286,6 +290,7 @@ def main() -> int:
     env3 = read_env(box)
     check(str(env3.get("MSE_PUBLIC_URL", "")).startswith("https://"), "the address is written into MSE_PUBLIC_URL")
     check("router:    answers, with the address in /health" in text, "the installer confirms /health after the restart")
+    check("systemctl restart mse-bot.service" in seq and seq.index("systemctl restart mse-bot.service") < funnel_at, "Telethon starts independently of Funnel")
     check("mse-bot: active" in text, "the installer confirms the bot unit is active")
     held = []
     try:
@@ -304,9 +309,9 @@ def main() -> int:
         for sock in held:
             sock.close()
 
-    print("\n== 4. the panel asks for the same three keys before it installs (bug 7)")
-    tui = tui_run([b"\x1b[B", b"\x1b[B", b"\r", b"\r", b"\x1b"], wait_for="Control Center")
-    for prompt in ("bot token", "owner id", "tailscale key"):
+    print("\n== 4. First setup")
+    tui = tui_run([b"\x1b"], wait_for="First setup")
+    for prompt in ("api id", "api hash", "bot token", "user id", "tailscale key"):
         check(prompt in tui.lower(), "the panel asks for the " + prompt)
     check("space" in tui.lower() and "enter" in tui.lower(), "and the footer says how a field is filled")
 

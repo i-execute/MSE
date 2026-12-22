@@ -1,24 +1,24 @@
-# Панель MSE в Telegram
+# MSE for Telegram
 
-После установки или обновления сервера настройте публичный HTTPS-адрес шлюза в разделе Gateway Domain команды `sudo mse`. Для доступа из любой сети нужен публичный туннель. Tailscale Serve требует подключения к вашей сети Tailscale.
+Run `mse` with administrator privileges. All actions are in the interactive menu.
 
-Запустите `sudo mse miniapp` или откройте Telegram Mini App в меню `sudo mse`. Выберите поле стрелками, нажмите пробел для редактирования и Enter для сохранения. Повторный Enter подтверждает публикацию.
+## First setup
 
-| Поле | Что указать |
+Enter the Telegram API ID, API hash, bot token, numeric Telegram user ID and Tailscale auth key. Use Space to edit a field and Enter to save it. Confirm the form to install the services with default settings.
+
+Open **Telegram Serverless** in the menu and enter the BotFather CLI token for this bot's dedicated Serverless project. The installer publishes the dashboard and starts the connector. Send `/start` to the bot in a private chat. Only the configured Telegram user can open the dashboard.
+
+Repeat the Serverless menu action after changing the owner or updating the Mini App. The dashboard requires Telegram Serverless. There is no self-hosted dashboard.
+
+## Services
+
+| Unit | Purpose |
 | --- | --- |
-| Serverless token | CLI-токен формата `app<id>:<secret>` из BotFather для приложения этого бота |
-| Owner ID | Положительный числовой Telegram ID владельца |
-| Bot token | Токен этого же бота из BotFather |
-| API ID и API hash | Данные приложения Telegram с my.telegram.org для Telethon |
+| mse-router | Extension gateway on the Tailscale Funnel port and administrative API on a separate loopback port |
+| mse-bot | Telethon notifications and dashboard launch button |
+| mse-dashboard | Outbound connector to Telegram Serverless |
+| mse-watchdog.timer | Recovery of an active Tailscale Funnel |
 
-Значения из установленной конфигурации подставляются автоматически. Для MSE нужен отдельный проект Serverless. При обнаружении чужих страниц публикация прервётся. После успешной публикации CLI запишет настройки в файл окружения с правами 0600 и перезапустит mse-bot.
+The Mini App uses the Telegram SDK. The Serverless endpoint checks the owner ID. The connector retrieves pending commands through the Telegram Cloud management API and verifies the signed Telegram session locally before execution. Pending requests expire in 25 seconds. Reply chunks expire in 180 seconds. Reopen the Mini App after 15 minutes to renew the session.
 
-Отправьте боту `/start` в личном чате. Панель открывается по кнопке в сообщении или в меню. Если Telegram предлагает настроить Main Mini App в BotFather, используйте URL из вывода CLI. Через 15 минут откройте панель заново для обновления подписи.
-
-## Обслуживание
-
-- После обновления интерфейса или смены владельца повторите `sudo mse miniapp`. Переносите бота и токен Serverless вместе.
-- При изменении MSE_PUBLIC_URL бот обновляет адрес в Serverless. Подождите минуту и нажмите «Обновить».
-- Если остановить шлюз или бота, панель потеряет связь. Для восстановления выполните `sudo systemctl restart mse-router mse-bot` на сервере.
-- Для диагностики используйте `sudo mse --diag` и `sudo journalctl -u mse-bot -n 50`. Файлы сессий Telethon и файл окружения содержат секреты.
-- Обычные настройки и действия проходят через локальный сокет miniapp.sock. Мобильное приложение передаёт подписанные данные Telegram на HTTPS-шлюз MSE. Административный токен остаётся на сервере.
+The CLI token stays on the server. Keep the environment file and Telethon session private. The connector uses the management run interface of @tgcloud/cli 0.3.0. If Telegram changes that interface or limits requests, check the connector log in **Service Control**.

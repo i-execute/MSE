@@ -24,4 +24,7 @@ trap 'rm -rf "$TMP"' EXIT
 curl -4 -fsSL "https://raw.githubusercontent.com/$REPO/$REF/Server/stack/install.sh" -o "$TMP/install.sh" \
   || die "could not download the installer from $REPO@$REF"
 
+if [ -t 1 ] && [ -r /dev/tty ]; then
+  exec bash "$TMP/install.sh" "$@" < /dev/tty
+fi
 exec bash "$TMP/install.sh" "$@" < /dev/null

@@ -1,19 +1,3 @@
-"""MSE setup — the server's control panel in the terminal.
-
-A port of `Storage/obhod_setup.py` from i-execute/OBHOD: the same engine (glyphs, theme, cbreak session, KeyReader,
-Menu, CheckMenu, FieldEditor, LiveBox, Spinner) and the same manner of screens — frames, pills, steps, live
-progress. Only the content changed: instead of Xray-core and FreeTurn there is the MSE router, the AI backend,
-the tailscale tunnel and the bot.
-
-    sudo mse              the interactive panel (the OBHOD menu)
-    sudo mse update       update the code and dependencies in place
-    sudo mse --status     the same without questions: print the state and exit (for scripts and CI)
-    sudo mse --version
-
-What it does: installs and repairs the stack, shows the health (router, backend, tunnel, bot), edits
-/etc/mse/mse.env, brings tailscale and the funnel up, restarts the services and reads the journal. The model key
-is never asked for and never stored here: it lives in the AI backend.
-"""
 from __future__ import annotations
 
 import atexit
@@ -49,7 +33,7 @@ CRLF_TIMEOUT = 0.015
 SECRET_ENV = ("TGCLOUD_TOKEN", "BOT_TOKEN", "API_HASH", "TAILSCALE_KEY")
 TOKEN_RE = re.compile(r"^[0-9]{5,}:[A-Za-z0-9_-]{30,}$")
 HASH_RE = re.compile(r"^[0-9a-fA-F]{32}$")
-TSKEY_RE = re.compile(r"^tskey-(?:auth|client|api)-[A-Za-z0-9_-]{10,}$")
+TSKEY_RE = re.compile(r"^tskey-auth-[A-Za-z0-9_-]{10,}$")
 ANSI_RE = re.compile("\033\\[[0-9;?]*[A-Za-z]")
 SGR_PART_RE = re.compile("(\033\\[[0-9;?]*[A-Za-z])")
 
@@ -1715,12 +1699,11 @@ class Setup:
             paint("1", theme.accent, theme.bold) + paint(" " + g.half + " ", theme.muted) + paint("Control Center", theme.title),
             [
                 RadioOption("health", "Health & Status", "Router, AI backend, tunnel and bot: what is alive, where it lives", "status"),
-                RadioOption("domain", "Gateway Domain", "Public address tunnel: Cloudflared (quick tunnel) or Tailscale Funnel", "tunnel"),
-                RadioOption("install", "Install / Self-Heal", "Install or repair the stack: code, venv, systemd services", "repair" if installed else "install"),
+                RadioOption("domain", "Gateway Domain", "Tailscale Funnel and HTTPS diagnostics", "tunnel"),
+                RadioOption("install", "Install / Self-Heal", "Install, repair, update or uninstall MSE", "repair" if installed else "install"),
                 RadioOption("service", "Service Control", "Start, stop, restart services and view journal logs", "control"),
                 RadioOption("settings", "Settings & Credentials", "Model, daily quota, bot token, owner id, ports", "config"),
-                RadioOption("miniapp", "Telegram Mini App", "Set owner ID and Serverless token, publish dashboard", "deploy"),
-                RadioOption("uninstall", "Uninstall MSE", "Remove services, binaries, and optional full data wipe", "danger"),
+                RadioOption("miniapp", "Telegram Serverless", "Link the dashboard with a Serverless token", "deploy"),
             ],
             subtitle="Arrows to move, Space to select, Enter to run.",
             step_note=paint("main menu", theme.muted),
@@ -1729,6 +1712,26 @@ class Setup:
         if choice < 0:
             return False
         self.action = menu.items[choice].key
+        groups = {
+            "health": [
+                RadioOption("health", "Status", "Service health"),
+                RadioOption("diag", "Diagnostics", "Check gateway and model providers"),
+                RadioOption("router", "Router diagnostics", "Inspect backend and models"),
+                RadioOption("ping", "Ping", "Measure latency"),
+                RadioOption("version", "Version", "Show installed version"),
+            ],
+            "install": [
+                RadioOption("install", "Install / Self-Heal", "Install or repair all services"),
+                RadioOption("update", "Update MSE", "Keep settings and data"),
+                RadioOption("uninstall", "Uninstall MSE", "Remove services and code", "danger"),
+            ],
+        }
+        if self.action in groups:
+            options = groups[self.action]
+            index = Menu("Diagnostics" if self.action == "health" else "Maintenance", options).ask(0)
+            if index < 0:
+                return False
+            self.action = options[index].key
         self.quick = True
         return True
 
@@ -1742,7 +1745,7 @@ class Setup:
         dump_quota_str = "unlimited" if dump_quota_val in ("0", "") else f"{dump_quota_val}/day"
         rows.append(fact("model", self.env.get("MSE_MODEL", "—")) + "   " + fact("quota", self.env.get("MSE_DAILY_QUOTA", "—") + "/day") + "   " + fact("dump quota", dump_quota_str))
         rows.append(fact("address", self.env.get("MSE_PUBLIC_URL") or "not yet (Gateway Domain)"))
-        rows.append(fact("exposed via", "tunnel (Cloudflared or Tailscale) → 127.0.0.1:" + self.stack.port))
+        rows.append(fact("exposed via", "tunnel (Tailscale) → 127.0.0.1:" + self.stack.port))
         panel("stack health", rows, self.limit, theme.frame, pill("read-only", theme.badge_info))
 
     def show_diagnostics(self) -> int:
@@ -1830,31 +1833,36 @@ class Setup:
                 out[key] = str(value).strip()
         return out
 
-    def is_cloudflared_active(self) -> bool:
-        url = self.env.get("MSE_PUBLIC_URL", "")
-        if "trycloudflare.com" in url or "cloudflare" in url:
-            return True
-        tb_file = Path(self.state_dir) / "tunnel.json"
-        if tb_file.is_file():
-            try:
-                data = json.loads(tb_file.read_text(encoding="utf-8"))
-                if data.get("backend") == "cloudflared":
-                    return True
-            except Exception:
-                pass
-        return False
+    def units_missing(self):
+        directory = Path(self.env.get("MSE_UNIT_DIR", "/etc/systemd/system"))
+        return any(not (directory / unit).is_file() for unit in (
+            "mse-router.service", "mse-bot.service", "mse-dashboard.service",
+            "mse-watchdog.service", "mse-watchdog.timer",
+        ))
 
-    def missing_keys(self) -> list[str]:
-        """What the first run would still have to ask for: shown before the install, not discovered halfway."""
-        missing = []
-        if not str(self.credentials.get("BOT_TOKEN") or self.env.get("MSE_BOT_TOKEN", "")).strip():
-            missing.append("bot token (BotFather)")
-        if not str(self.credentials.get("OWNER_ID") or self.env.get("MSE_OWNER_ID", "")).strip():
-            missing.append("owner id (@userinfobot)")
-        if not self.is_cloudflared_active():
-            if not str(self.credentials.get("TAILSCALE_KEY") or self.env.get("MSE_TAILSCALE_KEY", "")).strip():
-                missing.append("tailscale key (login.tailscale.com/admin/settings/keys)")
-        return missing
+    def initial_fields(self):
+        return [
+            Field("API_ID", "api id", False, self.contrib_or("API_ID"), "my.telegram.org"),
+            Field("API_HASH", "api hash", True, self.contrib_or("API_HASH"), "my.telegram.org"),
+            Field("BOT_TOKEN", "bot token", True, self.contrib_or("BOT_TOKEN"), "BotFather"),
+            Field("OWNER_ID", "user id", False, self.contrib_or("OWNER_ID"), "Telegram user ID"),
+            Field("TAILSCALE_KEY", "tailscale key", True, self.contrib_or("TAILSCALE_KEY"), "Tailscale auth key"),
+        ]
+
+    def missing_keys(self):
+        return [f.label for f in self.initial_fields() if not f.value or f.check()]
+
+    def first_setup(self):
+        fields = self.initial_fields()
+        editor = FieldEditor("First setup", fields, subtitle="Space to edit, Enter to install with defaults")
+        while editor.ask():
+            missing = next((f for f in fields if not f.value.strip() or f.check()), None)
+            if missing is None:
+                self.credentials.update({f.name: f.value.strip() for f in fields})
+                return True
+            editor.index = fields.index(missing)
+            editor.banner_error = missing.label + " is required"
+        return False
 
     def installer_argv(self) -> list[str]:
         script = Path(self.prefix) / "stack" / "install.sh"
@@ -1930,6 +1938,7 @@ class Setup:
                 RadioOption("start", "Start mse-router", "systemctl start mse-router.service"),
                 RadioOption("stop", "Stop mse-router", "systemctl stop mse-router.service"),
                 RadioOption("restart-bot", "Restart mse-bot", "systemctl restart mse-bot.service (needs a bot token)"),
+                RadioOption("restart-dashboard", "Restart Serverless connector", "Restart mse-dashboard"),
                 RadioOption("logs", "Show recent logs", "journalctl -u mse-router -n 40 and mse-bot"),
             ],
             subtitle="What to do with the service.",
@@ -1946,7 +1955,7 @@ class Setup:
         cmd = self.service_cmd
         rows = []
         if cmd == "logs":
-            for unit in ("mse-router", "mse-bot"):
+            for unit in ("mse-router", "mse-bot", "mse-dashboard"):
                 rows.append(paint(unit + ".service", theme.key))
                 try:
                     out = subprocess.run(["journalctl", "-u", unit, "-n", "8", "--no-pager", "-q"], capture_output=True, text=True, timeout=10)
@@ -1956,8 +1965,8 @@ class Setup:
                 rows.extend(paint(clip(line, self.limit - 6), theme.muted) for line in (lines or ["empty"]))
                 rows.append("")
         else:
-            unit = "mse-bot" if cmd.endswith("-bot") else "mse-router"
-            verb = cmd.replace("-bot", "")
+            unit = "mse-dashboard" if cmd.endswith("-dashboard") else "mse-bot" if cmd.endswith("-bot") else "mse-router"
+            verb = cmd.split("-")[0]
             try:
                 subprocess.run(["systemctl", verb, unit], capture_output=True, text=True, timeout=60)
                 state = systemd_state(unit)
@@ -1979,13 +1988,12 @@ class Setup:
         sub = Menu(
             paint("2", theme.accent, theme.bold) + paint(" " + g.half + " ", theme.muted) + paint("Gateway Domain", theme.title),
             [
-                RadioOption("cf", "Cloudflared (Quick Tunnel — temporary)", "Fast start on *.trycloudflare.com (dynamic address, changes on restart)", "quick"),
-                RadioOption("ts", "Tailscale (Funnel — ts.net)", "Persistent HTTPS *.ts.net address (prompts for auth key on demand)", "stable"),
+                RadioOption("ts", "Tailscale Funnel", "Persistent HTTPS *.ts.net address (prompts for auth key on demand)", "stable"),
                 RadioOption("doctor", "Tunnel Doctor & Diagnostics", "Verify DNS, 443 latency, port match, edge cache drop logs", "doctor"),
                 RadioOption("off", "Turn off Tunnel", "Stop the active tunnel process or funnel", "safe"),
                 RadioOption("status", "Status", "Show active tunnel backend, mode, and public address", "info"),
             ],
-            subtitle="Choose public tunnel provider for the MSE Gateway.",
+            subtitle="Manage Tailscale Funnel.",
             step_note=paint("gateway domain", theme.muted),
         )
         idx = sub.ask(0)
@@ -1999,21 +2007,7 @@ class Setup:
         self.limit = width()
         ok = False
         text = ""
-        if cmd in ("cf_quick", "cf"):
-            with Spinner("installing & starting quick cloudflared") as spin:
-                try:
-                    subprocess.run([script, "cloudflared-install"], capture_output=True, text=True, timeout=120)
-                    out = subprocess.run([script, "cloudflared", self.stack.port], capture_output=True, text=True, timeout=60)
-                    ok = out.returncode == 0
-                    raw = (out.stdout or "").strip() or (out.stderr or "").strip()
-                    if ok:
-                        text = "URL:\n" + raw + "\n\nNotice: trycloudflare.com provides a temporary dynamic URL that changes on restart. Bot will notify on URL change."
-                    else:
-                        text = raw
-                except (OSError, subprocess.SubprocessError) as exc:
-                    ok, text = False, str(exc)
-                spin.close(OK if ok else BAD, "quick cloudflared")
-        elif cmd == "doctor":
+        if cmd == "doctor":
             with Spinner("running tunnel doctor") as spin:
                 try:
                     out = subprocess.run([script, "doctor"], capture_output=True, text=True, timeout=30)
@@ -2025,7 +2019,7 @@ class Setup:
         elif cmd == "ts":
             current_key = self.env.get("MSE_TAILSCALE_KEY", "")
             if not current_key:
-                field = Field("TS_KEY", "tailscale key", True, "", "tskey-auth-... from login.tailscale.com/admin/settings/keys")
+                field = Field("TAILSCALE_KEY", "tailscale key", True, "", "tskey-auth-... from login.tailscale.com/admin/settings/keys")
                 editor = FieldEditor(
                     paint("TS", theme.accent, theme.bold) + paint(" " + g.half + " ", theme.muted) + paint("Tailscale Auth Key", theme.title),
                     [field],
@@ -2048,7 +2042,6 @@ class Setup:
         elif cmd == "off":
             with Spinner("stopping tunnel") as spin:
                 try:
-                    subprocess.run([script, "cloudflared-off"], capture_output=True, text=True, timeout=30)
                     subprocess.run([script, "off"], capture_output=True, text=True, timeout=30)
                     ok, text = True, "tunnel turned off"
                 except (OSError, subprocess.SubprocessError) as exc:
@@ -2084,8 +2077,7 @@ class Setup:
             Field("API_ID", "api id", False, self.contrib_or("API_ID"), "my.telegram.org → App api_id (required for Telethon)"),
             Field("API_HASH", "api hash", True, self.contrib_or("API_HASH"), "my.telegram.org → App api_hash (required for Telethon, masked)"),
         ]
-        if not self.is_cloudflared_active():
-            fields.append(Field("TAILSCALE_KEY", "tailscale key", True, self.contrib_or("TAILSCALE_KEY"), "tskey-auth-… (or empty and log in by link)"))
+        fields.append(Field("TAILSCALE_KEY", "tailscale key", True, self.contrib_or("TAILSCALE_KEY"), "tskey-auth-… (or empty and log in by link)"))
         editor = FieldEditor(
             paint("4", theme.accent, theme.bold) + paint(" " + g.half + " ", theme.muted) + paint("Settings & Credentials", theme.title),
             fields,
@@ -2146,28 +2138,24 @@ class Setup:
     def miniapp(self) -> int:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from bot.deploy import publish
-        fields = [
-            Field("TGCLOUD_TOKEN", "serverless token", True, self.contrib_or("TGCLOUD_TOKEN"), "Dedicated BotFather CLI token, app<id>:<secret>"),
-            Field("OWNER_ID", "owner id", False, self.contrib_or("OWNER_ID"), "Only this numeric Telegram ID can open the dashboard"),
-            Field("BOT_TOKEN", "bot token", True, self.contrib_or("BOT_TOKEN"), "BotFather token for Telethon"),
-            Field("API_ID", "api id", False, self.contrib_or("API_ID"), "my.telegram.org"),
-            Field("API_HASH", "api hash", True, self.contrib_or("API_HASH"), "my.telegram.org"),
-        ]
-        if not FieldEditor("Telegram Mini App", fields, subtitle="Enter saves credentials and deploys to Telegram Serverless", step_note="MSE").ask():
+        fields = [Field("TGCLOUD_TOKEN", "serverless token", True, self.contrib_or("TGCLOUD_TOKEN"), "BotFather CLI token")]
+        if not FieldEditor("Telegram Mini App", fields, subtitle="Enter to publish and connect the dashboard.", step_note="MSE").ask():
             return 130
-        if any(not f.value.strip() or f.check() for f in fields):
-            write("All five Telegram fields are required")
+        if any(f.check() for f in fields):
+            write("Invalid Serverless token")
             return 2
         updates = {"MSE_" + f.name: f.value.strip() for f in fields}
         if self.dry_run:
             return 0
-        write("Publishing Mini App...")
+        if not updates["MSE_TGCLOUD_TOKEN"]:
+            write("Enter the Telegram Serverless CLI token.")
+            return 2
         try:
-            url = publish(updates["MSE_TGCLOUD_TOKEN"], updates["MSE_OWNER_ID"], self.env.get("MSE_PUBLIC_URL", ""))
-            updates["MSE_MINIAPP_GATEWAY"] = self.env["MSE_PUBLIC_URL"]
+            write("Publishing Mini App...")
+            url = publish(updates["MSE_TGCLOUD_TOKEN"], self.env["MSE_OWNER_ID"])
             env_write(self.stack.env_file, updates)
-            subprocess.run(["systemctl", "enable", "mse-bot"], check=True, timeout=60)
-            subprocess.run(["systemctl", "restart", "mse-bot"], check=True, timeout=60)
+            subprocess.run(["systemctl", "enable", "mse-bot", "mse-dashboard"], check=True, timeout=60)
+            subprocess.run(["systemctl", "restart", "mse-bot", "mse-dashboard"], check=True, timeout=60)
         except ValueError as exc:
             write(str(exc))
             return 2
@@ -2179,13 +2167,14 @@ class Setup:
 
     def push_settings(self) -> tuple[bool, str]:
         """Some settings live in the file, some in the running router: the quota goes to it right away."""
+        base = self.env.get("MSE_ADMIN_URL") or f"http://127.0.0.1:{self.stack.port}"
         token = self.env.get("MSE_ADMIN_TOKEN", "")
         if not token:
             return True, "file written; the router picks it up after a restart"
         import urllib.request
 
         body = json.dumps({"quota": int(self.settings["QUOTA"] or 0)}).encode()
-        req = urllib.request.Request(f"http://127.0.0.1:{self.stack.port}/admin/quota", data=body, method="POST",
+        req = urllib.request.Request(f"{base}/admin/quota", data=body, method="POST",
                                      headers={"content-type": "application/json", "x-admin-token": token})
         try:
             with urllib.request.urlopen(req, timeout=8):
@@ -2194,7 +2183,7 @@ class Setup:
             return False, "the router did not accept the quota (%s), it applies after a restart" % type(exc).__name__
         try:
             body = json.dumps({"dumpQuota": int(self.settings.get("DUMP_QUOTA") or 0)}).encode()
-            req = urllib.request.Request(f"http://127.0.0.1:{self.stack.port}/admin/dump-quota", data=body, method="POST",
+            req = urllib.request.Request(f"{base}/admin/dump-quota", data=body, method="POST",
                                          headers={"content-type": "application/json", "x-admin-token": token})
             with urllib.request.urlopen(req, timeout=8):
                 pass
@@ -2203,16 +2192,17 @@ class Setup:
         model = self.settings["MODEL"].strip()
         if model:
             body = json.dumps({"model": model}).encode()
-            req = urllib.request.Request(f"http://127.0.0.1:{self.stack.port}/admin/model", data=body, method="POST",
+            req = urllib.request.Request(f"{base}/admin/model", data=body, method="POST",
                                          headers={"content-type": "application/json", "x-admin-token": token})
             try:
                 with urllib.request.urlopen(req, timeout=8):
                     pass
             except Exception as exc:                
                 return False, "quota applied; model not accepted (%s)" % type(exc).__name__
-        if not self.env.get("MSE_TGCLOUD_TOKEN"):
-            return True, "settings applied; run mse miniapp to configure Telethon"
-        subprocess.run(["systemctl", "restart", "mse-bot"], capture_output=True, text=True, timeout=60)
+        units = ["mse-bot"]
+        if self.env.get("MSE_TGCLOUD_TOKEN"):
+            units.append("mse-dashboard")
+        subprocess.run(["systemctl", "restart", *units], capture_output=True, text=True, timeout=60)
         return True, "quota and model applied; bot restarted" if model else "quota applied; bot restarted"
 
     def ask_uninstall(self) -> bool:
@@ -2235,7 +2225,7 @@ class Setup:
     def confirm_wipe(self) -> bool:
         self.limit = width()
         targets = [
-            mark(BAD) + " " + paint("services: mse-router.service, mse-bot.service", theme.text),
+            mark(BAD) + " " + paint("services: mse-router, mse-bot, mse-dashboard, mse-watchdog", theme.text),
             mark(BAD) + " " + paint("code: %s, /usr/local/bin/mse, /usr/local/bin/mse-tunnel.sh" % self.prefix, theme.text),
             mark(BAD) + " " + paint("settings and state: %s, %s" % (self.env_file, self.state_dir), theme.text),
             mark(BAD) + " " + paint("tunnel: tailscale funnel/serve is turned off (the node stays in the tailnet)", theme.text),
@@ -2258,7 +2248,7 @@ class Setup:
     def do_uninstall(self, wipe: bool) -> int:
         self.limit = width()
         rows = []
-        for unit in ("mse-bot", "mse-router"):
+        for unit in ("mse-watchdog.timer", "mse-dashboard", "mse-bot", "mse-router"):
             subprocess.run(["systemctl", "stop", unit], capture_output=True, text=True, timeout=60)
             subprocess.run(["systemctl", "disable", unit], capture_output=True, text=True, timeout=60)
             rows.append(paint(g.cross + " " + unit + ".service", theme.warn))
@@ -2271,7 +2261,7 @@ class Setup:
                 rows.append(paint(g.cross + " " + str(target), theme.text))
             except OSError as exc:
                 rows.append(paint(g.cross + " " + str(target) + " — " + str(exc), theme.bad))
-        for unit_file in ("/etc/systemd/system/mse-router.service", "/etc/systemd/system/mse-bot.service", "/usr/local/bin/mse"):
+        for unit_file in ("/etc/systemd/system/mse-router.service", "/etc/systemd/system/mse-bot.service", "/etc/systemd/system/mse-dashboard.service", "/etc/systemd/system/mse-watchdog.timer", "/etc/systemd/system/mse-watchdog.service", "/usr/local/bin/mse"):
             try:
                 Path(unit_file).unlink()
             except OSError:
@@ -2281,16 +2271,28 @@ class Setup:
         return 0
 
     def run(self) -> int:
-        if "--version" in self.argv:
-            write(paint(f"MSE setup {self.stack.version()} · " + TITLE, theme.accent))
-            return 0
         if not has_tty():
             self.show_health()
             return 0 if all(kind == "up" for _n, kind, _t in self.stack.probe_all()) else 1
         self.banner()
-        if not self.ask_action():
+        if self.missing_keys():
+            self.action = "install"
+            if not self.first_setup():
+                return 130
+        elif self.stack.installed() and self.units_missing():
+            self.action = "install"
+        elif not self.ask_action():
             return 130
         action = self.action
+        if action == "diag":
+            return self.show_diagnostics()
+        if action == "router":
+            return self.show_router_diagnostics()
+        if action == "ping":
+            return self.show_ping()
+        if action == "version":
+            write(self.stack.version())
+            return 0
         if action == "health":
             self.show_health()
             return 0
@@ -2311,9 +2313,6 @@ class Setup:
             if not self.ask_uninstall():
                 return 130
             return self.do_uninstall(wipe=False)
-        if not self.dry_run and self.missing_keys():
-            if not self.ask_settings():
-                return 130
         if not self.run_checks():
             self.limit = width()
             panel("stopped", [mark(BAD) + " " + paint("missing: " + "; ".join(self.notes[-2:]), theme.bad)], self.limit, theme.bad)
@@ -2335,38 +2334,15 @@ class Setup:
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    allowed = {"miniapp", "--status", "--version", "--help", "-h", "--diag", "--diagnostics", "diag", "--router", "router", "--ping", "ping"}
-    if [a for a in args if a not in allowed]:
-        write(paint("  unknown flag: " + " ".join(a for a in args if a not in allowed), theme.bad))
-        write(paint("  usage: mse [--status] [--diag] [--router] [--ping] [--version] [--help]", theme.muted))
+    if args:
+        write("Run mse without arguments to open the menu.")
         return 2
-    if "--help" in args or "-h" in args:
-        write(paint("MSE Setup & Diagnostics CLI", theme.title))
-        write(paint("  Interactive:  mse", theme.text))
-        write(paint("  Commands:     mse --status    Probe all services and print health", theme.muted))
-        write(paint("                mse --diag      Run deep Gateway & AI Router diagnostics", theme.muted))
-        write(paint("                mse --router    Run dedicated AI Router diagnostics", theme.muted))
-        write(paint("                mse --ping      Measure Gateway and AI Router latency", theme.muted))
-        write(paint("                mse miniapp     Configure and publish the Telegram dashboard", theme.muted))
-        write(paint("                mse --version   Show version", theme.muted))
-        return 0
     setup = Setup(args)
-    if "--status" in args:
-        setup.show_health()
-        return 0 if all(kind == "up" for _n, kind, _t in setup.stack.probe_all()) else 1
-    if "--diag" in args or "--diagnostics" in args or "diag" in args:
-        return setup.show_diagnostics()
-    if "--router" in args or "router" in args:
-        return setup.show_router_diagnostics()
-    if "--ping" in args or "ping" in args:
-        return setup.show_ping()
     prev_winch = None
     try:
         if hasattr(signal, "SIGWINCH"):
             prev_winch = signal.getsignal(signal.SIGWINCH)
             signal.signal(signal.SIGWINCH, _on_winch)
-        if "miniapp" in args:
-            return setup.miniapp()
         return setup.run()
     except KeyboardInterrupt:
         restore_terminal()

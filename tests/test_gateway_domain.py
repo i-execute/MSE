@@ -1,4 +1,4 @@
-"""Tests for MSE Gateway Domain and Cloudflared/Tailscale tunnel logic."""
+"""Tests for MSE Gateway Domain and Tailscale tunnel logic."""
 import subprocess
 import json
 import os
@@ -14,14 +14,14 @@ def test_tunnel_status_json():
     data = json.loads(proc.stdout)
     assert "installed" in data
     assert "running" in data
-    assert "backend" in data
+    assert data["backend"] == "tailscale"
 
-def test_tunnel_cloudflared_help_and_commands():
+def test_tunnel_help_and_commands():
     proc = subprocess.run(["bash", str(TUNNEL_SCRIPT), "invalidcmd"], capture_output=True, text=True)
     assert proc.returncode != 0
-    assert "cloudflared" in proc.stderr
+    assert "cloudflared" not in proc.stderr
 
 if __name__ == "__main__":
     test_tunnel_status_json()
-    test_tunnel_cloudflared_help_and_commands()
+    test_tunnel_help_and_commands()
     print("PASS: Gateway domain tunnel tests passed")

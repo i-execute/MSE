@@ -330,7 +330,9 @@ function note(text, rec) {
   saveState();
   serverLog('info', 'event', text, rec ? { deviceId: rec.deviceId, moodleId: rec.moodleId } : null);
 }
+const adminPort = Number(process.env.MSE_ADMIN_PORT || 0);
 function isAdmin(req) {
+  if (adminPort && req.socket.localPort !== adminPort) return false;
   const t = String(req.headers['x-admin-token'] || req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   if (!t) return false;
   const a = Buffer.from(t), b = Buffer.from(ADMIN_TOKEN);
@@ -1622,26 +1624,12 @@ async function handleAdmin(req, res, url) {
 
 
 const handler = async (req, res) => {
-  if (req.url === '/miniapp') {
-    if (!['OPTIONS', 'POST'].includes(req.method)) return send(req, res, 405, {});
-    const upstream = http.request({
-      socketPath: path.join(DATA_DIR, 'miniapp.sock'), path: '/miniapp', method: req.method,
-      headers: { origin: req.headers.origin || '', 'content-type': 'application/json' },
-      timeout: 135000
-    }, response => {
-      res.writeHead(response.statusCode, response.headers);
-      response.pipe(res);
-    });
-    upstream.on('timeout', () => upstream.destroy());
-    upstream.on('error', () => {
-      if (!res.headersSent) send(req, res, 503, {});
-      else res.destroy();
-    });
-    req.on('aborted', () => upstream.destroy());
-    return req.pipe(upstream);
-  }
   cors(req, res);
   const url = new URL(req.url, 'http://' + (req.headers.host || 'localhost'));
+  if (url.pathname === '/miniapp' || url.pathname.startsWith('/MSE/') ||
+      (adminPort && req.socket.localPort !== adminPort && url.pathname.startsWith('/admin/'))) {
+    return send(req, res, 404, {});
+  }
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   try {
     if (url.pathname === '/health' || url.pathname === '/') {
@@ -1863,6 +1851,12 @@ if (require.main === module) {
   if (![PORT, UPSTREAM_PORT].every((p) => Number.isInteger(p) && p > 0 && p <= 65535) || PORT === UPSTREAM_PORT) {
     console.error('MSE_PORT and MSE_UPSTREAM_PORT must be distinct valid ports');
     process.exit(1);
+  }
+  if (adminPort) {
+    if (!Number.isInteger(adminPort) || adminPort < 1 || adminPort > 65535 || [PORT, UPSTREAM_PORT].includes(adminPort)) {
+      throw new Error('Invalid local administration port');
+    }
+    http.createServer(handler).listen(adminPort, '127.0.0.1');
   }
   askModelsAtStart();
   server.listen(PORT, HOST, () => {

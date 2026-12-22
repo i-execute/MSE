@@ -5,7 +5,6 @@ ENV_FILE="${MSE_ENV_FILE:-/etc/mse/mse.env}"
 STATE_DIR="${MSE_STATE_DIR:-/var/lib/mse}"
 GATEWAY_PORT="${MSE_GATEWAY_PORT:-${MSE_PORT:-}}"
 TUNNEL_BACKEND_FILE="$STATE_DIR/tunnel.json"
-CF_BIN="${MSE_CLOUDFLARED_BIN:-cloudflared}"
 TS_BIN="${MSE_TAILSCALE_BIN:-tailscale}"
 TS_SOCK="${MSE_TAILSCALE_SOCKET:-}"
 LOG_TAG="mse-tunnel"
@@ -38,252 +37,6 @@ cmd_notify_bot() {
   (umask 077; printf '%s\n' "$1" > "$STATE_DIR/tunnel-notice")
 }
 
-cmd_notify_url_change() {
-  local url="$1"
-  local now
-  now="$(date +%s)"
-  mkdir -p "$STATE_DIR" 2>/dev/null || true
-  local should_notify
-  should_notify="$(python3 - "$STATE_DIR/tunnel-notify.json" "$url" "$now" <<'PY' 2>/dev/null || echo 0
-import json, sys
-path, url, now = sys.argv[1], sys.argv[2], int(sys.argv[3])
-try:
-    data = json.load(open(path))
-except Exception:
-    data = {}
-last_url = str(data.get("last_url") or "")
-last_at = int(data.get("last_notified_at", 0))
-
-if url == last_url:
-    print(0)
-    sys.exit(0)
-
-if (now - last_at) < 1800:
-    print(0)
-    sys.exit(0)
-
-data["last_url"] = url
-data["last_notified_at"] = now
-data["rate_limited_notified"] = False
-json.dump(data, open(path, "w"), indent=1)
-print(1)
-PY
-)"
-  if [ "$should_notify" = "1" ]; then
-    cmd_notify_bot "Gateway URL updated (Cloudflare Quick Tunnel, temporary):
-$url"
-  fi
-}
-
-cmd_notify_rate_limit() {
-  mkdir -p "$STATE_DIR" 2>/dev/null || true
-  local should_notify
-  should_notify="$(python3 - "$STATE_DIR/tunnel-notify.json" <<'PY' 2>/dev/null || echo 0
-import json, sys
-path = sys.argv[1]
-try:
-    data = json.load(open(path))
-except Exception:
-    data = {}
-if data.get("rate_limited_notified"):
-    print(0)
-else:
-    data["rate_limited_notified"] = True
-    json.dump(data, open(path, "w"), indent=1)
-    print(1)
-PY
-)"
-  if [ "$should_notify" = "1" ]; then
-    cmd_notify_bot "tunnel: down (rate-limited)"
-  fi
-}
-
-backoff_check() {
-  local now
-  now="$(date +%s)"
-  mkdir -p "$STATE_DIR" 2>/dev/null || true
-  local delay
-  delay="$(python3 - "$STATE_DIR/tunnel-backoff.json" "$now" <<'PY' 2>/dev/null || echo 0
-import json, sys
-path, now = sys.argv[1], int(sys.argv[2])
-try:
-    data = json.load(open(path))
-    fails = int(data.get("failures", 0))
-    last_at = int(data.get("last_fail_at", 0))
-    if fails <= 0:
-        print(0)
-    else:
-        delays = [0, 60, 120, 300]
-        schedule_delay = delays[fails] if fails < len(delays) else 900
-        remaining = max(0, schedule_delay - (now - last_at))
-        print(remaining)
-except Exception:
-    print(0)
-PY
-)"
-  if [ "$delay" -gt 0 ]; then
-    note "tunnel: backoff active, waiting ${delay}s before re-provisioning"
-    return 1
-  fi
-  return 0
-}
-
-backoff_fail() {
-  local now
-  now="$(date +%s)"
-  mkdir -p "$STATE_DIR" 2>/dev/null || true
-  python3 - "$STATE_DIR/tunnel-backoff.json" "$now" <<'PY' 2>/dev/null || true
-import json, sys
-path, now = sys.argv[1], int(sys.argv[2])
-try:
-    data = json.load(open(path))
-except Exception:
-    data = {}
-fails = int(data.get("failures", 0)) + 1
-data["failures"] = fails
-data["last_fail_at"] = now
-json.dump(data, open(path, "w"), indent=1)
-PY
-}
-
-backoff_reset() {
-  mkdir -p "$STATE_DIR" 2>/dev/null || true
-  python3 - "$STATE_DIR/tunnel-backoff.json" <<'PY' 2>/dev/null || true
-import json, sys
-path = sys.argv[1]
-try:
-    json.dump({"failures": 0, "last_fail_at": 0}, open(path, "w"), indent=1)
-except Exception:
-    pass
-PY
-}
-
-cmd_cf_install() {
-  local arch
-  case "$(uname -m)" in
-    x86_64) arch="amd64" ;;
-    aarch64|arm64) arch="arm64" ;;
-    *) die "unsupported architecture: $(uname -m)" ;;
-  esac
-  say "cloudflared: checking latest release from GitHub..."
-  local download_url=""
-  if have curl; then
-    download_url="$(curl -4 -fsSL https://api.github.com/repos/cloudflare/cloudflared/releases/latest 2>/dev/null | grep -o "https://github.com/cloudflare/cloudflared/releases/download/[^\"]*/cloudflared-linux-${arch}" | head -1 || true)"
-  fi
-  if [ -z "$download_url" ]; then
-    download_url="https://github.com/cloudflare/cloudflared/releases/download/2024.10.1/cloudflared-linux-${arch}"
-    note "using pinned fallback: $download_url"
-  else
-    say "found latest release: $download_url"
-  fi
-  local target_bin="/usr/local/bin/cloudflared"
-  if [ ! -w "/usr/local/bin" ] 2>/dev/null; then
-    target_bin="/opt/mse/bin/cloudflared"
-  fi
-  mkdir -p "$(dirname "$target_bin")" 2>/dev/null || true
-  curl -4 -fsSL "$download_url" -o "$target_bin" || die "failed to download cloudflared"
-  chmod +x "$target_bin"
-  say "cloudflared: installed to $target_bin"
-}
-
-cmd_cf_run() {
-  local port="${1:-$GATEWAY_PORT}"
-  [ -n "$port" ] || die "MSE_PORT is not configured"
-  note "warning: trycloudflare.com provides a temporary dynamic URL that changes on restart"
-  local cf_path
-  cf_path="$(command -v "$CF_BIN" 2>/dev/null || true)"
-  if [ -z "$cf_path" ]; then
-    [ -x "/usr/local/bin/cloudflared" ] && cf_path="/usr/local/bin/cloudflared"
-    [ -x "/opt/mse/bin/cloudflared" ] && cf_path="/opt/mse/bin/cloudflared"
-  fi
-  [ -n "$cf_path" ] || die "cloudflared is not installed: mse-tunnel.sh cloudflared-install"
-
-  if ! backoff_check; then
-    return 1
-  fi
-
-  mkdir -p "$STATE_DIR" 2>/dev/null || true
-  local log_file="$STATE_DIR/cloudflared.log"
-  pkill -f "cloudflared tunnel" 2>/dev/null || true
-  nohup "$cf_path" tunnel --url "http://127.0.0.1:$port" >"$log_file" 2>&1 &
-  local url="" waited=0 max_wait=25
-  while [ "$waited" -lt "$max_wait" ]; do
-    if grep -E -o "https://[a-zA-Z0-9-]+\.trycloudflare\.com" "$log_file" 2>/dev/null | tail -1 > "$TMP_REASON"; then
-      url="$(cat "$TMP_REASON")"
-      [ -n "$url" ] && break
-    fi
-    if grep -qiE "429|too many requests|rate[- ]limit" "$log_file" 2>/dev/null; then
-      break
-    fi
-    sleep 1
-    waited=$((waited+1))
-  done
-
-  if [ -z "$url" ]; then
-    backoff_fail
-    if grep -qiE "429|too many requests|rate[- ]limit" "$log_file" 2>/dev/null; then
-      cmd_notify_rate_limit
-      die "cloudflared provisioning rate-limited (HTTP 429)"
-    fi
-    die "cloudflared did not provide a URL within ${max_wait}s"
-  fi
-
-  backoff_reset
-  local prev_url
-  prev_url="$(env_get MSE_PUBLIC_URL)"
-  write_state_cf "cloudflared-quick" "$port" "$url"
-  if [ "$prev_url" != "$url" ]; then
-    cmd_notify_url_change "$url"
-    if [ -f "$ENV_FILE" ]; then
-      env_set MSE_PUBLIC_URL "$url"
-    fi
-    if have systemctl && systemctl is-active mse-router.service >/dev/null 2>&1; then
-      systemctl restart mse-router.service >/dev/null 2>&1 || true
-    fi
-  fi
-  say "$url"
-}
-
-cmd_cf_off() {
-  pkill -f "cloudflared tunnel" 2>/dev/null || true
-  write_state_cf off "$GATEWAY_PORT" ""
-  say "cloudflared is off"
-}
-
-write_state_cf() {
-  local mode="$1" port="$2" url="$3" token="${4:-}"
-  mkdir -p "$STATE_DIR" 2>/dev/null || true
-  python3 - "$TUNNEL_BACKEND_FILE" "$mode" "$port" "$url" "$token" <<'PY' 2>/dev/null || true
-import json,sys,datetime
-path,mode,port,url,token=sys.argv[1:6]
-rec={"backend":"cloudflared","mode":mode,"port":int(port or 0),"url":url,
-     "at":datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00","Z")}
-if token: rec["token"]=token
-try:
-    old=json.load(open(path))
-    if isinstance(old,dict): rec={**old,**rec}
-except Exception:
-    pass
-json.dump(rec,open(path,"w"),indent=1)
-PY
-  if [ -f "$ENV_FILE" ]; then
-    python3 - "$ENV_FILE" "MSE_PUBLIC_URL" "$url" "MSE_CF_TOKEN" "$token" <<'PY' 2>/dev/null || true
-import sys
-path,k1,v1,k2,v2=sys.argv[1:6]
-try:
-    lines=open(path).read().splitlines()
-except Exception:
-    lines=[]
-keys={k1:v1}
-if v2: keys[k2]=v2
-out=[l for l in lines if not any(l.startswith(k+"=") for k in keys)]
-for k,v in keys.items():
-    if v: out.append(f'{k}={v}')
-open(path,"w").write("\n".join(out)+"\n")
-PY
-  fi
-}
-
 cmd_install() {
   if have "$TS_BIN"; then say "tailscale: already installed ($(ts version 2>/dev/null | head -1))"; return 0; fi
   say "tailscale: installing…"
@@ -304,7 +57,7 @@ cmd_up() {
   key="$(env_get MSE_TAILSCALE_KEY)"
   tags="$(env_get MSE_TAILSCALE_TAGS)"
   hostname="$(env_get MSE_TAILSCALE_HOSTNAME "mse-gateway")"
-  if ts status >/dev/null 2>&1 && ts status --json 2>/dev/null | grep -q '"BackendState":"Running"'; then
+  if ts status >/dev/null 2>&1 && ts status --json 2>/dev/null | grep -Eq '"BackendState":[[:space:]]*"Running"'; then
     say "tailscale: already up"; return 0
   fi
   args=(up --hostname="$hostname")
@@ -435,10 +188,10 @@ import json,sys
 try: print(json.load(open(sys.argv[1])).get("url") or "")
 except Exception: print("")
 ' "$TUNNEL_BACKEND_FILE")"
-    if [ -n "$u" ]; then printf '%s\n' "$u"; return 0; fi
+    if [[ "$u" == https://*.ts.net ]]; then printf '%s\n' "$u"; return 0; fi
   fi
   local env_u; env_u="$(env_get MSE_PUBLIC_URL)"
-  if [ -n "$env_u" ]; then printf '%s\n' "$env_u"; return 0; fi
+  if [[ "$env_u" == https://*.ts.net ]]; then printf '%s\n' "$env_u"; return 0; fi
   local host; host="$(dns_name)"
   [ -n "$host" ] && printf 'https://%s\n' "$host" || true
 }
@@ -447,10 +200,6 @@ cmd_status() {
   local json=0
   for a in "$@"; do [ "$a" = "--json" ] && json=1; done
   local installed=0 running=0 backend="" url="" ip="" expiry=""
-  local cf_running=0
-  if pgrep -f "cloudflared tunnel" >/dev/null 2>&1; then
-    cf_running=1
-  fi
   have "$TS_BIN" && installed=1
   if [ "$installed" = "1" ]; then
     local raw; raw="$(ts status --json 2>/dev/null || true)"
@@ -479,27 +228,10 @@ print("saved_mode=%s" % shlex.quote(str(d.get("mode") or "")))
 print("saved_url=%s" % shlex.quote(str(d.get("url") or "")))
 ' "$TUNNEL_BACKEND_FILE" 2>/dev/null || true)"
   fi
-  if [ "${saved_backend:-}" = "cloudflared" ]; then
-    backend="${saved_mode:-cloudflared}"
-    url="${saved_url:-}"
-    running=$cf_running
-    installed=1
-    if [ "$json" = "1" ]; then
-      python3 - "$installed" "$running" "$backend" "$url" "$GATEWAY_PORT" <<'PY'
-import json,sys
-installed,running,backend,url,port=sys.argv[1:6]
-print(json.dumps({"backend":"cloudflared","installed":installed=="1","running":running=="1",
-  "mode":backend or None,"url":url or None,"ip":None,"expiry":None,
-  "gateway_port":int(port) if port.isdigit() else None},indent=1))
-PY
-      return 0
-    fi
-    say "tunnel:    cloudflared · $([ "$running" = 1 ] && echo up || echo down)"
-    say "mode:      ${backend:-none}"
-    say "address:   ${url:-none}"
-    return 0
+  if [ "$saved_backend" = "tailscale" ]; then
+    backend="$saved_mode"
+    url="$saved_url"
   fi
-  [ -n "${saved_url:-}" ] && url="$saved_url"
   local stage days
   stage="$(python3 - "$expiry" <<'PY'
 import sys,datetime
@@ -627,6 +359,9 @@ cmd_watchdog() {
 
   watchdog_step() {
     local port="${GATEWAY_PORT:-$(env_get MSE_PORT 8788)}"
+    local mode
+    mode="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("mode",""))' "$TUNNEL_BACKEND_FILE" 2>/dev/null || true)"
+    [ "$mode" = "funnel" ] || return 0
     local prev_fails=0
     if [ -f "$watchdog_state_file" ]; then
       prev_fails="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("failures", 0)))' "$watchdog_state_file" 2>/dev/null || echo 0)"
@@ -643,7 +378,7 @@ cmd_watchdog() {
 
     local ts_ok=1
     if have "$TS_BIN"; then
-      if ! timeout 10 ts status >/dev/null 2>&1; then
+      if ! timeout 10 "$TS_BIN" status >/dev/null 2>&1; then
         ts_ok=0
       fi
     fi
@@ -697,15 +432,7 @@ json.dump({"failures":int(fails),"status":status,"at":at}, open(path,"w"), inden
 PY
 
     if [ "$fails" -ge 3 ]; then
-      local backend="tailscale"
-      if [ -f "$TUNNEL_BACKEND_FILE" ]; then
-        backend="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("backend","tailscale"))' "$TUNNEL_BACKEND_FILE" 2>/dev/null || echo tailscale)"
-      fi
-      if [ "$backend" = "cloudflared" ]; then
-        cmd_cf_run "$GATEWAY_PORT" >/dev/null 2>&1 || true
-      else
-        cmd_funnel_reset "$GATEWAY_PORT" >/dev/null 2>&1 || true
-      fi
+      cmd_funnel_reset "$GATEWAY_PORT" >/dev/null 2>&1 || true
       log_to_router "tunnel watchdog: recovered"
       python3 - "$watchdog_state_file" "0" "recovered" "$now_ts" <<'PY' 2>/dev/null || true
 import json,sys
@@ -738,17 +465,7 @@ cmd_doctor() {
 
   local url; url="$(cmd_url)"
   [ -n "$url" ] || url="$(env_get MSE_PUBLIC_URL)"
-  local backend="none"
-  if [ -f "$TUNNEL_BACKEND_FILE" ]; then
-    backend="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("backend","tailscale"))' "$TUNNEL_BACKEND_FILE" 2>/dev/null || echo tailscale)"
-  elif [[ "$url" =~ \.ts\.net ]]; then
-    backend="tailscale"
-  elif [[ "$url" =~ \.trycloudflare\.com ]] || [[ "$url" =~ \.cloudflare ]]; then
-    backend="cloudflared"
-  elif have "$TS_BIN"; then
-    backend="tailscale"
-  fi
-
+  local backend="tailscale"
   local journal_logs=""
   if [ -n "$log_file" ] && [ -f "$log_file" ]; then
     journal_logs="$(cat "$log_file")"
@@ -761,19 +478,13 @@ cmd_doctor() {
     serve_status="$(ts serve status --json 2>/dev/null || ts serve status 2>/dev/null || true)"
   fi
 
-  local cf_running=0
-  if pgrep -f "cloudflared tunnel" >/dev/null 2>&1; then
-    cf_running=1
-  fi
-
-  JOURNAL_LOGS_RAW="$journal_logs" SERVE_STATUS_RAW="$serve_status" python3 - "$json" "$backend" "$url" "$GATEWAY_PORT" "$cf_running" <<'PY'
+  JOURNAL_LOGS_RAW="$journal_logs" SERVE_STATUS_RAW="$serve_status" python3 - "$json" "$backend" "$url" "$GATEWAY_PORT" <<'PY'
 import sys, json, socket, subprocess, re, urllib.parse, os
 
 json_mode = (sys.argv[1] == "1")
 backend = sys.argv[2]
 url = sys.argv[3]
 gateway_port = int(sys.argv[4]) if sys.argv[4].isdigit() else 0
-cf_running = (sys.argv[5] == "1")
 
 domain = ""
 if url:
@@ -874,19 +585,6 @@ if backend == "tailscale":
         command = f"sudo mse-tunnel.sh funnel-reset {gateway_port}"
     else:
         diagnosis = f"DNS A/AAAA healthy (v4: {len(dns_v4)}, v6: {len(dns_v6)}), 443 responded in {latency:.3f}s, ports match, zero drops."
-elif backend == "cloudflared":
-    if not cf_running:
-        ok = False
-        verdict = "cloudflared is not running"
-        diagnosis = "cloudflared process is not running."
-        command = f"sudo mse-tunnel.sh cloudflared {gateway_port}"
-    elif not http_ok:
-        ok = False
-        verdict = "Cloudflare Edge not responding"
-        diagnosis = f"Request to {url}/health returned {http_code or http_err}"
-        command = f"sudo mse-tunnel.sh cloudflared {gateway_port}"
-    else:
-        diagnosis = f"Cloudflared active, DNS reachable, 443 responded in {latency:.3f}s."
 else:
     ok = False
     verdict = "Tunnel not configured"
@@ -912,7 +610,6 @@ result = {
         "router_port": gateway_port,
         "drops_count": len(drops),
         "tls_eof_count": len(tls_eofs),
-        "cf_running": cf_running
     }
 }
 
@@ -931,8 +628,6 @@ else:
         pm_str = "OK" if port_match else f"MISMATCH (funnel={funnel_port}, router={gateway_port})"
         print(f"  Port match:   {pm_str}")
         print(f"  Log drops:    {len(drops)} 'no rules matched', {len(tls_eofs)} TLS EOF from fd7a:")
-    elif backend == "cloudflared":
-        print(f"  CF process:   {'running' if cf_running else 'stopped'}")
     print("  " + "-" * 56)
     print(f"  VERDICT:      {verdict}")
     print(f"  DIAGNOSIS:    {diagnosis}")
@@ -945,9 +640,6 @@ main() {
   local cmd="${1:-status}"; shift || true
   case "$cmd" in
     install) cmd_install ;;
-    cloudflared-install|cf-install) cmd_cf_install ;;
-    cloudflared|cf|cloudflared-quick|cf-quick) cmd_cf_run "${1:-$GATEWAY_PORT}" ;;
-    cloudflared-off|cf-off) cmd_cf_off ;;
     funnel-reset|reset) cmd_funnel_reset "${1:-$GATEWAY_PORT}" ;;
     watchdog) cmd_watchdog "$@" ;;
     doctor) cmd_doctor "$@" ;;
@@ -960,7 +652,7 @@ main() {
     status|state) cmd_status "$@" ;;
     wait) cmd_wait "$@" ;;
     dns) dns_name ;;
-    *) die "unknown command: $cmd (install|cloudflared-install|cloudflared|cloudflared-off|funnel-reset|watchdog|doctor|notify|up|funnel|serve|off|url|status|wait|dns)" ;;
+    *) die "unknown command: $cmd (install|funnel-reset|watchdog|doctor|notify|up|funnel|serve|off|url|status|wait|dns)" ;;
   esac
 }
 main "$@"
