@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import re
 import secrets
 import time
 from pathlib import Path
@@ -13,6 +14,10 @@ from .dashboard import authorized, execute
 from .i18n import text
 
 WEB = Path(__file__).with_name("web")
+WEB_ASSETS = frozenset({
+    "index.html", "app.js", "i18n.js", "style.css", "api.js", "ui.js", "telegram.js",
+    "overview.js", "access.js", "gateway.js", "activity.js", "system.js",
+})
 SESSION_SECONDS = 900
 
 
@@ -21,25 +26,43 @@ def create_app(keys, gateway):
     lock = asyncio.Lock()
     root = panel_path(keys.admin_token)
 
+    def active(token):
+        return sessions.get(token, 0) > time.monotonic()
+
     @web.middleware
     async def protect(request, handler):
-        if request.headers.get("Origin") and request.headers["Origin"] != settings().get("MSE_PUBLIC_URL", "").rstrip("/"):
-            raise web.HTTPNotFound()
-        response = await handler(request)
-        if not response.prepared:
+        origin = request.headers.get("Origin")
+        public = ""
+        if origin or request.path in (root, root + "index.html"):
+            try:
+                public = settings().get("MSE_PUBLIC_URL", "").rstrip("/")
+            except (OSError, UnicodeError):
+                pass
+        def secure(response):
+            host = re.fullmatch(r"https://([a-zA-Z0-9.-]+(?::[0-9]{1,5})?)", public)
+            connect = "'self'" + (f" wss://{host[1]}" if host else "")
             response.headers.update({
                 "Cache-Control": "no-store",
                 "Referrer-Policy": "no-referrer",
                 "X-Content-Type-Options": "nosniff",
-                "Content-Security-Policy": "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; connect-src 'self' wss:; base-uri 'none'; form-action 'none'",
+                "Content-Security-Policy": f"default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; connect-src {connect}; base-uri 'none'; form-action 'none'",
             })
+        try:
+            if origin and origin != public:
+                raise web.HTTPNotFound()
+            response = await handler(request)
+        except web.HTTPException as exc:
+            secure(exc)
+            raise
+        if not response.prepared:
+            secure(response)
         return response
 
     app = web.Application(middlewares=[protect], client_max_size=16384)
 
     async def asset(request):
         name = request.match_info.get("name", "index.html")
-        if name not in ("index.html", "app.js", "i18n.js", "style.css"):
+        if name not in WEB_ASSETS:
             raise web.HTTPNotFound()
         return web.FileResponse(WEB / name)
 
@@ -73,20 +96,28 @@ def create_app(keys, gateway):
         if not header.startswith("Bearer "):
             raise web.HTTPNotFound()
         token = header[7:]
-        if sessions.get(token, 0) <= time.monotonic():
+        if not active(token):
             raise web.HTTPNotFound()
         args = await body(request)
         if any(not isinstance(value, str) for value in args.values()):
             raise web.HTTPBadRequest()
-        try:
-            async with lock:
+        async with lock:
+            if not active(token):
+                raise web.HTTPNotFound()
+            try:
                 result = await asyncio.to_thread(execute, gateway, request.match_info["action"], args)
-            return web.json_response(result)
-        except (ValueError, KeyError, TypeError):
-            return web.json_response({"error": text("parameters")}, status=400)
-        except Exception as exc:
-            logging.warning("Dashboard %s", type(exc).__name__)
-            return web.json_response({"error": text("operation_failed")}, status=502)
+            except (ValueError, KeyError, TypeError):
+                if not active(token):
+                    raise web.HTTPNotFound() from None
+                return web.json_response({"error": text("parameters")}, status=400)
+            except Exception as exc:
+                if not active(token):
+                    raise web.HTTPNotFound() from None
+                logging.warning("Dashboard %s", type(exc).__name__)
+                return web.json_response({"error": text("operation_failed")}, status=502)
+        if not active(token):
+            raise web.HTTPNotFound()
+        return web.json_response(result)
 
     async def updates(request):
         ws = web.WebSocketResponse(heartbeat=25, max_msg_size=256)
@@ -94,8 +125,19 @@ def create_app(keys, gateway):
         try:
             token = await ws.receive_str(timeout=5)
             previous = None
-            while not ws.closed and sessions.get(token, 0) > time.monotonic():
-                state = await asyncio.to_thread(execute, gateway, "state", {})
+            while not ws.closed:
+                if not active(token):
+                    await ws.close(code=1008)
+                    break
+                try:
+                    state = await asyncio.to_thread(execute, gateway, "state", {})
+                except Exception:
+                    logging.warning("Dashboard state unavailable")
+                    await ws.close(code=1011)
+                    break
+                if not active(token):
+                    await ws.close(code=1008)
+                    break
                 if state != previous:
                     await ws.send_json(state)
                     previous = state

@@ -62,7 +62,7 @@ jobs:
         run: |
           python3 tests/bot_selftest.py
           python3 tests/bot_browser.py
-          python3 -m pytest -q tests/test_tui_diagnostics.py
+          python3 -m pytest -q tests/test_tui_diagnostics.py tests/test_panel_security.py
 
   extension:
     name: extension (WebKit, iPhone)
