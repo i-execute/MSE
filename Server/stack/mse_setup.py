@@ -30,7 +30,7 @@ MIN_WIDTH = 44
 ESC_TIMEOUT = 0.15
 SEQ_TIMEOUT = 0.25
 CRLF_TIMEOUT = 0.015
-SECRET_ENV = ("TGCLOUD_TOKEN", "BOT_TOKEN", "API_HASH", "TAILSCALE_KEY")
+SECRET_ENV = ("BOT_TOKEN", "API_HASH", "TAILSCALE_KEY")
 TOKEN_RE = re.compile(r"^[0-9]{5,}:[A-Za-z0-9_-]{30,}$")
 HASH_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 TSKEY_RE = re.compile(r"^tskey-auth-[A-Za-z0-9_-]{10,}$")
@@ -321,7 +321,7 @@ def mask_secret(name: str, value: str) -> str:
     text = str(value or "")
     if not text:
         return ""
-    if name in ("BOT_TOKEN", "TGCLOUD_TOKEN"):
+    if name == "BOT_TOKEN":
         head = text.split(":", 1)[0]
         return head + ":" + "*" * 6
     if name in SECRET_ENV:
@@ -1101,8 +1101,6 @@ class Field:
             return "select an available model with Tab"
         if self.name == "BOT_TOKEN" and self.value and not TOKEN_RE.match(self.value):
             return "must look like 123456:ABC-DEF"
-        if self.name == "TGCLOUD_TOKEN" and self.value and not re.fullmatch(r"app[0-9]+:[A-Za-z0-9_-]+", self.value):
-            return "expected app<id>:<secret>"
         if self.name == "API_HASH" and self.value and not HASH_RE.fullmatch(self.value):
             return "expected 32 hexadecimal characters"
         if self.name in ("OWNER_ID", "API_ID") and self.value and not re.fullmatch(r"[1-9][0-9]{0,18}", self.value):
@@ -1732,7 +1730,7 @@ class Setup:
     def ask_action(self) -> bool:
         sections = [
             RadioOption("setup", "Setup", "Install, repair, update or remove MSE"),
-            RadioOption("config", "Config", "Credentials, Telegram Serverless and Tailscale"),
+            RadioOption("config", "Config", "Credentials and Tailscale"),
             RadioOption("doctor", "Doctor", "Health, diagnostics, services and logs"),
         ]
         groups = {
@@ -1743,8 +1741,7 @@ class Setup:
             ],
             "config": [
                 RadioOption("settings", "Settings & Credentials", "Model, limits, ports and keys"),
-                RadioOption("miniapp", "Telegram Serverless", "Publish the Mini App"),
-                RadioOption("domain", "Gateway Domain", "Tailscale for the extension"),
+                RadioOption("domain", "Gateway Domain", "Tailscale for the extension and Mini App"),
             ],
             "doctor": [
                 RadioOption("health", "Status", "Service health"),
@@ -1971,7 +1968,7 @@ class Setup:
                 RadioOption("start", "Start mse-router", "systemctl start mse-router.service"),
                 RadioOption("stop", "Stop mse-router", "systemctl stop mse-router.service"),
                 RadioOption("restart-bot", "Restart mse-bot", "systemctl restart mse-bot.service (needs a bot token)"),
-                RadioOption("restart-dashboard", "Restart Serverless connector", "Restart mse-dashboard"),
+                RadioOption("restart-dashboard", "Restart Mini App", "Restart mse-dashboard"),
                 RadioOption("logs", "Show recent logs", "journalctl -u mse-router -n 40 and mse-bot"),
             ],
             subtitle="What to do with the service.",
@@ -2177,36 +2174,6 @@ class Setup:
     def contrib_or(self, name: str) -> str:
         return self.credentials.get(name, "") or self.env.get("MSE_" + name, "")
 
-    def miniapp(self) -> int:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from bot.deploy import publish
-        fields = [Field("TGCLOUD_TOKEN", "serverless token", True, self.contrib_or("TGCLOUD_TOKEN"), "BotFather CLI token")]
-        if not FieldEditor("Telegram Mini App", fields, subtitle="Enter to publish and connect the dashboard.", step_note="MSE").ask():
-            return 130
-        if any(f.check() for f in fields):
-            write("Invalid Serverless token")
-            return 2
-        updates = {"MSE_" + f.name: f.value.strip() for f in fields}
-        if self.dry_run:
-            return 0
-        if not updates["MSE_TGCLOUD_TOKEN"]:
-            write("Enter the Telegram Serverless CLI token.")
-            return 2
-        try:
-            write("Publishing Mini App...")
-            url = publish(updates["MSE_TGCLOUD_TOKEN"], self.env["MSE_OWNER_ID"])
-            env_write(self.stack.env_file, updates)
-            subprocess.run(["systemctl", "enable", "mse-bot", "mse-dashboard"], check=True, timeout=60)
-            subprocess.run(["systemctl", "restart", "mse-bot", "mse-dashboard"], check=True, timeout=60)
-        except ValueError as exc:
-            write(str(exc))
-            return 2
-        except (OSError, subprocess.SubprocessError) as exc:
-            write("Check npx, Serverless token and mse-bot.service: " + type(exc).__name__)
-            return 1
-        write("Mini App: " + url + "  Open /start in the bot.")
-        return 0
-
     def push_settings(self) -> tuple[bool, str]:
         """Some settings live in the file, some in the running router: the quota goes to it right away."""
         base = self.env.get("MSE_ADMIN_URL") or f"http://127.0.0.1:{self.stack.port}"
@@ -2242,9 +2209,7 @@ class Setup:
                     pass
             except Exception as exc:                
                 model_error = "quota applied; model not accepted (%s)" % type(exc).__name__
-        units = ["mse-bot"]
-        if self.env.get("MSE_TGCLOUD_TOKEN"):
-            units.append("mse-dashboard")
+        units = ["mse-bot", "mse-dashboard"]
         subprocess.run(["systemctl", "restart", *units], capture_output=True, text=True, timeout=60)
         if model_error:
             return False, model_error
@@ -2349,8 +2314,6 @@ class Setup:
                 return 130
             self.do_service()
             return 0
-        if action == "miniapp":
-            return self.miniapp()
         if action == "settings":
             self.ask_settings()
             return 0

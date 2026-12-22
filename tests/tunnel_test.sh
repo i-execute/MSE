@@ -37,28 +37,36 @@ srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
 srv.serve_forever()
 PY
 
+MSE_TEST_CURL="$(command -v curl)"
+export MSE_TEST_CURL
+curl() {
+  "$MSE_TEST_CURL" --noproxy '*' --connect-to 'fixture.example.ts.net:443:127.0.0.1:18443' --connect-to 'offline.example.ts.net:443:127.0.0.1:18444' "$@"
+}
+export -f curl
+export MSE_TAILSCALE_BIN="$WORK/no-live-tailscale"
+
 python3 "$WORK/serve.py" 18443 ok "$WORK/cert.pem" "$WORK/key.pem" >/dev/null 2>&1 &
 SRV_PID=$!
 sleep 1
 export MSE_ENV_FILE="$WORK/mse.env" MSE_STATE_DIR="$WORK/state" MSE_CURL_CA_BUNDLE="$WORK/cert.pem"
 mkdir -p "$WORK/state"
-printf 'MSE_PUBLIC_URL=https://localhost:18443\nMSE_TAILSCALE_KEY=tskey-auth-example\n' > "$MSE_ENV_FILE"
+printf 'MSE_PUBLIC_URL=https://fixture.example.ts.net\nMSE_TAILSCALE_KEY=tskey-auth-example\n' > "$MSE_ENV_FILE"
 python3 - "$MSE_STATE_DIR/tunnel.json" <<'PY'
 import json, sys
-json.dump({"backend": "tailscale", "mode": "funnel", "port": 18443, "url": "https://localhost:18443"}, open(sys.argv[1], "w"))
+json.dump({"backend": "tailscale", "mode": "funnel", "port": 18443, "url": "https://fixture.example.ts.net"}, open(sys.argv[1], "w"))
 PY
 START=$(date +%s)
 out="$(MSE_CURL_EXTRA="-k" MSE_ENV_FILE="$MSE_ENV_FILE" MSE_STATE_DIR="$MSE_STATE_DIR" bash Server/stack/mse-tunnel.sh wait --timeout 30 2>&1)"
 rc=$?
 TOOK=$(( $(date +%s) - START ))
 check "$([ $rc -eq 0 ] && echo 1 || echo 0)" "wait exits 0 when https answers ($out)"
-check "$(printf '%s' "$out" | grep -q 'https://localhost:18443' && echo 1 || echo 0)" "wait prints the address"
+check "$(printf '%s' "$out" | grep -q 'https://fixture.example.ts.net' && echo 1 || echo 0)" "wait prints the address"
 check "$([ $TOOK -lt 15 ] && echo 1 || echo 0)" "wait returns as soon as it answers (${TOOK}s, not the whole budget)"
 
 kill "$SRV_PID" 2>/dev/null; SRV_PID=""
 python3 - "$MSE_STATE_DIR/tunnel.json" <<'PY'
 import json, sys
-json.dump({"backend": "tailscale", "mode": "funnel", "port": 18444, "url": "https://localhost:18444"}, open(sys.argv[1], "w"))
+json.dump({"backend": "tailscale", "mode": "funnel", "port": 18444, "url": "https://offline.example.ts.net"}, open(sys.argv[1], "w"))
 PY
 START=$(date +%s)
 out="$(MSE_ENV_FILE="$MSE_ENV_FILE" MSE_STATE_DIR="$MSE_STATE_DIR" bash Server/stack/mse-tunnel.sh wait --timeout 6 2>&1)"

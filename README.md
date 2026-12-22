@@ -1,6 +1,6 @@
 # MSE
 
-Moodle extension gateway with Tailscale Funnel and a Telegram Serverless dashboard.
+Moodle extension gateway with Tailscale Funnel and a Telegram Mini App.
 
 ## Install
 
@@ -12,4 +12,4 @@ curl -fsSL https://raw.githubusercontent.com/i-execute/MSE/main/Storage/get.sh |
 
 Enter your Telegram API ID, API hash, bot token, user ID and Tailscale auth key. The installer sets up the services automatically.
 
-Run `sudo mse`, select **Telegram Serverless** and enter the BotFather CLI token for this bot. Send `/start` to the bot to open the dashboard.
+Send `/start` to the bot and open Dashboard. Use `sudo mse` for Setup, Config and Doctor.

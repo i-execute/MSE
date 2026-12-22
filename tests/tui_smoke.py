@@ -84,7 +84,7 @@ def main() -> int:
     expect("health menu", all(label in health for label in ("Diagnostics", "Ping", "Version")))
     maintenance = run_pty([b"\r"])
     expect("maintenance menu", "Update MSE" in maintenance and "Uninstall MSE" in maintenance)
-    domain = run_pty([DOWN, b"\r", DOWN, DOWN, b"\r"])
+    domain = run_pty([DOWN, b"\r", DOWN, b"\r"])
     expect("arrow+enter opens Gateway Domain", "Gateway Domain" in domain and "Cloudflared" not in domain and "Tailscale" in domain, domain[-600:])
 
     settings = run_pty([DOWN, b"\r", b"\r"])

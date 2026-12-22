@@ -143,6 +143,10 @@ verify_funnel_external() {
   return 1
 }
 
+map_dashboard() {
+  ts "$1" --bg --yes --set-path=/dashboard "unix:$STATE_DIR/dashboard.sock" >/dev/null
+}
+
 cmd_funnel() {
   local port="${1:-$GATEWAY_PORT}"
   [ -n "$port" ] || die "MSE_PORT is not configured"
@@ -152,6 +156,7 @@ cmd_funnel() {
   host="$(dns_name)"
   [ -n "$host" ] || die "tailscale did not report the node address (tailscale status --json)"
   url="https://$host"
+  map_dashboard funnel
   write_state funnel "$port" "$url"
   verify_funnel_external "$url" "$port" || true
   say "$url"
@@ -166,6 +171,7 @@ cmd_serve() {
   host="$(dns_name)"
   [ -n "$host" ] || die "tailscale did not report the node address"
   url="https://$host"
+  map_dashboard serve
   write_state serve "$port" "$url"
   say "$url"
 }
@@ -174,6 +180,7 @@ cmd_off() {
   have "$TS_BIN" || { say "tailscale is not installed"; return 0; }
   local port="${1:-$GATEWAY_PORT}"
   [ -n "$port" ] || die "MSE_PORT is not configured"
+  ts funnel --bg --yes --set-path=/dashboard off >/dev/null 2>&1 || true
   ts funnel --bg "$port" off >/dev/null 2>&1 || ts funnel off >/dev/null 2>&1 || true
   ts serve --bg "$port" off >/dev/null 2>&1 || ts serve off >/dev/null 2>&1 || true
   write_state off "$port" ""
@@ -329,7 +336,9 @@ cmd_funnel_reset() {
     systemctl restart tailscaled 2>/dev/null || true
   fi
   local host; host="$(dns_name)"
+  [ -n "$host" ] || return 1
   local url="https://$host"
+  map_dashboard funnel || return 1
   write_state funnel "$port" "$url"
   say "funnel reset complete: $url"
 }
@@ -378,8 +387,14 @@ cmd_watchdog() {
 
     local ts_ok=1
     if have "$TS_BIN"; then
-      if ! timeout 10 "$TS_BIN" status >/dev/null 2>&1; then
+      local status_json
+      status_json="$(timeout 10 "$TS_BIN" status --json 2>/dev/null || true)"
+      if [ -z "$status_json" ]; then
         ts_ok=0
+      elif ! python3 -c 'import json,sys; s=json.load(sys.stdin); sys.exit(s.get("BackendState") != "Running" or not (s.get("Self") or {}).get("Online"))' <<<"$status_json"; then
+        note "watchdog: Tailscale offline, preserving the tunnel while it reconnects"
+        printf '{"status":"offline","failures":0,"at":"%s"}\n' "$now_ts" > "$watchdog_state_file"
+        return 0
       fi
     fi
 
@@ -404,6 +419,9 @@ cmd_watchdog() {
       ts funnel --bg --yes "$port" >/dev/null 2>&1 || ts funnel --bg "$port" >/dev/null 2>&1 || true
     fi
 
+    if [[ "${serve_status:-}" != *"dashboard.sock"* ]]; then
+      map_dashboard funnel || true
+    fi
     local prev_status="unknown"
     if [ -f "$watchdog_state_file" ]; then
       prev_status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status","unknown"))' "$watchdog_state_file" 2>/dev/null || echo unknown)"
@@ -432,7 +450,7 @@ json.dump({"failures":int(fails),"status":status,"at":at}, open(path,"w"), inden
 PY
 
     if [ "$fails" -ge 3 ]; then
-      cmd_funnel_reset "$GATEWAY_PORT" >/dev/null 2>&1 || true
+      cmd_funnel_reset "$GATEWAY_PORT" >/dev/null 2>&1 || return 1
       log_to_router "tunnel watchdog: recovered"
       python3 - "$watchdog_state_file" "0" "recovered" "$now_ts" <<'PY' 2>/dev/null || true
 import json,sys

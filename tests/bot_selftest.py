@@ -18,14 +18,11 @@ from telethon.extensions import BinaryReader
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "Server"))
-from bot import credentials, deploy, main
-from bot.relay import Relay
+from bot import credentials, http_panel, main
 from bot.client import Gateway
-from stack import mse_setup
 
 TOKEN = "fixture"
-CLOUD = "app123:fixture"
-ORIGIN = deploy.origin(CLOUD)
+ORIGIN = "https://miniapp.example.com"
 
 
 def signed(owner=42, offset=0):
@@ -33,43 +30,6 @@ def signed(owner=42, offset=0):
     secret = hmac.new(b"WebAppData", TOKEN.encode(), hashlib.sha256).digest()
     raw = "\n".join(f"{key}={data[key]}" for key in sorted(data))
     return urlencode({**data, "hash": hmac.digest(secret, raw.encode(), "sha256").hex()})
-
-
-def deployment():
-    calls = []
-
-    def cli(cmd, cwd, env, **kwargs):
-        calls.append(cmd)
-        assert env["TGCLOUD_TOKEN"] == CLOUD and CLOUD not in cmd
-        assert "MSE_ADMIN_TOKEN" not in env
-        assert "!== 42" in (cwd / "tgcloud/endpoints/mseAccess.js").read_text()
-        assert all(CLOUD not in f.read_text() for f in (cwd / "dist/MSE").iterdir())
-
-    with patch("subprocess.run", cli):
-        assert deploy.publish(CLOUD, 42) == ORIGIN + "/MSE/index.html"
-    assert len(calls) == 2 and "push" in calls[-1]
-
-
-def setup_cli(data):
-    path = data / "cli.env"
-    env = {
-        "MSE_TGCLOUD_TOKEN": CLOUD,
-        "MSE_BOT_TOKEN": "123456:" + "a" * 32,
-        "MSE_OWNER_ID": "42",
-        "MSE_API_ID": "20",
-        "MSE_API_HASH": "a" * 32,
-    }
-    with patch.dict(os.environ, MSE_ENV_FILE=str(path)):
-        app = mse_setup.Setup([], env)
-    with patch.object(mse_setup.FieldEditor, "ask", return_value=True), patch.object(
-        deploy, "publish", return_value=ORIGIN
-    ) as publisher, patch("subprocess.run") as service:
-        assert app.miniapp() == 0
-        publisher.assert_called_once_with(CLOUD, "42")
-        assert service.call_count == 2
-    assert mse_setup.env_read(path)["MSE_TGCLOUD_TOKEN"] == CLOUD
-    assert path.stat().st_mode & 0o777 == 0o600
-    assert CLOUD not in mse_setup.mask_secret("TGCLOUD_TOKEN", CLOUD)
 
 
 async def telegram(data):
@@ -107,16 +67,7 @@ async def integration(data):
         assert (await request.json())["messages"][0]["content"] == "Ping"
         return web.json_response({"choices": [{"message": {"content": "Pong"}}]})
 
-    replies = []
-
-    async def limited(request):
-        replies.append(await request.json())
-        if len(replies) <= 3:
-            return web.json_response({"parameters": {"retry_after": 7}}, status=429)
-        return web.json_response({"ok": True, "result": {"result": True}})
-
     backend = web.Application()
-    backend.router.add_post("/limited", limited)
     backend.router.add_post("/v1/chat/completions", upstream)
     backend.router.add_get("/v1/models", lambda request: web.json_response({"data": [{"id": "sample"}]}))
     server = web.AppRunner(backend)
@@ -137,31 +88,43 @@ async def integration(data):
     try:
         assert await asyncio.wait_for(proc.stdout.readline(), 8)
         url = f"http://127.0.0.1:{public}"
-        keys = SimpleNamespace(owner=42, token=TOKEN, cloud=CLOUD,
+        keys = SimpleNamespace(owner=42, token=TOKEN,
                                admin_url=f"http://127.0.0.1:{private}", admin_token="fixture-admin")
+        app = http_panel.create_app(keys, Gateway(keys.admin_url, keys.admin_token))
+        dashboard = web.AppRunner(app, access_log=None)
+        await dashboard.setup()
+        await web.TCPSite(dashboard, "127.0.0.1", 0).start()
+        path = credentials.panel_path(keys.admin_token)
+        base = f"http://127.0.0.1:{dashboard.addresses[0][1]}" + path
         async with ClientSession() as session:
-            relay = Relay(keys, session)
-            relay.url = f"http://127.0.0.1:{server.addresses[0][1]}/limited"
-            with patch("bot.relay.asyncio.sleep", new_callable=AsyncMock) as sleep:
-                assert await relay.exchange({"reply": {"chunk": "fixture"}})
-                assert [c.args for c in sleep.await_args_list] == [(7.5,)] * 3
-            assert len(replies) == 4 and all(body == replies[0] for body in replies)
-            assert relay.throttled_until > time.monotonic()
+            assert (await session.get(base)).status == 200
+            assert (await session.get(base + "credentials.py")).status == 404
+            assert (await session.post(base + "api/state", json={})).status == 404
+            assert (await session.post(base + "session", json={"initData": signed()},
+                                       headers={"Origin": ORIGIN})).status == 404
             for path in ("/MSE/index.html", "/MSE/app.js", "/miniapp", "/admin/state"):
                 async with session.get(url + path, headers={"x-admin-token": "fixture-admin"}) as response:
                     assert response.status == 404
             async with session.get(url + "/health") as response:
                 assert response.status == 200
 
-            async def post(action, args=None, auth=None, status=200):
-                job = {"id": "a" * 32, "owner": 42, "created": int(time.time() * 1000),
-                       "auth": signed() if auth is None else auth, "action": action, "args": args or {}}
-                relay.exchange = AsyncMock(side_effect=[job, True])
-                assert await relay.step()
-                result = json.loads(relay.exchange.await_args.args[0]["reply"]["chunk"])
-                assert ("error" in result) == (status != 200), (action, result)
-                return result
+            async def login(raw, status):
+                async with session.post(base + "session", json={"initData": raw}) as response:
+                    assert response.status == status
+                    if status == 200:
+                        return (await response.json())["token"]
 
+            token = await login(signed(), 200)
+
+            async def post(action, args=None, status=200):
+                async with session.post(base + "api/" + action, json=args or {},
+                                        headers={"Authorization": "Bearer " + token}) as response:
+                    assert response.status == status, (action, response.status)
+                    return await response.json()
+
+            async with session.ws_connect(base + "updates") as ws:
+                await ws.send_str(token)
+                assert "devices" in await ws.receive_json(timeout=4)
             for raw in (
                 "",
                 signed(7),
@@ -170,7 +133,7 @@ async def integration(data):
                 signed() + "&user=x",
                 signed() + "x",
             ):
-                await post("state", auth=raw, status=403)
+                await login(raw, 404)
             await post("config", {"id": "MSE_OWNER_ID", "value": "1"}, status=400)
             await post("config", {"id": "MSE_API_ID", "value": "2\nX=3"}, status=400)
             await post("service", {"id": "ssh", "value": "restart"}, status=400)
@@ -185,8 +148,13 @@ async def integration(data):
             assert not (await post("state"))["allow"]
             assert (await post("dumps"))["dumps"] == []
             await post("dump", {"id": "../x"}, status=502)
+            with patch.object(http_panel, "SESSION_SECONDS", -1):
+                token = await login(signed(), 200)
+                async with session.post(base + "api/state", json={}, headers={"Authorization": "Bearer " + token}) as expired:
+                    assert expired.status == 404
             assert credentials.ENV_FILE.stat().st_mode & 0o777 == 0o600
     finally:
+        await dashboard.cleanup()
         if proc.returncode is None:
             proc.terminate()
         await proc.wait()
@@ -194,12 +162,10 @@ async def integration(data):
 
 
 async def run():
-    deployment()
     with tempfile.TemporaryDirectory() as tmp:
-        setup_cli(Path(tmp))
         await telegram(Path(tmp))
         await integration(Path(tmp))
-    print("PASS Telethon, deployment, owner checks, Serverless relay and gateway")
+    print("PASS Telethon, owner checks, HTTP session, WebSocket and gateway")
 
 
 if __name__ == "__main__":

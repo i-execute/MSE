@@ -19,7 +19,7 @@ def authorized(raw, token, owner):
     if not token or owner <= 0 or not isinstance(raw, str):
         return False
     try:
-        pairs = parse_qsl(raw, strict_parsing=True, max_num_fields=32)
+        pairs = parse_qsl(raw, keep_blank_values=True, strict_parsing=True, max_num_fields=32)
         fields = dict(pairs)
         if len(pairs) != len(fields):
             return False
@@ -32,7 +32,7 @@ def authorized(raw, token, owner):
             and -30 <= time.time() - int(fields["auth_date"]) <= 900
             and json.loads(fields["user"])["id"] == owner
         )
-    except (ValueError, KeyError, TypeError, RecursionError):
+    except (ValueError, KeyError, TypeError, RecursionError, AttributeError):
         return False
 
 

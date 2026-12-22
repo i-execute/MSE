@@ -1,3 +1,4 @@
+import hmac
 import os
 import re
 from pathlib import Path
@@ -14,21 +15,21 @@ FIELDS = {
 }
 
 
-def app_id(token):
-    if not re.fullmatch(r"app[0-9]+:[A-Za-z0-9_-]+", token):
-        raise ValueError(text("invalid_token"))
-    return token.split(":")[0]
+def panel_path(admin_token):
+    return "/" + hmac.digest(admin_token.encode(), b"mse-dashboard-v1", "sha256").hex() + "/"
 
 
-def origin(token):
-    return "https://" + app_id(token) + ".tgcloud.ai"
+def panel_url(config):
+    base = config.get("MSE_PUBLIC_URL", "").rstrip("/")
+    if not re.fullmatch(r"https://[a-zA-Z0-9.-]+[.]ts[.]net", base):
+        return ""
+    return base + "/dashboard" + panel_path(config["MSE_ADMIN_TOKEN"])
 
 
 class Credentials:
     def __init__(self):
         self.owner = int(os.environ["MSE_OWNER_ID"])
         self.token = os.environ["MSE_BOT_TOKEN"]
-        self.cloud = os.getenv("MSE_TGCLOUD_TOKEN", "")
         self.api_id = int(os.getenv("MSE_API_ID") or 0)
         self.api_hash = os.getenv("MSE_API_HASH")
         self.admin_url = os.environ["MSE_ADMIN_URL"].rstrip("/")

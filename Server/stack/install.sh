@@ -333,7 +333,6 @@ MSE_TAILSCALE_KEY=${MSE_TAILSCALE_KEY:-}
 MSE_TAILSCALE_HOSTNAME=${MSE_TAILSCALE_HOSTNAME:-mse-gateway}
 MSE_TAILSCALE_TAGS=
 MSE_BOT_TOKEN=${MSE_BOT_TOKEN:-}
-MSE_TGCLOUD_TOKEN=${MSE_TGCLOUD_TOKEN:-}
 MSE_OWNER_ID=${MSE_OWNER_ID:-}
 MSE_API_ID=${MSE_API_ID:-}
 MSE_API_HASH=${MSE_API_HASH:-}
@@ -349,7 +348,7 @@ ENV
 merge_env_from_environment() {
   if [ "$DRY" = "1" ]; then return 0; fi
   [ -f "$ENV_FILE" ] || return 0
-  for key in MSE_BOT_TOKEN MSE_TGCLOUD_TOKEN MSE_OWNER_ID MSE_OWNER_USERNAME MSE_API_ID MSE_API_HASH MSE_TAILSCALE_KEY MSE_MODEL MSE_DAILY_QUOTA MSE_UPSTREAM_PORT MSE_PORT MSE_EMOJI AI_PROXY; do
+  for key in MSE_BOT_TOKEN MSE_OWNER_ID MSE_OWNER_USERNAME MSE_API_ID MSE_API_HASH MSE_TAILSCALE_KEY MSE_MODEL MSE_DAILY_QUOTA MSE_UPSTREAM_PORT MSE_PORT MSE_EMOJI AI_PROXY; do
     val="${!key:-}"
     [ -n "$val" ] || continue
     [ "$(env_get "$key")" = "$val" ] && continue
@@ -367,7 +366,6 @@ setup_bot_env() {
       say "  bot:       installing Telethon and aiohttp"
       "$PREFIX/venv/bin/pip" install --quiet -r "$PREFIX/bot/requirements.txt" || die "could not install Telethon dependencies"
     fi
-    have npx || pkg_install npm || note "npm is optional for Telegram Serverless"
     say "  bot:       venv $PREFIX/venv"
   else
     say "  bot:       system python"
@@ -389,7 +387,7 @@ EnvironmentFile=$ENV_FILE
 Environment=HOME=$STATE_DIR
 Environment=MSE_DATA_DIR=$STATE_DIR
 Environment=MSE_STATE_DIR=$STATE_DIR
-UnsetEnvironment=MSE_TGCLOUD_TOKEN MSE_BOT_TOKEN MSE_API_HASH MSE_API_ID MSE_TAILSCALE_KEY
+UnsetEnvironment=MSE_BOT_TOKEN MSE_API_HASH MSE_API_ID MSE_TAILSCALE_KEY
 WorkingDirectory=$PREFIX
 ExecStart=$NODE_BIN $PREFIX/mse-router.js
 Restart=always
@@ -440,7 +438,7 @@ UNIT
 
   cat > "$UNIT_DIR/mse-dashboard.service" <<UNIT
 [Unit]
-Description=MSE Telegram Serverless connector
+Description=MSE Telegram Mini App
 After=network-online.target mse-router.service
 Wants=network-online.target
 
@@ -454,7 +452,7 @@ Environment=MSE_INSTALL_SCRIPT=$PREFIX/stack/install.sh
 Environment=MSE_TUNNEL_SCRIPT=$BIN_DIR/mse-tunnel.sh
 Environment=PYTHONPATH=$PREFIX
 WorkingDirectory=$STATE_DIR
-ExecStart=$BOT_PYTHON -m bot.relay
+ExecStart=$BOT_PYTHON -m bot.http_panel
 Restart=always
 RestartSec=10
 UMask=0077
@@ -473,7 +471,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 EnvironmentFile=-$ENV_FILE
-UnsetEnvironment=MSE_API_HASH MSE_BOT_TOKEN MSE_ADMIN_TOKEN MSE_TGCLOUD_TOKEN
+UnsetEnvironment=MSE_API_HASH MSE_BOT_TOKEN MSE_ADMIN_TOKEN
 Environment=HOME=$STATE_DIR
 Environment=MSE_DATA_DIR=$STATE_DIR
 Environment=MSE_STATE_DIR=$STATE_DIR
@@ -648,8 +646,8 @@ final_report() {
   [ "$DRY" = "1" ] && return 0
   have systemctl || return 0
   say ""
-  for unit in mse-router mse-bot; do
-    [ "$unit" = "mse-bot" ] && [ "$WITH_BOT" != "1" ] && continue
+  for unit in mse-router mse-bot mse-dashboard; do
+    [ "$unit" != "mse-router" ] && [ "$WITH_BOT" != "1" ] && continue
     state="$(systemctl is-active "$unit" 2>/dev/null || echo unknown)"
     if [ "$state" = "active" ]; then
       say "  $unit: active"
@@ -696,6 +694,7 @@ choose_ports
 write_env
 merge_env_from_environment
 if [ "$DRY" = "0" ]; then
+  sed -i '/^MSE_TGCLOUD_TOKEN=/d' "$ENV_FILE"
   env_set MSE_ADMIN_PORT "$MSE_ADMIN_PORT"
   env_set MSE_ADMIN_URL "http://127.0.0.1:${MSE_ADMIN_PORT}"
 fi
@@ -718,16 +717,11 @@ say "  panel:     sudo mse"
 if [ "$DRY" = 0 ] && [ "$WITH_BOT" = 1 ] && have systemctl; then
   if valid_token "$(env_get MSE_BOT_TOKEN)" && valid_owner "$(env_get MSE_OWNER_ID)" &&
      valid_owner "$(env_get MSE_API_ID)" && valid_hash "$(env_get MSE_API_HASH)"; then
-    systemctl enable mse-bot.service >/dev/null 2>&1 || true
+    systemctl enable mse-bot.service mse-dashboard.service >/dev/null 2>&1 || true
     systemctl restart mse-bot.service || note "Open mse and check Doctor > Service Control"
+    systemctl restart mse-dashboard.service || note "Open mse and check Doctor > Service Control"
   else
     note "Open mse to finish Telegram setup."
-  fi
-  if [ -n "$(env_get MSE_TGCLOUD_TOKEN)" ]; then
-    systemctl enable mse-dashboard.service
-    systemctl restart mse-dashboard.service
-  else
-    note "Open mse and select Telegram Serverless to connect the dashboard."
   fi
 fi
 

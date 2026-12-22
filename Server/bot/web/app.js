@@ -38,44 +38,63 @@ const names = { active: t.active, pending: t.pending, revoked: t.revoked }
 const format = (value) => new Intl.NumberFormat('en').format(value)
 const clock = (value) => new Date(value).toLocaleString('en', { dateStyle: 'short', timeStyle: 'short' })
 
-function call(payload) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(Error(t.timeout)), 15000)
-    tg.Serverless.call('mseAccess', payload, (err, result) => {
-      clearTimeout(timer)
-      if (err || !result) reject(Error(t.unavailable))
-      else if (result.error) reject(Error(t[result.error] || t.unavailable))
-      else resolve(result)
+let sessionToken, live, reconnect
+
+async function post(path, payload) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), path === 'api/test' ? 130000 : 30000)
+  try {
+    const headers = { 'Content-Type': 'application/json' }
+    if (sessionToken) headers.Authorization = 'Bearer ' + sessionToken
+    const response = await fetch(path, {
+      method: 'POST', headers, body: JSON.stringify(payload),
+      signal: controller.signal, redirect: 'error', credentials: 'omit',
     })
-  })
+    if (response.status === 404) {
+      sessionToken = null
+      live?.close()
+      throw Error(t.denied)
+    }
+    const result = await response.json()
+    if (result.error) throw Error(result.error)
+    if (!response.ok) throw Error(t.unavailable)
+    return result
+  } catch (error) {
+    if (controller.signal.aborted) throw Error(t.timeout)
+    if (error instanceof TypeError || error instanceof SyntaxError) throw Error(t.unavailable)
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
-async function request(action, args = {}) {
-  const id = crypto.randomUUID().replaceAll('-', '')
-  await call({ id, action, args, auth: tg.initData })
-  const started = Date.now()
-  const deadline = started + (action === 'state' ? 45000 : 150000)
-  const parts = []
-  let delay = 140
-  while (Date.now() < deadline) {
-    const result = await call({ id, part: parts.length })
-    if (result.waiting) {
-      if (action === 'state' && Date.now() - started > 3000) {
-        statusLine.textContent = t.waiting + Math.floor((Date.now() - started) / 1000) + t.seconds
-      }
-      await new Promise(resolve => setTimeout(resolve, delay))
-      delay = Math.min(1500, delay + 200)
-      continue
-    }
-    parts.push(result.chunk)
-    if (parts.length === result.total) {
-      const data = JSON.parse(parts.join(''))
-      if (data.error) throw Error(data.error)
-      return data
-    }
-  }
-  throw Error(t.timeout)
+function request(action, args = {}) {
+  return post('api/' + action, args)
 }
+
+function subscribe() {
+  clearTimeout(reconnect)
+  live?.close()
+  if (!sessionToken || document.hidden || !window.WebSocket) return
+  const url = new URL('updates', location.href)
+  url.protocol = 'wss:'
+  const ws = new WebSocket(url)
+  live = ws
+  ws.onopen = () => ws.send(sessionToken)
+  ws.onmessage = ({ data }) => {
+    if (ws !== live || busy || !sessionToken) return
+    const next = JSON.parse(data)
+    if (JSON.stringify(next) === JSON.stringify(state)) return
+    state = next
+    stateAt = Date.now()
+    if (page === 0 && !dialog.open && !state.gatewayOffline) render(false)
+  }
+  ws.onclose = () => {
+    if (ws === live && sessionToken && !document.hidden) reconnect = setTimeout(subscribe, 5000)
+  }
+}
+
+document.addEventListener('visibilitychange', subscribe)
 
 function accessRows(pendingOnly) {
   return state.devices
@@ -288,11 +307,7 @@ async function act(action, args) {
   }
   stateAt = 0
   if (data.queued) return t.queued
-  if (data.dashboardState) {
-    state = data.dashboardState
-    stateAt = Date.now()
-  }
-  await render(!data.dashboardState)
+  await render()
   return data.ok === false ? t.refreshError : t.saved
 }
 
@@ -338,8 +353,22 @@ main.addEventListener('input', (e) => {
 })
 
 async function connect() {
-  if (!tg?.initData || !tg.Serverless) throw Error(t.telegramOnly)
+  if (!tg?.initData) throw Error(t.telegramOnly)
+  if (!sessionToken) {
+    const session = await post('session', { initData: tg.initData })
+    sessionToken = session.token
+    setTimeout(() => {
+      if (sessionToken === session.token) {
+        sessionToken = state = null
+        live?.close()
+        main.replaceChildren()
+        nav.hidden = true
+        statusLine.textContent = t.denied
+      }
+    }, 900000)
+  }
   await render()
+  subscribe()
 }
 document.title = t.title
 document.querySelectorAll('[data-text]').forEach(el => {el.textContent = t[el.dataset.text]})

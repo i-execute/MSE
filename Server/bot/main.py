@@ -6,7 +6,7 @@ from pathlib import Path
 from telethon import TelegramClient, errors, events, functions, types as tl, utils
 
 from .client import Gateway
-from .credentials import Credentials, origin, settings
+from .credentials import Credentials, panel_url, settings
 from .i18n import text as tr
 
 
@@ -60,9 +60,12 @@ class Bot:
             await self.client.send_message(self.owner, tr("unlinked"))
             return
         await self.send(tr("welcome"))
+        await self.set_menu(await event.get_input_sender())
+
+    async def set_menu(self, peer):
         await self.client(
             functions.bots.SetBotMenuButtonRequest(
-                user_id=utils.get_input_user(await event.get_input_sender()),
+                user_id=utils.get_input_user(peer),
                 button=tl.BotMenuButton(tr("menu"), self.url),
             )
         )
@@ -94,6 +97,10 @@ class Bot:
             await asyncio.sleep(max(5, float(os.getenv("MSE_PING_EVERY", "15"))))
             try:
                 config = settings()
+                if self.url != panel_url(config):
+                    self.url = panel_url(config)
+                    if self.url:
+                        await self.set_menu(await self.client.get_input_entity(self.owner))
                 await self.notifications(int(config.get("MSE_REQUEST_NOTIFY_EVERY") or 20))
             except Exception as exc:
                 logging.warning(tr("notify_failed"), type(exc).__name__)
@@ -106,7 +113,7 @@ async def run():
     keys = Credentials()
     if not keys.api_id or not keys.api_hash:
         raise ValueError(tr("credentials"))
-    url = origin(keys.cloud) + "/MSE/index.html" if keys.cloud else ""
+    url = panel_url(settings())
     gateway = Gateway(keys.admin_url, keys.admin_token)
     bot_id = int(keys.token.split(":")[0])
     client = TelegramClient(str(data / f"mse-bot-{bot_id}"), keys.api_id, keys.api_hash)
@@ -119,6 +126,11 @@ async def run():
     if not me.bot or me.id != bot_id:
         await client.disconnect()
         raise RuntimeError(tr("session"))
+    if bot.url:
+        try:
+            await bot.set_menu(await client.get_input_entity(bot.owner))
+        except (ValueError, errors.RPCError) as exc:
+            logging.warning(tr("menu_failed"), type(exc).__name__)
     watch = asyncio.create_task(bot.watch())
     try:
         await client.run_until_disconnected()

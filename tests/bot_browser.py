@@ -25,7 +25,6 @@ actions = []
 
 
 def respond(req):
-    assert req["auth"] == "fixture"
     action = req["action"]
     actions.append(action)
     if action == "approve":
@@ -53,23 +52,23 @@ with sync_playwright() as pw:
     page.set_default_timeout(4000)
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
-    page.expose_function("respond", respond)
-    page.route(
-        "https://telegram.org/**",
-        lambda route: route.fulfill(
-            content_type="application/javascript",
-            body="""const replies = new Map()
-            window.Telegram={WebApp:{ready(){},expand(){},initData:'fixture',
-              Serverless:{async call(name,args,callback){
-                if (name !== 'mseAccess') throw Error(name)
-                if (args.action) {
-                  replies.set(args.id, await window.respond(args))
-                  callback(null,{waiting:true})
-                } else callback(null,{chunk:JSON.stringify(replies.get(args.id)),total:1})
-              }}}}""",
-        ),
-    )
+    page.route("https://telegram.org/**", lambda route: route.fulfill(
+        content_type="application/javascript",
+        body="window.Telegram={WebApp:{ready(){},expand(){},initData:'fixture'}}",
+    ))
+
+    def api(route):
+        req = route.request
+        assert req.headers["authorization"] == "Bearer fixture-session"
+        route.fulfill(json=respond({"action": req.url.split("/")[-1], "args": req.post_data_json}))
+
+    def login(route):
+        assert route.request.post_data_json == {"initData": "fixture"}
+        route.fulfill(json={"token": "fixture-session"})
+
     page.route("https://miniapp.example.com/MSE/*", lambda route: route.fulfill(path=WEB / route.request.url.split("/")[-1]))
+    page.route("**/MSE/session", login)
+    page.route("**/MSE/api/*", api)
     page.goto("https://miniapp.example.com/MSE/index.html")
     expect(page.locator("h1")).to_have_text("Overview")
     assert page.locator("img").count() == 0

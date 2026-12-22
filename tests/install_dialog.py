@@ -291,6 +291,9 @@ def main() -> int:
     check(str(env3.get("MSE_PUBLIC_URL", "")).startswith("https://"), "the address is written into MSE_PUBLIC_URL")
     check("router:    answers, with the address in /health" in text, "the installer confirms /health after the restart")
     check("systemctl restart mse-bot.service" in seq and seq.index("systemctl restart mse-bot.service") < funnel_at, "Telethon starts independently of Funnel")
+    check("systemctl restart mse-dashboard.service" in seq, "the installer starts the Mini App")
+    check("bot.http_panel" in (Path(box["MSE_UNIT_DIR"]) / "mse-dashboard.service").read_text(),
+          "the dashboard runs the HTTP service")
     check("mse-bot: active" in text, "the installer confirms the bot unit is active")
     held = []
     try:
