@@ -48,8 +48,8 @@ test.before(async () => {
   router.CFG.upstreamUrl = 'http://127.0.0.1:' + upstream.address().port;
   await new Promise(r => router.server.listen(0, '127.0.0.1', r));
   base = 'http://127.0.0.1:' + router.server.address().port;
-  const d = await (await post('/mse/v1/register', { key, moodleId: '9' })).json();
-  await post('/admin/approve', { deviceId: d.device.deviceId }, { 'x-admin-token': 'adm_test' });
+  const d = await (await post('/mse/v1/register', { key, moodleId: '9', site: 'https://example.net' })).json();
+  assert.equal((await post('/admin/approve', { deviceId: d.device.deviceId, moodleId: '9', site: 'https://example.net' }, { 'x-admin-token': 'adm_test' })).status, 200);
 });
 
 test.after(() => {

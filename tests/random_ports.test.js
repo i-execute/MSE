@@ -9,11 +9,18 @@ const net = require('node:net');
 const { spawnSync } = require('node:child_process');
 
 const source = fs.readFileSync(path.join(__dirname, '../Server/stack/install.sh'), 'utf8');
-const definitions = source.split('# ------------------------------------------------------------------ main')[0];
+const entrypoint = '\nensure_root "$@"\n';
+const boundary = source.indexOf(entrypoint);
+assert.ok(boundary > 0 && boundary === source.lastIndexOf(entrypoint));
+const definitions = source.slice(0, boundary);
 function run(script, env) {
   const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('MSE_')));
   return spawnSync('bash', ['-c', definitions + '\nNODE_BIN="$(command -v node)";\n' + script], {
-    encoding: 'utf8', env: { ...clean, ...env }
+    encoding: 'utf8', env: {
+      ...clean, HOME: env.MSE_ENV_DIR, MSE_PREFIX: env.MSE_ENV_DIR,
+      MSE_STATE_DIR: env.MSE_ENV_DIR, MSE_BIN_DIR: env.MSE_ENV_DIR,
+      MSE_UNIT_DIR: env.MSE_ENV_DIR, ...env
+    }
   });
 }
 function parse(file) {
@@ -29,20 +36,22 @@ test('installer selects distinct random ports, persists them and preserves them 
     let result = run('choose_ports; write_env; merge_env_from_environment; write_units', vars);
     assert.equal(result.status, 0, result.stderr);
     let first = parse(path.join(dir, 'mse.env'));
-    for (const p of [first.MSE_PORT, first.MSE_UPSTREAM_PORT]) assert.ok(+p >= 20000 && +p <= 60000);
-    assert.notEqual(first.MSE_PORT, first.MSE_UPSTREAM_PORT);
+    const ports = [first.MSE_PORT, first.MSE_UPSTREAM_PORT, first.MSE_ADMIN_PORT];
+    for (const p of ports) assert.ok(+p >= 20000 && +p <= 60000);
+    assert.equal(new Set(ports).size, 3);
     const listeners = [];
     try {
-      for (const p of [first.MSE_PORT, first.MSE_UPSTREAM_PORT]) {
+      for (const p of ports) {
         const server = net.createServer(); listeners.push(server);
         await new Promise((resolve, reject) => server.once('error', reject).listen(+p, '127.0.0.1', resolve));
       }
     } finally { for (const server of listeners) server.close(); }
-    assert.equal(first.MSE_ADMIN_URL, 'http://127.0.0.1:' + first.MSE_PORT);
+    assert.equal(first.MSE_ADMIN_URL, 'http://127.0.0.1:' + first.MSE_ADMIN_PORT);
     if (fs.existsSync(path.join(dir, 'mse-router.service'))) assert.match(fs.readFileSync(path.join(dir, 'mse-router.service'), 'utf8'), /EnvironmentFile=/);
     result = run('choose_ports; write_env; merge_env_from_environment', vars);
     assert.equal(result.status, 0, result.stderr);
     let second = parse(path.join(dir, 'mse.env'));
+    assert.equal(second.MSE_ADMIN_PORT, first.MSE_ADMIN_PORT);
     assert.equal(second.MSE_PORT, first.MSE_PORT);
     assert.equal(second.MSE_UPSTREAM_PORT, first.MSE_UPSTREAM_PORT);
     assert.equal(fs.statSync(path.join(dir, 'mse.env')).mode & 0o777, 0o600);

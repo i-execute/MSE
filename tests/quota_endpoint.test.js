@@ -2,13 +2,19 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const data = fs.mkdtempSync(path.join(os.tmpdir(), 'mse-quota-ui-'));
+Object.assign(process.env, { MSE_DATA_DIR: data, MSE_ADMIN_TOKEN: 'adm_test', MSE_UPSTREAM_PORT: '1' });
+test.after(() => fs.rmSync(data, { recursive: true, force: true }));
 const router = require('../Server/mse-router.js');
 const h = require('./lib/harness.js');
 
 test('MSE 2.13 Quota Endpoint: GET /mse/v1/quota and UI settings display', async () => {
-  const PORT = 19854;
   const srv = http.createServer(router.handler);
-  await new Promise(r => srv.listen(PORT, '127.0.0.1', r));
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const PORT = srv.address().port;
 
   try {
     
@@ -16,17 +22,17 @@ test('MSE 2.13 Quota Endpoint: GET /mse/v1/quota and UI settings display', async
     const regRes = await fetch(`http://127.0.0.1:${PORT}/mse/v1/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ key: testKey, moodleId: '88888', name: 'Quota Tester' })
+      body: JSON.stringify({ key: testKey, moodleId: '88888', site: 'https://example.edu', name: 'Quota Tester' })
     });
     assert.ok(regRes.status === 200 || regRes.status === 202);
     const regJson = await regRes.json();
     assert.equal(regJson.ok, true);
 
     
-    await fetch(`http://127.0.0.1:${PORT}/admin/allow`, {
+    await fetch(`http://127.0.0.1:${PORT}/admin/approve`, {
       method: 'POST',
       headers: { 'x-admin-token': router.ADMIN_TOKEN, 'content-type': 'application/json' },
-      body: JSON.stringify({ moodleId: '88888' })
+      body: JSON.stringify({ deviceId: regJson.device.deviceId, moodleId: '88888', site: 'https://example.edu' })
     });
 
     

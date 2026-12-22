@@ -47,12 +47,46 @@ async def telegram(data):
     assert bytes(BinaryReader(bytes(rich)).tgread_object()) == bytes(rich)
     for call in client.await_args_list:
         assert ORIGIN.encode() in bytes(call.args[0])
-    gateway.applications.return_value = {"applications": [{"id": 2}]}
+    gateway.applications.return_value = {"applications": [
+        {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "kind": "new_device", "moodleId": "3", "deviceId": "mse-" + "b" * 16, "site": "https://example.net"},
+        {"id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "kind": "new_account", "moodleId": "4", "deviceId": "mse-" + "b" * 16, "site": "https://example.net"},
+    ]}
     gateway.dump_notifications.return_value = {"notifications": [{"id": "test"}]}
     gateway.admin_state.return_value = {"devices": [{"deviceId": "a", "requests": 22, "moodleId": "3"}]}
     await bot.notifications(20)
-    assert client.await_count == 5
+    assert client.await_count == 6
+    assert gateway.acknowledge_application.call_count == 2
+    assert "New device" in client.await_args_list[2].args[0].message
+    assert "New account" in client.await_args_list[3].args[0].message
+    gateway.applications.assert_called_once_with(False)
     gateway.acknowledge_dump.assert_called_once_with("test")
+    assert "hidden" not in main.application_message({"kind": "new_device", "site": "https://hidden:secret" + chr(64) + "example.net/", "key": "hidden"})
+
+
+async def application_retry(data):
+    client = AsyncMock()
+    gateway = Mock()
+    bot = main.Bot(client, gateway, 42, "", data)
+    bot.send = AsyncMock()
+    a = {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "kind": "new_device", "moodleId": "12"}
+    b = {"id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "kind": "new_account", "moodleId": "13"}
+    gateway.applications.return_value = {"applications": [a]}
+    gateway.dump_notifications.return_value = {"notifications": []}
+    gateway.acknowledge_application.side_effect = OSError("temporary failure")
+    try:
+        await bot.notifications(0)
+        raise AssertionError("ack failure was not exposed")
+    except OSError:
+        pass
+    assert bot.send.await_count == 1
+    gateway.acknowledge_application.side_effect = None
+    gateway.applications.return_value = {"applications": [a, b]}
+    await bot.notifications(0)
+    assert bot.send.await_count == 2
+    assert gateway.acknowledge_application.call_args_list[-1].args == (b["id"],)
+    gateway.applications.return_value = {"applications": []}
+    await bot.notifications(0)
+    assert not bot.delivered_applications
 
 
 async def integration(data):
@@ -139,12 +173,12 @@ async def integration(data):
             await post("service", {"id": "ssh", "value": "restart"}, status=400)
             await post("tunnel", {"value": "shell"}, status=400)
             assert (await post("test"))["reply"] == "Pong"
-            await post("allow", {"id": "123"})
+            await post("allow", {"id": "123", "generation": str((await post("state"))["accessGeneration"])})
             await post("quota", {"value": "12"})
             state = await post("state")
             assert state["quota"] == 12 and state["allow"][0]["moodleId"] == "123"
             assert "secret" not in json.dumps(await post("system"))
-            await post("disallow", {"id": "123"})
+            await post("disallow", {"id": "123", "generation": str((await post("state"))["accessGeneration"])})
             assert not (await post("state"))["allow"]
             assert (await post("dumps"))["dumps"] == []
             await post("dump", {"id": "../x"}, status=502)
@@ -164,6 +198,7 @@ async def integration(data):
 async def run():
     with tempfile.TemporaryDirectory() as tmp:
         await telegram(Path(tmp))
+        await application_retry(Path(tmp))
         await integration(Path(tmp))
     print("PASS Telethon, owner checks, HTTP session, WebSocket and gateway")
 

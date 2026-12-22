@@ -12,7 +12,8 @@ from aiohttp.test_utils import TestClient, TestServer
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "Server"))
-from bot import credentials, http_panel
+from bot import credentials, dashboard, http_panel
+from bot.client import Gateway, GatewayError
 from bot_selftest import TOKEN, signed
 
 
@@ -317,5 +318,111 @@ def test_stale_action_errors_do_not_disclose_a_result(monkeypatch, failure):
             async with client.post(path + "api/state", json={}, headers={"Authorization": "Bearer " + token}) as response:
                 assert response.status == 404
                 assert "fixture-private-error" not in await response.text()
+
+    asyncio.run(run())
+
+
+def test_owner_access_adapter_preserves_target_and_rejects_partial_scope():
+    gw = Gateway("http://127.0.0.1:1", "fixture")
+    gw._call = Mock(return_value={"ok": True})
+    device = "mse-0000000000000001"
+    pair = {"generation": "7", "device": device, "id": "42", "site": "https://example.net"}
+    wire = {"generation": 7, "deviceId": device, "moodleId": "42", "site": "https://example.net"}
+    for action in ("approve", "revoke"):
+        assert dashboard.execute(gw, action, {"device": device, "generation": "7"}) == {"ok": True}
+        gw._call.assert_called_with("POST", "/admin/access/" + action, {"deviceId": device, "generation": 7})
+    for action in ("approve", "revoke", "disassociate", "temporary"):
+        assert dashboard.execute(gw, action, pair) == {"ok": True}
+        gw._call.assert_called_with("POST", "/admin/access/" + action, dict(wire, hours=1) if action == "temporary" else wire)
+        gw._call.reset_mock()
+        for bad in ({"device": device, "id": ""}, {"device": device, "site": ""},
+                    {**pair, "id": ""}, {**pair, "site": ""}, {**pair, "site": "https://example.net/?id=42"},
+                    {**pair, "site": "example.net"}, {**pair, "site": "https://example.net/"}, {**pair, "site": "https://example.net:443"},
+                    {**pair, "site": "https://example.net:0"}, {**pair, "site": "https://example.net:65536"},
+                    {**pair, "site": "https://" + "a" * 193}, {**pair, "id": "1234567890123"}, {**pair, "device": ""}, {**pair, "scope": "device"}):
+            with pytest.raises(ValueError):
+                dashboard.execute(gw, action, {"generation": "7", **bad})
+        gw._call.assert_not_called()
+    for action in ("disassociate", "temporary"):
+        with pytest.raises(ValueError):
+            dashboard.execute(gw, action, {"device": device, "generation": "7"})
+    for hours in ("", "0", "25", "1.5", "-1", "01"):
+        with pytest.raises(ValueError):
+            dashboard.execute(gw, "temporary", {**pair, "hours": hours})
+    gw._call.assert_not_called()
+    dashboard.execute(gw, "temporary", {**pair, "hours": "24"})
+    gw._call.assert_called_once_with("POST", "/admin/access/temporary", {**wire, "hours": 24})
+
+
+def test_notifications_peek_by_default_and_ack_one_queue_item():
+    gw = Gateway("http://127.0.0.1:1", "fixture")
+    gw._call = Mock(return_value={"ok": True})
+    gw.applications()
+    gw._call.assert_called_once_with("GET", "/admin/applications?take=0")
+    gw._call.reset_mock()
+    with pytest.raises(ValueError):
+        gw.acknowledge_application("")
+    gw._call.assert_not_called()
+    item = "00000000-0000-4000-8000-000000000001"
+    gw.acknowledge_application(item)
+    gw._call.assert_called_once_with("POST", "/admin/applications/ack", {"id": item})
+
+
+@pytest.mark.parametrize(("action", "target"), [
+    ("approve", {"device": "mse-0000000000000001"}),
+    ("revoke", {"device": "mse-0000000000000001"}),
+    ("temporary", {"device": "mse-0000000000000001", "id": "42", "site": "https://example.net"}),
+    ("disassociate", {"device": "mse-0000000000000001", "id": "42", "site": "https://example.net"}),
+    ("allow", {"id": "42"}), ("disallow", {"id": "42"}), ("revokeAll", {}),
+])
+def test_owner_actions_require_exact_safe_generation(action, target):
+    gw = Gateway("http://127.0.0.1:1", "fixture")
+    gw._call = Mock(return_value={"ok": True})
+    for extra in ({}, {"generation": "00"}, {"generation": "-1"}, {"generation": "1.0"}, {"generation": " 1"},
+                  {"generation": "9007199254740992"}, {"generation": ""}, {"generation": 1},
+                  {"generation": False}, {"generation": "０"}, {"generation": "0", "junk": "x"}):
+        with pytest.raises(ValueError):
+            dashboard.execute(gw, action, {**target, **extra})
+    gw._call.assert_not_called()
+    for value in (0, 3, 9007199254740991):
+        dashboard.execute(gw, action, {**target, "generation": str(value)})
+        path = "/admin/access/" + ("revoke-all" if action == "revokeAll" else action)
+        method, endpoint, payload = gw._call.call_args.args
+        assert (method, endpoint) == ("POST", path)
+        assert payload["generation"] == value and type(payload["generation"]) is int
+
+
+def test_new_adapter_does_not_fall_back_to_unscoped_endpoints():
+    gw = Gateway("http://127.0.0.1:1", "fixture")
+    gw._call = Mock(side_effect=GatewayError("unsupported route", 404))
+    for action, args in (("allow", {"id": "42"}), ("disallow", {"id": "42"}),
+                         ("approve", {"device": "mse-0000000000000001", "id": "42", "site": "https://example.net"}),
+                         ("revoke", {"device": "mse-0000000000000001"}), ("revokeAll", {"generation": "0"})):
+        with pytest.raises(GatewayError):
+            dashboard.execute(gw, action, {"generation": "0", **args})
+        assert gw._call.call_count == 1
+        assert gw._call.call_args.args[1].startswith("/admin/access/")
+        gw._call.reset_mock()
+
+
+def test_owner_access_conflict_keeps_session_and_omits_gateway_detail(monkeypatch):
+    marker = "fixture-hidden-routing-detail"
+
+    def operation(gw, action, args):
+        if action == "temporary":
+            raise GatewayError(marker, 409)
+        return {"ok": True}
+
+    monkeypatch.setattr(http_panel, "execute", operation)
+
+    async def run():
+        async with panel() as (client, path):
+            token = await session(client, path)
+            headers = {"Authorization": "Bearer " + token}
+            async with client.post(path + "api/temporary", json={}, headers=headers) as response:
+                assert response.status == 409
+                assert marker not in await response.text()
+            async with client.post(path + "api/state", json={}, headers=headers) as response:
+                assert await response.json() == {"ok": True}
 
     asyncio.run(run())

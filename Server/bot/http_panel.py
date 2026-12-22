@@ -8,7 +8,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .client import Gateway
+from .client import Gateway, GatewayError
 from .credentials import Credentials, panel_path, settings
 from .dashboard import authorized, execute
 from .i18n import text
@@ -101,13 +101,14 @@ def create_app(keys, gateway):
         if not active(token):
             raise web.HTTPNotFound()
         args = await body(request)
+        action = request.match_info["action"]
         if any(not isinstance(value, str) for value in args.values()):
             raise web.HTTPBadRequest()
         async with lock:
             if not active(token):
                 raise web.HTTPNotFound()
             try:
-                result = await asyncio.to_thread(execute, gateway, request.match_info["action"], args)
+                result = await asyncio.to_thread(execute, gateway, action, args)
             except (ValueError, KeyError, TypeError):
                 if not active(token):
                     raise web.HTTPNotFound() from None
@@ -115,12 +116,14 @@ def create_app(keys, gateway):
             except Exception as exc:
                 if not active(token):
                     raise web.HTTPNotFound() from None
+                if isinstance(exc, GatewayError) and action in {"approve", "revoke", "revokeAll", "disassociate", "temporary", "allow", "disallow"} and exc.status in {400, 404, 409}:
+                    return web.json_response({"error": text("parameters")}, status=400 if exc.status == 400 else 409)
                 logging.warning("Dashboard %s", type(exc).__name__)
                 return web.json_response({"error": text("operation_failed")}, status=502)
         if not active(token):
             raise web.HTTPNotFound()
         response = web.json_response(result)
-        if request.match_info["action"] == "state":
+        if action == "state":
             state_generation += 1
         return response
 

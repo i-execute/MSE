@@ -11,14 +11,17 @@ const post = (url, body, headers={}) => fetch(base+url,{method:'POST',headers:{'
 const key = n=>'mse_'+String(n).repeat(48); const admin={'x-admin-token':'adm_test'};
 const me = key => fetch(base+'/mse/v1/me',{headers:{authorization:'Bearer '+key}});
 test('each new device requires an explicit decision; keys cannot change owners', async () => {
- const a=await (await post('/mse/v1/register',{key:key(1),moodleId:'111',site:'school',deviceName:'phone'})).json();
+ const a=await (await post('/mse/v1/register',{key:key(1),moodleId:'111',site:'https://example.edu',deviceName:'phone'})).json();
  assert.equal(a.device.status,'pending');
  assert.equal((await post('/admin/approve',{deviceId:a.device.deviceId},admin)).status,200);
- const b=await (await post('/mse/v1/register',{key:key(2),moodleId:'111',site:'school',deviceName:'tablet'})).json();
+ const b=await (await post('/mse/v1/register',{key:key(2),moodleId:'111',site:'https://example.edu',deviceName:'tablet'})).json();
  assert.equal(b.device.status,'pending');
  assert.equal((await me(key(1))).status,200); assert.equal((await me(key(2))).status,403);
- assert.equal((await post('/mse/v1/register',{key:key(1),moodleId:'222',site:'school'})).status,400);
- assert.equal((await (await me(key(1))).json()).device.moodleId,'111');
+ const linked=await (await post('/mse/v1/register',{key:key(1),moodleId:'222',site:'https://example.edu'})).json();
+ assert.equal(linked.device.accounts.find(x=>x.moodleId==='111').status,'active');
+ assert.equal(linked.device.accounts.find(x=>x.moodleId==='222').status,'pending');
+ assert.equal(linked.device.accessMode,'restricted');
+ assert.equal((await me(key(1))).status,403);
  assert.equal((await post('/admin/approve',{deviceId:b.device.deviceId},admin)).status,200);
  assert.equal((await me(key(2))).status,200);
  assert.equal((await post('/admin/revoke',{deviceId:a.device.deviceId},admin)).status,200);
@@ -28,7 +31,7 @@ test('each new device requires an explicit decision; keys cannot change owners',
  assert.ok(!raw.includes(key(1)) && !raw.includes(key(2))); assert.match(raw,/"keyHash"\s*:\s*"[0-9a-f]{64}"/);
 });
 test('ambiguous id is never bulk approved', async () => {
- for(const k of [3,4]) await post('/mse/v1/register',{key:key(k),moodleId:'333',site:'school'});
+ for(const k of [3,4]) await post('/mse/v1/register',{key:key(k),moodleId:'333',site:'https://example.edu'});
  assert.equal((await post('/admin/allow',{moodleId:'333'},admin)).status,409);
  assert.equal((await me(key(3))).status,403); assert.equal((await me(key(4))).status,403);
 });

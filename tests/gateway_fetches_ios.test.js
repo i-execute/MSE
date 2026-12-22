@@ -143,15 +143,15 @@ test('Criterion 3: Composite GET /mse/v1/me returns composite payload and client
   try {
     const testKey = 'mse_' + '3'.repeat(48);
     
-    await fetch(`https://127.0.0.1:${PORT}/mse/v1/register`, {
+    const registration = await fetch(`https://127.0.0.1:${PORT}/mse/v1/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ key: testKey, moodleId: '22222', name: 'Composite Device' })
+      body: JSON.stringify({ key: testKey, moodleId: '22222', site: 'https://example.edu', name: 'Composite Device' })
     });
-    await fetch(`https://127.0.0.1:${PORT}/admin/allow`, {
+    await fetch(`https://127.0.0.1:${PORT}/admin/approve`, {
       method: 'POST',
       headers: { 'x-admin-token': router.ADMIN_TOKEN, 'content-type': 'application/json' },
-      body: JSON.stringify({ moodleId: '22222' })
+      body: JSON.stringify({ deviceId: (await registration.json()).device.deviceId, moodleId: '22222', site: 'https://example.edu' })
     });
 
     

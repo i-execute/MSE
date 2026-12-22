@@ -23,16 +23,18 @@ test.before(async () => {
   base = 'http://127.0.0.1:' + router.server.address().port;
 
   
-  await fetch(base + '/mse/v1/register', {
+  const registration = await fetch(base + '/mse/v1/register', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ key: KEY, moodleId: '9999' })
+    body: JSON.stringify({ key: KEY, moodleId: '9999', site: 'https://example.edu' })
   });
-  await fetch(base + '/admin/allow', {
+  const device = (await registration.json()).device;
+  const approval = await fetch(base + '/admin/approve', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-admin-token': 'adm_models_token' },
-    body: JSON.stringify({ moodleId: '9999' })
+    body: JSON.stringify({ deviceId: device.deviceId, moodleId: '9999', site: 'https://example.edu' })
   });
+  assert.equal(approval.status, 200);
 });
 
 test.after(() => {

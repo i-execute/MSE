@@ -25,6 +25,8 @@ jobs:
         with: { node-version: '20' }
       - name: router (R1–R9)
         run: node --test --test-concurrency=1 tests/router.test.js
+      - name: scoped access management
+        run: node --test --test-concurrency=1 tests/admin_access_scopes.test.js
       - name: gateway (G1–G14)
         run: node --test --test-concurrency=1 tests/gateway.test.js
       - name: agent models and random ports

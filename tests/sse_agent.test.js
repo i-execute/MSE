@@ -54,15 +54,15 @@ test.before(async () => {
   base = 'http://127.0.0.1:' + router.server.address().port;
 
   
-  await fetch(base + '/mse/v1/register', {
+  const registration = await fetch(base + '/mse/v1/register', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ key: KEY, moodleId: '5555' })
+    body: JSON.stringify({ key: KEY, moodleId: '5555', site: 'https://example.edu' })
   });
-  await fetch(base + '/admin/allow', {
+  await fetch(base + '/admin/approve', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-admin-token': 'adm_sse_token' },
-    body: JSON.stringify({ moodleId: '5555' })
+    body: JSON.stringify({ deviceId: (await registration.json()).device.deviceId, moodleId: '5555', site: 'https://example.edu' })
   });
 });
 
@@ -132,7 +132,7 @@ test('B: client abort destroys upstream request', async () => {
 test('B: router SSE agent code contains zero comments', () => {
   const routerSrc = fs.readFileSync(path.join(__dirname, '../Server/mse-router.js'), 'utf8');
   const start = routerSrc.indexOf('function upstreamJson(');
-  const end = routerSrc.indexOf('/* ------------------------------------------------------------------ admin */');
+  const end = routerSrc.indexOf('async function handleAdmin(');
   assert.ok(start > 0 && end > start);
   const agentCode = routerSrc.slice(start, end);
   const lines = agentCode.split('\n');

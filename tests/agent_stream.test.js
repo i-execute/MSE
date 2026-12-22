@@ -21,7 +21,7 @@ test.before(async()=>{
 test.after(()=>{router.server.close();upstream.close()});
 const post=(p,b,h={})=>fetch(base+p,{method:'POST',headers:{'content-type':'application/json',...h},body:JSON.stringify(b)});
 test('agent emits stages as backend streams, then exact parsed answer',async()=>{
- const dev=await(await post('/mse/v1/register',{key,moodleId:'77'})).json();await post('/admin/approve',{deviceId:dev.device.deviceId},{'x-admin-token':'adm_test'});
+ const dev=await(await post('/mse/v1/register',{key,moodleId:'77',site:'https://example.net'})).json();assert.equal((await post('/admin/approve',{deviceId:dev.device.deviceId,moodleId:'77',site:'https://example.net'},{'x-admin-token':'adm_test'})).status,200);
  const started=Date.now(); const response=await post('/mse/v1/agent',{question:'which?',options:['Right option']},{authorization:'Bearer '+key,accept:'text/event-stream'});
  assert.match(response.headers.get('content-type'),/event-stream/);const reader=response.body.getReader(), decoder=new TextDecoder();let raw='';
  while(!raw.includes('writing answer')) {const part=await reader.read();assert.equal(part.done,false);raw+=decoder.decode(part.value);}

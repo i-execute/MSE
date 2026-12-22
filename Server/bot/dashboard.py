@@ -37,7 +37,6 @@ def authorized(raw, token, owner):
 
 
 def execute(gw, action, args):
-    device = args.get("device", "")
     mid = args.get("id", "")
     value = args.get("value", "")
     if action == "state":
@@ -50,12 +49,12 @@ def execute(gw, action, args):
         state.pop("proxy", None)
         state.pop("upstream", None)
         return state
-    if action in ("approve", "revoke", "disassociate") and device:
-        return getattr(gw, action)(device, mid)
-    if action == "allow":
-        return gw.allow(mid, args.get("name", ""))
-    if action == "disallow":
-        return gw.disallow(mid)
+    if action in ("approve", "revoke", "disassociate", "temporary", "allow", "disallow"):
+        return gw.access_change(action, args)
+    if action == "revokeAll":
+        if args.keys() != {"generation"}:
+            raise ValueError(message("parameters"))
+        return gw.revoke_all(args["generation"])
     if action == "previewProvider":
         try:
             return gw.preview_provider(args["base"].strip(), args["key"].strip())

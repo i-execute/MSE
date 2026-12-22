@@ -1,7 +1,9 @@
 import asyncio
 import logging
 import os
+import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from telethon import TelegramClient, errors, events, functions, types as tl, utils
 
@@ -24,6 +26,31 @@ def panel(url, text):
     )
 
 
+def application_message(item):
+    kinds = {"new_device": "application_new_device", "new_account": "application_new_account"}
+    kind = item.get("kind")
+    headline = tr(kinds.get(kind, "application_request") if isinstance(kind, str) else "application_request")
+    moodle_id = item.get("moodleId")
+    device_id = item.get("deviceId")
+    site = item.get("site")
+    parts = [headline]
+    if isinstance(moodle_id, str) and re.fullmatch(r"[0-9]{1,12}", moodle_id):
+        parts.append(tr("application_account", id=moodle_id))
+    if isinstance(device_id, str) and re.fullmatch(r"mse-[a-f0-9]{16}", device_id):
+        parts.append(tr("application_device", id=device_id))
+    if isinstance(site, str) and len(site) <= 200:
+        try:
+            parsed = urlsplit(site if "://" in site else "https://" + site)
+            if parsed.scheme in ("http", "https") and not parsed.username and not parsed.password:
+                host = parsed.hostname
+                if host and re.fullmatch(r"[a-zA-Z0-9.-]{1,253}", host):
+                    parts.append(tr("application_site", host=host))
+        except ValueError:
+            pass
+    parts.append(tr("application_review"))
+    return "\n".join(parts)
+
+
 class Bot:
     def __init__(self, client, gateway, owner, url, data):
         self.client = client
@@ -32,6 +59,7 @@ class Bot:
         self.url = url
         self.data = data
         self.counts = {}
+        self.delivered_applications = set()
 
     async def send(self, text):
         if not self.url:
@@ -72,9 +100,19 @@ class Bot:
 
     async def notifications(self, step):
         items = (await asyncio.to_thread(self.gw.applications, False))["applications"]
-        if items:
-            await self.send(tr("applications", count=len(items)))
-            await asyncio.to_thread(self.gw.applications, True)
+        ids = {
+            item["id"] for item in items if isinstance(item, dict)
+            and isinstance(item.get("id"), str) and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", item["id"])
+        }
+        self.delivered_applications.intersection_update(ids)
+        for item in items:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str) or item["id"] not in ids:
+                continue
+            application_id = item["id"]
+            if application_id not in self.delivered_applications:
+                await self.send(application_message(item))
+                self.delivered_applications.add(application_id)
+            await asyncio.to_thread(self.gw.acknowledge_application, application_id)
         dumps = (await asyncio.to_thread(self.gw.dump_notifications))["notifications"]
         if dumps:
             await self.send(tr("dumps", count=len(dumps)))

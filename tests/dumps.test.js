@@ -9,9 +9,9 @@ const get=(p,h={})=>fetch(base+p,{headers:h});
 test.before(async()=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));base='http://127.0.0.1:'+server.address().port});
 test.after(()=>server.close());
 test('dumps need active key, are redacted, rotated, limited, admin-only',async()=>{
- const reg=await (await post('/mse/v1/register',{key,moodleId:'44',site:'school'})).json();
+ const reg=await (await post('/mse/v1/register',{key,moodleId:'44',site:'https://example.net'})).json();
  assert.equal((await post('/mse/v1/dump',{type:'report',dump:{}},{authorization:'Bearer mse_' + '0'.repeat(48)})).status,401);
- await post('/admin/approve',{deviceId:reg.device.deviceId},admin);
+ assert.equal((await post('/admin/approve',{deviceId:reg.device.deviceId,moodleId:'44',site:'https://example.net'},admin)).status,200);
  assert.equal((await post('/mse/v1/dump',{type:'oops',dump:{}},auth)).status,400);
  assert.equal((await post('/mse/v1/dump',{type:'report',dump:{}},{authorization:'Bearer mse_wrong'})).status,401);
  const payload={page:{location:'https://school.example.edu/page?sesskey=secretvalue',inlineMoodleScripts:['session secret'],cookieNamesVisibleToJavaScript:['MoodleSession']},question:{html:'<input type="hidden" value="hidden_secret"><input type="password" value="pass_secret">'},key, authorization:'Bearer '+key, nested:{cookie:'secretcookie', text:'Bearer '+key+' token=secretword'}, inputs:[{name:'sesskey',value:'hidden_field_secret'},{type:'hidden',name:'custom',value:'arbitrary_hidden_secret'}]};

@@ -64,7 +64,7 @@ async function request(port, method, pathUrl, headers = {}, body = null) {
   });
 }
 
-test('Bug 3: approve device adds moodleId to allow-list', async () => {
+test('Approving an account does not edit the saved-ID list', async () => {
   const up = await startMockUpstream((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ models: ['m1'] }));
@@ -74,7 +74,7 @@ test('Bug 3: approve device adds moodleId to allow-list', async () => {
     const devKey = genKey();
     
     const reg = await request(r.port, 'POST', '/mse/v1/register', {}, {
-      key: devKey, moodleId: '8128929', name: 'Ivan'
+      key: devKey, moodleId: '8128929', site: 'https://example.edu', name: 'Ivan'
     });
     assert.equal(reg.status, 202);
     const deviceId = reg.json.device.deviceId;
@@ -85,13 +85,13 @@ test('Bug 3: approve device adds moodleId to allow-list', async () => {
     assert.equal(st.json.allow.some(a => String(a.moodleId) === '8128929'), false);
 
     
-    const app = await request(r.port, 'POST', '/admin/approve', { 'x-admin-token': r.adminToken }, { deviceId });
+    const app = await request(r.port, 'POST', '/admin/approve', { 'x-admin-token': r.adminToken }, { deviceId, moodleId: '8128929', site: 'https://example.edu' });
     assert.equal(app.status, 200);
     assert.equal(app.json.device.status, 'active');
 
     
     st = await request(r.port, 'GET', '/admin/state', { 'x-admin-token': r.adminToken });
-    assert.equal(st.json.allow.some(a => String(a.moodleId) === '8128929'), true, 'Bug 3: moodleId is present in allow list after device approval');
+    assert.equal(st.json.allow.some(a => String(a.moodleId) === '8128929'), false, 'approval does not modify reference-only Moodle IDs');
   } finally {
     r.close();
     up.server.close();
@@ -106,9 +106,9 @@ test('Bug 4: dump quota is completely removed (no 429 quota reached)', async () 
   const r = await startRouter(up.port);
   try {
     const devKey = genKey();
-    const reg = await request(r.port, 'POST', '/mse/v1/register', {}, { key: devKey, moodleId: '99999', name: 'user' });
+    const reg = await request(r.port, 'POST', '/mse/v1/register', {}, { key: devKey, moodleId: '99999', site: 'https://example.edu', name: 'user' });
     assert.equal(reg.status, 202);
-    await request(r.port, 'POST', '/admin/allow', { 'x-admin-token': r.adminToken }, { moodleId: '99999' });
+    await request(r.port, 'POST', '/admin/approve', { 'x-admin-token': r.adminToken }, { deviceId: reg.json.device.deviceId, moodleId: '99999', site: 'https://example.edu' });
 
     
     let rejected = false;
@@ -142,9 +142,9 @@ test('Bug 7: structured server error logging to mse-router.log with levels and e
 
     
     const devKey = genKey();
-    const reg = await request(r.port, 'POST', '/mse/v1/register', {}, { key: devKey, moodleId: '77777', name: 'user' });
+    const reg = await request(r.port, 'POST', '/mse/v1/register', {}, { key: devKey, moodleId: '77777', site: 'https://example.edu', name: 'user' });
     assert.equal(reg.status, 202);
-    await request(r.port, 'POST', '/admin/allow', { 'x-admin-token': r.adminToken }, { moodleId: '77777' });
+    await request(r.port, 'POST', '/admin/approve', { 'x-admin-token': r.adminToken }, { deviceId: reg.json.device.deviceId, moodleId: '77777', site: 'https://example.edu' });
 
     
     await request(r.port, 'POST', '/mse/v1/agent', { authorization: 'Bearer ' + devKey }, {});
@@ -202,9 +202,9 @@ test('Images in agent: image arrives as image_url part, model missing image fall
   const r = await startRouter(up.port, { MSE_MODEL: 'model-flaky,model-good' });
   try {
     const devKey = genKey();
-    const reg = await request(r.port, 'POST', '/mse/v1/register', {}, { key: devKey, moodleId: '55555', name: 'vision_user' });
+    const reg = await request(r.port, 'POST', '/mse/v1/register', {}, { key: devKey, moodleId: '55555', site: 'https://example.edu', name: 'vision_user' });
     assert.equal(reg.status, 202);
-    await request(r.port, 'POST', '/admin/allow', { 'x-admin-token': r.adminToken }, { moodleId: '55555' });
+    await request(r.port, 'POST', '/admin/approve', { 'x-admin-token': r.adminToken }, { deviceId: reg.json.device.deviceId, moodleId: '55555', site: 'https://example.edu' });
 
     const agentRes = await request(r.port, 'POST', '/mse/v1/agent', { authorization: 'Bearer ' + devKey }, {
       question: 'СХЕМА ОТНОШЕНИЯ, ИЗОБРАЖЕННАЯ НА РИСУНКЕ, ОТОБРАЖАЕТ ОТНОШЕНИЕ',

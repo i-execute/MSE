@@ -8,7 +8,7 @@ const svgNs = 'http://www.w3.org/2000/svg'
 const validCount = n => Number.isSafeInteger(n) && n >= 0
 export const numberText = n => validCount(n) ? integers.format(n) : null
 export const phrase = (text, args) => text.replace(/\{(\w+)\}/g, (_, key) => String(args[key] ?? ''))
-export const accessStatus = value => ['active', 'pending', 'revoked'].includes(value) ? value : 'unknown'
+export const accessStatus = value => ['active', 'pending', 'revoked','expired'].includes(value) ? value : 'unknown'
 export const deviceStatus = device => device.banned ? 'revoked' : accessStatus(device.status)
 export const deviceName = (device, t) => (typeof device.deviceName === 'string' && device.deviceName.trim()) || device.deviceId || t.accessUnnamed
 export function pendingList(devices) {

@@ -1,3 +1,5 @@
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 import json
 import mimetypes
 import os
@@ -45,19 +47,36 @@ SDK = """
 def make_state():
     devices = [
         {"deviceId": "fixture-pending", "deviceName": "Mobile client", "status": "pending",
-         "requests": 0, "quotaUsed": 0,
+         "requests": 0, "quotaUsed": 0, "accessMode": "single",
          "accounts": [{"moodleId": "12345", "name": "Test User", "site": "https://example.edu", "status": "pending"}]},
         {"deviceId": "fixture-active", "deviceName": "Studio <sample>", "status": "active",
-         "requests": 57, "quotaUsed": 2,
+         "requests": 57, "quotaUsed": 2, "accessMode": "single",
          "accounts": [{"moodleId": "12346", "name": "Test User", "site": "https://example.edu", "status": "active"}]},
     ]
     return {
         "model": "studio-001", "models": ["studio-001", "studio-002", "studio-003"],
         "providerBase": PROVIDER, "devices": devices, "allow": [], "quota": 20, "dumpQuota": 0,
+        "accessPolicyVersion": 2, "accessGeneration": 7,
         "log": [{"text": "Access request received", "at": "2026-01-05T10:00:00Z"},
                 {"text": "Provider unavailable", "level": "error", "at": "2026-01-05T12:00:00Z"}],
         "version": "2.19.1", "publicUrl": "https://example.org",
     }
+
+
+def scoped_state():
+    state = make_state()
+    def device(key, name, accounts):
+        return {"deviceId": key, "deviceName": name, "status": "active", "requests": 0,
+                "accessMode": "single" if len(accounts) == 1 else "shared", "canLimitAccess": len(accounts) == 1,
+                "accounts": [{"moodleId": identity, "site": site, "status": status, "name": name, "expiresAt": None}
+                             for identity, site, status, name in accounts]}
+    state["devices"] = [
+        device("mse-000000000000000a", "Desk A", [("42", "https://example.net", "active", "Shared learner"),
+                                     ("42", "https://example.org", "active", "Shared learner"),
+                                     ("55", "https://example.net", "pending", "Waiting learner")]),
+        device("mse-000000000000000b", "Desk B", [("42", "https://example.net", "active", "Shared learner")])]
+    state["devices"][0].update(status="revoked", accessMode="restricted")
+    return state
 
 
 class Fixture:
@@ -107,6 +126,10 @@ class Fixture:
                 assert args == {"initData": "fixture-init"}
             else:
                 assert request.headers.get("authorization") == "Bearer " + SESSION
+            if action in {"approve", "revoke", "disassociate", "temporary", "revokeAll", "allow", "disallow"}:
+                assert isinstance(args.get("generation"), str) and args["generation"].isdigit()
+                if args["generation"] != str(self.state["accessGeneration"]):
+                    return route.fulfill(status=409, json={"error": "State changed"})
             if action in self.failures:
                 status, error = self.failures[action]
                 return route.fulfill(status=status, json={"error": error})
@@ -152,17 +175,43 @@ class Fixture:
         elif action == "model":
             assert args["value"] in self.state["models"]
             self.state["model"] = args["value"]
-        elif action in {"approve", "revoke", "disassociate"}:
+        elif action in {"approve", "revoke", "disassociate", "temporary"}:
             device = next(d for d in self.state["devices"] if d["deviceId"] == args["device"])
             current = device["accounts"]
+            if "id" in args:
+                scoped = [a for a in current if a["moodleId"] == args["id"] and a["site"] == args["site"]]
+                assert len(scoped) == 1
+            else:
+                assert set(args) == {"device", "generation"} and action in {"approve", "revoke"}
+                scoped = current[:]
             if action == "disassociate":
-                device["accounts"] = [a for a in current if a["moodleId"] != args["id"]]
+                device.update(status="revoked", accessMode="restricted")
+                device["accounts"] = [a for a in current if a is not scoped[0]]
+            elif action == "temporary":
+                hours = args.get("hours", 1)
+                assert device["accessMode"] == "single" and len(current) == 1
+                assert len(scoped) == 1 and scoped[0]["status"] == "active"
+                assert isinstance(hours, str) and hours.isascii() and hours.isdigit() and 1 <= int(hours) <= 24
+                deadline = datetime.now(timezone.utc) + timedelta(hours=int(hours))
+                if scoped[0].get("expiresAt"):
+                    assert deadline < datetime.fromisoformat(scoped[0]["expiresAt"])
+                scoped[0]["expiresAt"] = deadline.isoformat()
+            elif "id" not in args and action == "revoke":
+                device.update(status="revoked", accessMode="restricted", banned=True, canApproveDevice=len(current) == 1)
             else:
                 status = "active" if action == "approve" else "revoked"
-                for account in current:
-                    if not args.get("id") or account["moodleId"] == args["id"]:
-                        account["status"] = status
-                device["status"] = status
+                if "id" not in args and action == "approve":
+                    device.update(status="active", accessMode="single", banned=False)
+                if action == "revoke" and len(current) > 1:
+                    device.update(status="revoked", accessMode="restricted")
+                for account in scoped:
+                    account.update(status=status, expiresAt=None)
+                if "id" not in args or len(current) == 1:
+                    device["status"] = status
+        elif action == "revokeAll":
+            assert args == {"generation": str(self.state["accessGeneration"])}
+            for device in self.state["devices"]:
+                device.update(status="revoked", accessMode="restricted", banned=True)
         elif action == "allow":
             self.state["allow"].append({"moodleId": args["id"], "name": args.get("name", "")})
         elif action == "disallow":
@@ -172,6 +221,8 @@ class Fixture:
             return {"queued": True}
         elif action not in {"models", "config", "update", "tunnel"}:
             raise AssertionError("Unexpected action: " + action)
+        if action in {"approve", "revoke", "disassociate", "temporary", "revokeAll", "allow", "disallow"}:
+            self.state["accessGeneration"] += 1
         return {"ok": True}
 
     def count(self, action):
@@ -295,7 +346,12 @@ def gateway(browser):
 
 
 def activity(browser):
-    with case(browser) as (page, f):
+    f = Fixture()
+    private = "mse_" + "fixture" * 5 + "-"
+    f.responses["dump"] = {"dump": {"type": "Fixture record", "key": TEST_VALUE,
+                                    "description": "Fixture detail " + private,
+                                    **{k: "sensitive-fixture-" + k for k in ("deviceKey", "keyHash", "keyDigest", "accessCredential")}}}
+    with case(browser, f) as (page, _):
         tab(page, "Activity")
         search = page.get_by_role("searchbox", name="Search activity")
         search.fill("Provider unavailable")
@@ -312,6 +368,10 @@ def activity(browser):
         dialog.get_by_text("View raw data", exact=True).click()
         expect(dialog.locator("pre")).to_contain_text("[redacted]")
         expect(dialog.locator("pre")).not_to_contain_text(TEST_VALUE)
+        scrubbed = json.loads(dialog.locator("pre").inner_text())
+        for key in ("deviceKey", "keyHash", "keyDigest", "accessCredential"):
+            assert scrubbed[key] == "[redacted]"
+        assert private not in dialog.inner_text() and "sensitive-fixture-" not in dialog.inner_text()
         close(page)
         btn(page, "Logs").click()
         expect(page.get_by_text("Fixture service started", exact=True)).to_be_visible()
@@ -339,7 +399,7 @@ def overview_and_access(browser):
         assert not page.locator("sample").count()
         page.get_by_role("button", name=re.compile("Studio <sample>")).click()
         expect(page.locator("main")).to_contain_text("fixture-active")
-        btn(page, "Revoke device").click()
+        btn(page, "Revoke all device access").click()
         btn(modal(page), "Cancel").click()
         assert f.count("revoke") == 0
         page.evaluate("window.fixtureSdk.back()")
@@ -350,7 +410,7 @@ def overview_and_access(browser):
         btn(page, "Approve account").click()
         with page.expect_response(lambda r: r.url.endswith("/api/approve")):
             btn(modal(page), "Approve account").click()
-        assert ("approve", {"id": "12345", "device": "fixture-pending"}) in f.calls
+        assert ("approve", {"generation": "7", "id": "12345", "device": "fixture-pending", "site": "https://example.edu"}) in f.calls
         tab(page, "Overview")
         expect(page.locator(".hero-value")).to_have_text("58")
         expect(page.get_by_role("button", name=re.compile("1 access request"))).to_have_count(0)
@@ -599,6 +659,25 @@ def activity_context(browser):
         expect(btn(page, "All")).to_have_attribute("aria-pressed", "true")
 
 
+def partial_system(browser):
+    f = Fixture()
+    f.responses["system"] = {"services": {"mse-router": "active"}, "config": {"MSE_BOT_TOKEN": True}}
+    with case(browser, f) as (page, _):
+        tab(page, "System")
+        btn(page, "Services").click()
+        unknown = page.locator("article").filter(has_text="mse-bot")
+        expect(unknown).to_contain_text("Unknown")
+        expect(unknown.get_by_role("button")).to_have_count(0)
+        expect(btn(page.locator("article").filter(has_text="mse-router"), "Stop")).to_be_visible()
+        page.evaluate("window.fixtureSdk.back()")
+        btn(page, "Credentials").click()
+        expect(page.get_by_role("button", name=re.compile("Bot token"))).to_contain_text("Configured")
+        missing = page.locator(".setting-link small").filter(has_text=re.compile("^Unknown$"))
+        assert missing.count() > 0
+        expect(page.locator("main")).not_to_contain_text("Not configured")
+        assert f.count("service") == 0 and f.count("config") == 0
+
+
 def chronology(browser):
     f = Fixture()
     f.state["log"] = [
@@ -624,32 +703,35 @@ def chronology(browser):
 def access_management(browser):
     with case(browser) as (page, f):
         tab(page, "Access")
-        page.get_by_role("button", name=re.compile("Account allowlist")).click()
-        btn(page, "Allow an account").click()
+        page.get_by_role("button", name=re.compile("Account permissions")).click()
+        page.get_by_role("button", name=re.compile("Saved Moodle IDs")).click()
+        btn(page, "Save Moodle ID").click()
         sheet = modal(page)
         sheet.locator("input[name=id]").fill("23456")
         sheet.locator("input[name=name]").fill("Demo learner")
-        btn(sheet, "Allow a Moodle ID").click()
+        btn(sheet, "Save Moodle ID").click()
         expect(modal(page)).to_contain_text("23456")
-        btn(modal(page), "Allow a Moodle ID").click()
+        btn(modal(page), "Save Moodle ID").click()
         row = page.get_by_role("button", name=re.compile("Demo learner"))
         expect(row).to_be_visible()
-        assert ("allow", {"id": "23456", "name": "Demo learner"}) in f.calls
+        assert ("allow", {"generation": "7", "id": "23456", "name": "Demo learner"}) in f.calls
         row.click()
-        btn(page, "Remove permission").click()
+        btn(page, "Remove saved ID").click()
         btn(modal(page), "Cancel").click()
         assert not f.count("disallow")
-        btn(page, "Remove permission").click()
-        btn(modal(page), "Remove permission").click()
+        btn(page, "Remove saved ID").click()
+        btn(modal(page), "Remove saved ID").click()
         expect(row).to_have_count(0)
-        expect(btn(page, "Allow an account")).to_be_visible()
-        assert ("disallow", {"id": "23456"}) in f.calls
+        expect(btn(page, "Save Moodle ID")).to_be_visible()
+        assert ("disallow", {"generation": "8", "id": "23456"}) in f.calls
+        page.evaluate("window.fixtureSdk.back()")
+        expect(page.locator("main h1")).to_have_text("Account permissions")
         page.evaluate("window.fixtureSdk.back()")
         page.get_by_role("button", name=re.compile("Studio <sample>")).click()
-        btn(page, "Revoke device").click()
-        btn(modal(page), "Revoke device").click()
+        btn(page, "Revoke all device access").click()
+        btn(modal(page), "Revoke all device access").click()
         expect(btn(page, "Approve device")).to_be_visible()
-        assert ("revoke", {"device": "fixture-active", "id": ""}) in f.calls
+        assert ("revoke", {"device": "fixture-active", "generation": "9"}) in f.calls
         page.get_by_role("button", name=re.compile("Test User")).click()
         btn(page, "Unlink").click()
         btn(modal(page), "Cancel").click()
@@ -657,8 +739,199 @@ def access_management(browser):
         btn(page, "Unlink").click()
         btn(modal(page), "Unlink").click()
         expect(page.locator("main h1")).to_have_text("Device details")
-        assert ("disassociate", {"device": "fixture-active", "id": "12346"}) in f.calls
+        assert ("disassociate", {"generation": "10", "device": "fixture-active", "id": "12346", "site": "https://example.edu"}) in f.calls
         expect(page.get_by_role("button", name=re.compile("Test User"))).to_have_count(0)
+
+
+def scoped_access(browser):
+    f = Fixture()
+    f.state = scoped_state()
+    before = deepcopy(f.state)
+    site = "https://example.org"
+    exact = {"device": "mse-000000000000000a", "id": "42", "site": site}
+    with case(browser, f) as (page, _):
+        tab(page, "Access")
+        page.get_by_role("button", name=re.compile("Desk A")).click()
+        shared = page.get_by_role("button", name=re.compile("Shared learner"))
+        expect(shared).to_have_count(2)
+        south = shared.filter(has_text="example.org")
+        north = shared.filter(has_text="example.net")
+        south.click()
+        expect(page.locator("main")).to_contain_text("example.org")
+        expect(btn(page, "Set time limit")).to_have_count(0)
+        btn(page, "Revoke account").click()
+        dialog = modal(page)
+        for text in ("example.org", "42", "mse-000000000000000a"):
+            expect(dialog).to_contain_text(text)
+        expect(btn(dialog, "Cancel")).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(page.locator("dialog[open]")).to_have_count(0)
+        expect(btn(page.locator("main"), "Revoke account")).to_be_focused()
+        assert not f.count("revoke")
+        btn(page, "Revoke account").click()
+        btn(modal(page), "Revoke account").click()
+        expect(page.locator("main")).to_contain_text("Revoked")
+        assert [args for action, args in f.calls if action == "revoke"] == [{**exact, "generation": "7"}]
+        assert f.state["devices"][0]["accounts"][0] == before["devices"][0]["accounts"][0]
+        assert f.state["devices"][0]["accounts"][2] == before["devices"][0]["accounts"][2]
+        assert f.state["devices"][1] == before["devices"][1]
+        assert f.state["devices"][0]["accessMode"] == "restricted" and f.state["allow"] == []
+        page.evaluate("window.fixtureSdk.back()")
+        expect(north).to_contain_text("Device access blocked")
+        expect(south).to_contain_text("Revoked")
+        south.click()
+        btn(page, "Unlink").click()
+        expect(modal(page)).to_contain_text("example.org")
+        btn(modal(page), "Unlink").click()
+        expect(south).to_have_count(0)
+        expect(north).to_contain_text("Device access blocked")
+        assert [args for action, args in f.calls if action == "disassociate"] == [{**exact, "generation": "8"}]
+        assert [a["moodleId"] for a in f.state["devices"][0]["accounts"]] == ["42", "55"]
+        assert f.state["devices"][1] == before["devices"][1]
+
+    f = Fixture()
+    f.state = scoped_state()
+    with case(browser, f) as (page, _):
+        tab(page, "Access")
+        page.get_by_role("button", name=re.compile("Desk A")).click()
+        page.get_by_role("button", name=re.compile("Shared learner")).filter(has_text="example.org").click()
+        btn(page, "Unlink").click()
+        f.state["devices"][0]["accounts"].pop(1)
+        f.sockets[-1].send(json.dumps(f.state))
+        expect(page.locator("main")).not_to_contain_text("example.org")
+        if modal(page).count():
+            btn(modal(page), "Unlink").click()
+        assert f.count("disassociate") == 0
+        assert [a["moodleId"] for a in f.state["devices"][0]["accounts"]] == ["42", "55"]
+
+
+def temporary_access(browser):
+    f = Fixture()
+    f.state = scoped_state()
+    with case(browser, f) as (page, _):
+        tab(page, "Access")
+        page.get_by_role("button", name=re.compile("Desk B")).click()
+        page.get_by_role("button", name=re.compile("Shared learner")).click()
+        btn(page, "Set time limit").click()
+        sheet = modal(page)
+        hours = sheet.get_by_role("spinbutton", name="Duration in hours")
+        expect(hours).to_have_value("1")
+        hours.fill("25")
+        btn(sheet, "Review time limit").click()
+        assert not f.count("temporary")
+        expect(hours).to_be_visible()
+        hours.fill("2")
+        btn(sheet, "Review time limit").click()
+        dialog = modal(page)
+        for text in ("42", "mse-000000000000000b", "example.net"):
+            expect(dialog).to_contain_text(text)
+        btn(dialog, "Cancel").click()
+        assert not f.count("temporary")
+        expect(hours).to_have_value("2")
+        btn(modal(page), "Review time limit").click()
+        btn(modal(page), "Set time limit").click()
+        expect(page.locator("main")).to_contain_text("Access ends")
+        assert [args for action, args in f.calls if action == "temporary"] == [
+            {"device": "mse-000000000000000b", "id": "42", "site": "https://example.net", "hours": "2", "generation": "7"}]
+        btn(page, "Shorten time limit").click()
+        shorter = modal(page).get_by_role("spinbutton", name="Duration in hours")
+        expect(shorter).to_have_attribute("max", "1")
+        btn(modal(page), "Review time limit").click()
+        btn(modal(page), "Shorten time limit").click()
+        expect(btn(page, "Shorten time limit")).to_have_count(0)
+        assert f.calls.count(("temporary", {"device": "mse-000000000000000b", "id": "42", "site": "https://example.net", "hours": "1", "generation": "8"})) == 1
+        assert f.state["devices"][0] == scoped_state()["devices"][0]
+        f.state["devices"][1]["accounts"][0]["status"] = "expired"
+        f.state["devices"][1]["accounts"][0]["expiresAt"] = "2021-01-01T00:00:00.000Z"
+        f.sockets[-1].send(json.dumps(f.state))
+        expect(page.locator("main")).to_contain_text("Expired")
+        expect(btn(page, "Set time limit")).to_have_count(0)
+        assert f.count("temporary") == 2
+        page.reload()
+        tab(page, "Access")
+        page.get_by_role("button", name=re.compile("Desk B")).click()
+        expect(page.get_by_role("button", name=re.compile("Shared learner"))).to_contain_text("Expired")
+
+
+def pending_expiry(browser):
+    f = Fixture()
+    f.state = scoped_state()
+    with case(browser, f, control_clock=True) as (page, _):
+        expect(page.locator("main h1")).to_have_text("Overview")
+        account = f.state["devices"][1]["accounts"][0]
+        account["expiresAt"] = page.evaluate("new Date(Date.now()+120000).toISOString()")
+        f.sockets[-1].send(json.dumps(f.state))
+        tab(page, "Access")
+        page.get_by_role("button", name=re.compile("Desk B")).click()
+        page.get_by_role("button", name=re.compile("Shared learner")).click()
+        expect(page.locator("main .status-pill").first).to_have_text("Temporary")
+        count = f.count("state")
+        f.hold["state"] = True
+        with page.expect_request(lambda r: r.url.endswith("/api/state")):
+            page.clock.fast_forward(121000)
+        expect(page.locator("main .status-pill").first).to_have_text("Expiry needs confirmation")
+        expect(btn(page, "Set time limit")).to_have_count(0)
+        expect(btn(page, "Shorten time limit")).to_have_count(0)
+        assert f.count("state") == count + 1 and not f.count("temporary")
+        account["status"] = "expired"
+        f.state["devices"][1].update(status="revoked", accessMode="restricted", canLimitAccess=False)
+        f.held.pop("state").fulfill(json=f.state)
+        expect(page.locator("main .status-pill").first).to_have_text("Expired")
+        assert not f.count("temporary")
+
+
+def individual_conflict(browser):
+    f = Fixture()
+    f.state = scoped_state()
+    f.expected_console = True
+    with case(browser, f) as (page, _):
+        tab(page, "Access")
+        page.get_by_role("button", name=re.compile("Desk B")).click()
+        page.get_by_role("button", name=re.compile("Shared learner")).click()
+        btn(page, "Revoke account").click()
+        f.state["accessGeneration"] += 1
+        exact = f.state["devices"][1]["accounts"][0]
+        exact["name"] = "Updated label"
+        before = f.count("state")
+        with page.expect_response(lambda r: r.url.endswith("/api/revoke") and r.status == 409):
+            btn(modal(page), "Revoke account").click()
+        expect(page.locator("main")).to_contain_text("Updated label")
+        expect(page.locator("#toasts")).to_contain_text("Permissions changed")
+        assert f.count("state") == before + 1 and f.count("revoke") == 1
+        assert exact["status"] == "active"
+        assert f.state["accessGeneration"] == 8
+
+
+def global_access(browser):
+    f = Fixture()
+    f.state = scoped_state()
+    with case(browser, f) as (page, _):
+        tab(page, "Access")
+        page.get_by_role("button", name=re.compile("Account permissions")).click()
+        action = btn(page, "Revoke all access")
+        action.click()
+        sheet = modal(page)
+        expect(sheet).to_contain_text("2 registered devices")
+        expect(sheet).to_contain_text("4 linked account records")
+        expect(btn(sheet, "Cancel")).to_be_focused()
+        btn(sheet, "Cancel").click()
+        expect(action).to_be_focused()
+        assert f.count("revokeAll") == 0
+        action.click()
+        f.state["accessGeneration"] += 1
+        added = deepcopy(f.state["devices"][1])
+        added.update(deviceId="mse-000000000000000c", deviceName="Desk C")
+        added["accounts"][0]["name"] = "Newly reported account"
+        f.state["devices"].append(added)
+        f.sockets[-1].send(json.dumps(f.state))
+        expect(page.locator("main")).to_contain_text("Newly reported account")
+        btn(modal(page), "Revoke all access").click()
+        assert f.count("revokeAll") == 0
+        action.click()
+        btn(modal(page), "Revoke all access").click()
+        expect(page.locator("#toasts")).to_contain_text("All device access revoked")
+        assert [args for name, args in f.calls if name == "revokeAll"] == [{"generation": "8"}]
+        assert [len(d["accounts"]) for d in f.state["devices"]] == [3, 1, 1]
 
 
 def concurrency(browser):
@@ -779,7 +1052,7 @@ def empty_and_pressure(browser):
 
 
 def main():
-    suites = (navigation, overview_and_access, gateway, activity, system, boundaries, empty_and_pressure, concurrency, provider_failures, live_and_export, access_management, chronology, session_lifecycle, diagnostic_failures, operation_controls, activity_context)
+    suites = (navigation, overview_and_access, gateway, activity, system, boundaries, empty_and_pressure, concurrency, provider_failures, live_and_export, access_management, chronology, session_lifecycle, diagnostic_failures, operation_controls, activity_context, scoped_access, temporary_access, global_access, partial_system, individual_conflict, pending_expiry)
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.environ.get("MSE_TEST_CHROMIUM") or None)
         try:

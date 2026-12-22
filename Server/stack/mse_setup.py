@@ -1439,9 +1439,9 @@ class Stack:
             health = http_json(f"http://127.0.0.1:{self.port}/health")
         except Exception as exc:                                                        
             return "down", f"127.0.0.1:{self.port} · {type(exc).__name__}"
-        return "up", "v%s · model %s · devices %s · in the allow list %s" % (
+        return "up", "v%s · model %s · registered devices %s · saved IDs %s" % (
             health.get("version", "?"), health.get("model", "—"),
-            health.get("devices", 0), health.get("allow", 0),
+            health.get("devices", "unknown"), health.get("allow", "unknown"),
         )
 
     def admin_models(self, refresh=False):
@@ -1524,8 +1524,8 @@ class Stack:
             "latency_ms": 0.0,
             "version": "unknown",
             "public_url": self.env.get("MSE_PUBLIC_URL") or "",
-            "devices": 0,
-            "allow": 0,
+            "devices": "unknown",
+            "allow": "unknown",
             "quota": self.env.get("MSE_DAILY_QUOTA", "200"),
             "dump_quota": self.env.get("DUMP_QUOTA", "0"),
             "cors_ok": False,
@@ -1536,8 +1536,8 @@ class Stack:
             res["latency_ms"] = round((time.time() - t0) * 1000, 1)
             res["status"] = "up"
             res["version"] = health.get("version", "2.19.1")
-            res["devices"] = health.get("devices", 0)
-            res["allow"] = health.get("allow", 0)
+            res["devices"] = health.get("devices", "unknown")
+            res["allow"] = health.get("allow", "unknown")
             if health.get("url"):
                 res["public_url"] = health.get("url")
             try:
@@ -1788,7 +1788,7 @@ class Setup:
             paint("  Latency:    ", theme.key) + paint(f"{gw['latency_ms']} ms", theme.good if gw['status'] == 'up' else theme.bad),
             paint("  Version:    ", theme.key) + paint(f"v{gw['version']}", theme.text),
             paint("  Public URL: ", theme.key) + paint(gw["public_url"] or "not set (Gateway Domain)", theme.text),
-            paint("  Devices:    ", theme.key) + paint(f"{gw['allow']} active / {gw['devices']} registered", theme.text),
+            paint("  Devices:    ", theme.key) + paint(f"{gw['devices']} registered / {gw['allow']} saved IDs", theme.text),
             paint("  Quotas:     ", theme.key) + paint(f"{gw['quota']}/day daily · {gw['dump_quota'] or 'unlimited'} dump quota", theme.text),
             paint("  CORS Test:  ", theme.key) + (paint("PASS (browser extension preflight ready)", theme.good) if gw["cors_ok"] else paint("WARN (OPTIONS preflight not answering)", theme.warn)),
         ]

@@ -122,15 +122,15 @@ def test_bug2_honest_stages_router():
       await new Promise(r => router.server.listen(0, '127.0.0.1', r));
       const base = 'http://127.0.0.1:' + router.server.address().port;
 
-      await fetch(base + '/mse/v1/register', {
+      const registration = await fetch(base + '/mse/v1/register', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ key: KEY, moodleId: '8888' })
+        body: JSON.stringify({ key: KEY, moodleId: '8888', site: 'https://example.edu' })
       });
-      await fetch(base + '/admin/allow', {
+      await fetch(base + '/admin/approve', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-admin-token': 'adm_test_token' },
-        body: JSON.stringify({ moodleId: '8888' })
+        body: JSON.stringify({ deviceId: (await registration.json()).device.deviceId, moodleId: '8888', site: 'https://example.edu' })
       });
 
       // Case A: No reasoning stream

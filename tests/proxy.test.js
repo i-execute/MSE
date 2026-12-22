@@ -109,14 +109,14 @@ test('B3: AI_PROXY routes upstream requests through SOCKS5 proxy', { timeout: 60
   try {
     const key = 'mse_' + 'c'.repeat(48);
     
-    await fetch('http://127.0.0.1:' + r.port + '/mse/v1/register', {
+    const registration = await fetch('http://127.0.0.1:' + r.port + '/mse/v1/register', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ key, moodleId: '9999' })
+      body: JSON.stringify({ key, moodleId: '9999', site: 'https://example.edu' })
     });
     
-    await fetch('http://127.0.0.1:' + r.port + '/admin/allow', {
+    await fetch('http://127.0.0.1:' + r.port + '/admin/approve', {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-admin-token': TOKEN },
-      body: JSON.stringify({ moodleId: '9999' })
+      body: JSON.stringify({ deviceId: (await registration.json()).device.deviceId, moodleId: '9999', site: 'https://example.edu' })
     });
 
     const initSocksConns = socks.getConnections();
@@ -154,13 +154,13 @@ test('B3: empty AI_PROXY connects directly without SOCKS proxy', { timeout: 6000
     assert.equal(health.proxy, null);
 
     const key = 'mse_' + 'd'.repeat(48);
-    await fetch('http://127.0.0.1:' + r.port + '/mse/v1/register', {
+    const registration = await fetch('http://127.0.0.1:' + r.port + '/mse/v1/register', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ key, moodleId: '8888' })
+      body: JSON.stringify({ key, moodleId: '8888', site: 'https://example.edu' })
     });
-    await fetch('http://127.0.0.1:' + r.port + '/admin/allow', {
+    await fetch('http://127.0.0.1:' + r.port + '/admin/approve', {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-admin-token': TOKEN },
-      body: JSON.stringify({ moodleId: '8888' })
+      body: JSON.stringify({ deviceId: (await registration.json()).device.deviceId, moodleId: '8888', site: 'https://example.edu' })
     });
 
     const res = await fetch('http://127.0.0.1:' + r.port + '/mse/v1/agent', {

@@ -42,6 +42,7 @@ const post = (p, body, headers) => fetch(base + p, {
 });
 const get = (p, headers) => fetch(base + p, { headers: headers || {} });
 const key = (n) => 'mse_' + String(n).repeat(48);
+let registeredDevice;
 const admin = { 'x-admin-token': 'adm_router_token' };
 
 test('R1 /health says it is a router behind tailscale, and where the backend is', async () => {
@@ -65,9 +66,10 @@ test('R2 an unknown key gets 401 and not one byte of the backend', async () => {
 });
 
 test('R3 a registered but unallowed device is pending: 403 on the model, and the backend is still untouched', async () => {
-  const reg = await post('/mse/v1/register', { key: key(2), moodleId: '12346', name: 'Test' });
+  const reg = await post('/mse/v1/register', { key: key(2), moodleId: '12346', name: 'Test', site: 'https://example.edu' });
   assert.equal(reg.status, 202);
-  assert.equal((await reg.json()).device.status, 'pending');
+  registeredDevice = (await reg.json()).device;
+  assert.equal(registeredDevice.status, 'pending');
   upstreamHits = 0;
   const r = await post('/v1/chat/completions', { messages: [{ role: 'user', content: 'hi' }] }, { authorization: 'Bearer ' + key(2) });
   assert.equal(r.status, 403);
@@ -76,8 +78,8 @@ test('R3 a registered but unallowed device is pending: 403 on the model, and the
   assert.equal(me.status, 403);
 });
 
-test('R4 the owner allows the Moodle id: same key becomes active, and the answer is streamed through the router', async () => {
-  const allow = await post('/admin/allow', { moodleId: '12346' }, admin);
+test('R4 the owner approves the registered device and Moodle account: same key becomes active, and the answer is streamed through the router', async () => {
+  const allow = await post('/admin/approve', { deviceId: registeredDevice.deviceId, moodleId: '12346', site: 'https://example.edu' }, admin);
   assert.equal(allow.status, 200);
   const me = await get('/mse/v1/me', { authorization: 'Bearer ' + key(2) });
   assert.equal(me.status, 200);

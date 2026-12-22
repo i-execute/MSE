@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import urllib.error
 import urllib.request
 from typing import Any
+from urllib.parse import urlsplit
 
 from .i18n import text as tr
 
@@ -22,9 +24,13 @@ class Gateway:
         self.token = str(admin_token or "")
         self.timeout = timeout
 
-    def applications(self, take: bool = True) -> dict[str, Any]:
-        """The queue of new device applications. `take=True` drains it, so the owner is pinged once per person."""
+    def applications(self, take: bool = False) -> dict[str, Any]:
         return self._call("GET", "/admin/applications?take=" + ("1" if take else "0"))
+
+    def acknowledge_application(self, application_id: str) -> dict[str, Any]:
+        if not isinstance(application_id, str) or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", application_id):
+            raise ValueError(tr("parameters"))
+        return self._call("POST", "/admin/applications/ack", {"id": application_id})
 
     def dumps(self) -> dict[str, Any]:
         return self._call("GET", "/admin/dumps")
@@ -335,26 +341,54 @@ class Gateway:
         out["health"] = health
         return out
 
-    def allow(self, moodle_id: str, name: str = "") -> dict[str, Any]:
-        return self._call("POST", "/admin/allow", {"moodleId": str(moodle_id), "name": name})
+    @staticmethod
+    def _generation(value: str) -> int:
+        if not isinstance(value, str) or not re.fullmatch(r"0|[1-9][0-9]{0,15}", value) or int(value) > (1 << 53) - 1:
+            raise ValueError(tr("parameters"))
+        return int(value)
 
-    def approve(self, device_id: str, moodle_id: str = "") -> dict[str, Any]:
-        body: dict[str, Any] = {"deviceId": device_id}
-        if moodle_id:
-            body["moodleId"] = moodle_id
-        return self._call("POST", "/admin/approve", body)
+    def access_change(self, action: str, args: dict[str, str]) -> dict[str, Any]:
+        generation = self._generation(args.get("generation"))
+        fields = set(args) - {"generation"}
+        body: dict[str, Any] = {"generation": generation}
+        if action in {"allow", "disallow"}:
+            if fields != {"id"} and not (action == "allow" and fields == {"id", "name"}):
+                raise ValueError(tr("parameters"))
+            if not isinstance(args["id"], str) or not re.fullmatch(r"[0-9]{1,12}", args["id"]):
+                raise ValueError(tr("parameters"))
+            body["moodleId"] = args["id"]
+            if action == "allow":
+                body["name"] = args.get("name", "")
+            return self._call("POST", "/admin/access/" + action, body)
+        device = args.get("device")
+        if action not in {"approve", "revoke", "disassociate", "temporary"} or not isinstance(device, str) or not re.fullmatch(r"mse-[a-f0-9]{16}", device):
+            raise ValueError(tr("parameters"))
+        body["deviceId"] = device
+        if fields == {"device"} and action in {"approve", "revoke"}:
+            return self._call("POST", "/admin/access/" + action, body)
+        target = {"device", "id", "site"}
+        if fields != target and not (action == "temporary" and fields == target | {"hours"}):
+            raise ValueError(tr("parameters"))
+        site = args["site"]
+        if not isinstance(args["id"], str) or not re.fullmatch(r"[0-9]{1,12}", args["id"]) or not isinstance(site, str) or not 1 <= len(site) <= 200 or not re.fullmatch(r"https://[A-Za-z0-9.\[\]:-]+", site):
+            raise ValueError(tr("parameters"))
+        parsed = urlsplit(site)
+        host, port = parsed.hostname, parsed.port
+        if not host or port == 0:
+            raise ValueError(tr("parameters"))
+        origin = "https://" + ("[" + host + "]" if ":" in host else host) + (":" + str(port) if port not in {None, 443} else "")
+        if site != origin:
+            raise ValueError(tr("parameters"))
+        body.update(moodleId=args["id"], site=site)
+        if action == "temporary":
+            hours = args.get("hours", "1")
+            if not isinstance(hours, str) or not re.fullmatch(r"(?:[1-9]|1[0-9]|2[0-4])", hours):
+                raise ValueError(tr("parameters"))
+            body["hours"] = int(hours)
+        return self._call("POST", "/admin/access/" + action, body)
 
-    def revoke(self, device_id: str, moodle_id: str = "") -> dict[str, Any]:
-        body: dict[str, Any] = {"deviceId": device_id}
-        if moodle_id:
-            body["moodleId"] = moodle_id
-        return self._call("POST", "/admin/revoke", body)
-
-    def disassociate(self, device_id: str, moodle_id: str) -> dict[str, Any]:
-        return self._call("POST", "/admin/disassociate", {"deviceId": device_id, "moodleId": moodle_id})
-
-    def disallow(self, moodle_id: str) -> dict[str, Any]:
-        return self._call("POST", "/admin/disallow", {"moodleId": str(moodle_id)})
+    def revoke_all(self, generation: str) -> dict[str, Any]:
+        return self._call("POST", "/admin/access/revoke-all", {"generation": self._generation(generation)})
 
     def models(self, refresh: bool = False) -> dict[str, Any]:
         """The models of the local backend. refresh=True asks the backend again (the router does the call)."""

@@ -4,15 +4,15 @@ const fullTimeFormat=new Intl.DateTimeFormat('en',{dateStyle:'medium',timeStyle:
 const shortTimeFormat=new Intl.DateTimeFormat('en',{timeStyle:'short'})
 const dateFormatter=new Intl.DateTimeFormat('en',{dateStyle:'long'})
 const secretField = /(?:^|[_-])(token|secret|password|authorization|cookie|credential|initdata|session|ticket|api[_-]?key|api[_-]?hash|admin[_-]?key)(?:$|[_-])/i
-const camelSecret = /^(?:apiKey|apiHash|accessToken|refreshToken|botToken|adminToken|authToken|sessionToken|initData|initDataUnsafe|clientSecret|authorization|cookie|setCookie|ticket|previewTicket|key)$/i
+const camelSecret = /^(?:apiKey|apiHash|accessToken|refreshToken|botToken|adminToken|authToken|sessionToken|initData|initDataUnsafe|clientSecret|authorization|cookie|setCookie|ticket|previewTicket|deviceKey|keyHash|keyDigest|accessCredential|key)$/i
 export function redactText(value, replacement) {
   return String(value ?? '')
     .replace(/\/dashboard\/[a-f0-9]{64}(?=\/|\s|$|[?#])/gi, '/dashboard/' + replacement)
     .replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+=*/gi, 'Bearer ' + replacement)
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|tskey-auth-[A-Za-z0-9_-]{10,}|\d{5,}:[A-Za-z0-9_-]{30,})\b/g, replacement)
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|mse_[A-Za-z0-9_-]{32,}|adm_[A-Za-z0-9_-]{24,}|tskey-auth-[A-Za-z0-9_-]{10,}|\d{5,}:[A-Za-z0-9_-]{30,})(?![A-Za-z0-9_-])/g, replacement)
     .replace(/(^|[\r\n])((?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-admin-token)\s*:)\s*[^\r\n]*/gi,'$1$2 '+replacement)
-    .replace(/(["']?(?:[a-z][a-z0-9_-]*[_-])?(?:token|secret|password|authorization|cookie|credential|ticket|api[_-]?key|api[_-]?hash|initData(?:Unsafe)?|sessionToken|previewTicket|accessToken|refreshToken|clientSecret|botToken|adminToken|key)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s,;&}]+)/gi, '$1' + replacement)
-    .replace(/([?&#](?:tgWebAppData|initData(?:Unsafe)?|ticket|previewTicket|accessToken|refreshToken|api[_-]?key|token|key|session)\s*=)[^&#\s]*/gi,'$1'+replacement)
+    .replace(/(["']?(?:[a-z][a-z0-9_-]*[_-])?(?:token|secret|password|authorization|cookie|credential|ticket|api[_-]?key|api[_-]?hash|initData(?:Unsafe)?|sessionToken|previewTicket|accessToken|refreshToken|clientSecret|botToken|adminToken|deviceKey|keyHash|keyDigest|accessCredential|key)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s,;&}]+)/gi, '$1' + replacement)
+    .replace(/([?&#](?:tgWebAppData|initData(?:Unsafe)?|ticket|previewTicket|accessToken|refreshToken|api[_-]?key|deviceKey|keyHash|keyDigest|accessCredential|token|key|session)\s*=)[^&#\s]*/gi,'$1'+replacement)
     .replace(/(https?:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1' + replacement + '@')
 }
 function redact(value,label,depth=0,budget={nodes:0,chars:0}) {

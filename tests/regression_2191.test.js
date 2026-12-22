@@ -80,15 +80,15 @@ test('BUG 2: router SSE emits honest stages in exact order and never lies about 
   const base = 'http://127.0.0.1:' + router.server.address().port;
 
   const KEY = 'mse_' + '1'.repeat(48);
-  await fetch(base + '/mse/v1/register', {
+  const registration = await fetch(base + '/mse/v1/register', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ key: KEY, moodleId: '2191' })
+    body: JSON.stringify({ key: KEY, moodleId: '2191', site: 'https://example.edu' })
   });
-  await fetch(base + '/admin/allow', {
+  await fetch(base + '/admin/approve', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-admin-token': 'adm_test_token_2191' },
-    body: JSON.stringify({ moodleId: '2191' })
+    body: JSON.stringify({ deviceId: (await registration.json()).device.deviceId, moodleId: '2191', site: 'https://example.edu' })
   });
 
   

@@ -224,3 +224,20 @@ def test_setup_tui_diagnostics_and_cli():
     r_srv.shutdown()
     r_srv.server_close()
 
+
+
+def test_tui_does_not_label_reference_count_as_active_access(monkeypatch):
+    from Server.stack import mse_setup
+
+    stack = mse_setup.Stack({})
+    monkeypatch.setattr(mse_setup, "http_json", lambda *_args, **_kwargs: {"version": "fixture", "devices": 3, "allow": 10})
+    status, summary = stack.probe_router()
+    assert status == "up"
+    assert "registered devices 3" in summary
+    assert "saved IDs 10" in summary
+    assert "active" not in summary
+    monkeypatch.setattr(mse_setup, "http_json", lambda *_args, **_kwargs: {"version": "fixture"})
+    monkeypatch.setattr(mse_setup.urllib.request, "urlopen", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError()))
+    assert "registered devices unknown" in stack.probe_router()[1]
+    result = stack.diagnose_gateway()
+    assert result["devices"] == result["allow"] == "unknown"

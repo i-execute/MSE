@@ -107,7 +107,8 @@ def main() -> int:
     code = work / "opt"                                   
     code.mkdir(parents=True)
     shutil.copy2(ROUTER, code / "mse-router.js")
-    shutil.copy2(ROUTER.parent / "mse-dumps.js", code / "mse-dumps.js")
+    for module in ("mse-dumps.js", "mse-provider.js"):
+        shutil.copy2(ROUTER.parent / module, code / module)
     token = "adm_test_token_for_the_state_test"
     port = free_port()
     router = Router(data, port, token)
@@ -122,7 +123,7 @@ def main() -> int:
 
     print("\n== A3: the state is written, and survives a restart")
     allowed = call(port, token, "POST", "/admin/allow", {"moodleId": "2040", "name": "Test person"})
-    check(allowed.get("ok") is True or allowed.get("allow") is not None, "a Moodle id is allowed")
+    check(allowed.get("ok") is True or allowed.get("allow") is not None, "a Moodle ID reference is saved without granting access")
     quota = call(port, token, "POST", "/admin/quota", {"quota": 77})
     check(quota.get("quota") == 77, "the quota is changed")
     time.sleep(0.6)                                                         
@@ -178,7 +179,8 @@ def main() -> int:
     check((data / "state.json").is_file(), "an update keeps the state")
 
     shutil.copy2(ROUTER, code / "mse-router.js")
-    shutil.copy2(ROUTER.parent / "mse-dumps.js", code / "mse-dumps.js")
+    for module in ("mse-dumps.js", "mse-provider.js"):
+        shutil.copy2(ROUTER.parent / module, code / module)
     router = Router(data, port, token, code_dir=code)
     router.start()
     check(wait_health(port, token), "the router starts from a fresh code copy")

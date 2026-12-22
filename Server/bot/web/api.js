@@ -1,4 +1,4 @@
-const allowed = new Set(['state','approve','revoke','disassociate','allow','disallow','previewProvider','applyProvider','models','model','quota','dumpQuota','dumps','dump','log','diagnostics','ping','test','system','config','service','update','tunnel'])
+const allowed = new Set(['state','approve','revoke','revokeAll','temporary','disassociate','allow','disallow','previewProvider','applyProvider','models','model','quota','dumpQuota','dumps','dump','log','diagnostics','ping','test','system','config','service','update','tunnel'])
 const aborted = () => new DOMException('Aborted', 'AbortError')
 
 function distinct(rows, key) {
@@ -14,8 +14,21 @@ export function validDevices(state) {
   if(!Array.isArray(state?.devices) || state.gatewayOffline)return null
   return distinct(state.devices,row=>typeof row.deviceId==='string' ? row.deviceId.trim() : '')
 }
+export function accountOrigin(value) {
+  if (typeof value !== 'string' || value.length > 200 || !value || value !== value.trim() || /[\\\s?#]/.test(value)) return '';
+  const bare = /^[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(value);
+  if (!bare && !/^https:\/\/[^/?#@]+\/?$/i.test(value)) return '';
+  try {
+    const u = new URL(bare ? 'https://' + value : value);
+    if (u.protocol !== 'https:' || !/^(?:[a-z0-9.-]+|\[[a-f0-9:]+\])$/.test(u.hostname) || u.port === '0' || u.origin.length > 200 || u.username || u.password || u.search || u.hash || u.pathname !== '/') return '';
+    return u.origin;
+  } catch { return ''; }
+}
 export function accountList(device) {
-  return Array.isArray(device?.accounts) ? distinct(device.accounts,row=>typeof row.moodleId==='string' || Number.isSafeInteger(row.moodleId) ? String(row.moodleId).trim() : '') : []
+  return Array.isArray(device?.accounts) ? distinct(device.accounts,row=>{
+    const id=typeof row.moodleId==='string' || Number.isSafeInteger(row.moodleId) ? String(row.moodleId).trim() : ''
+    return id?JSON.stringify([accountOrigin(row.site),id]):''
+  }) : []
 }
 export function eachPending(devices, fn) {
   for(const device of devices || []) {
@@ -63,6 +76,7 @@ export function createClient(t, events) {
         if (!session) expire()
         throw fail(session ? 'accessDenied' : 'sessionExpired')
       }
+      if (res.status === 409 && ['api/approve','api/revoke','api/disassociate','api/temporary','api/revokeAll','api/allow','api/disallow'].includes(path)) throw fail('accessChanged','conflict')
       if (res.status === 429) throw fail('rateLimited')
       if (res.status === 408 || res.status === 504) throw fail('timeout')
       if (!res.ok) throw fail(res.status === 400 ? 'invalid' : 'unavailable')

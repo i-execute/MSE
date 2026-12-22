@@ -32,6 +32,13 @@ function stateOf(ctx, value) {
   if (value === 'failed') return ctx.t.serviceFailed
   return ctx.t.serviceUnknown
 }
+function serviceIndicator(ctx,value) {
+  const state=['active','inactive','failed'].includes(value)?value:'unknown'
+  return h('span',{class:'status-pill',dataset:{state}},icon(state==='active'?'check':state==='failed'?'warning':state==='inactive'?'offline':'info',12),h('span',{text:stateOf(ctx,value)}))
+}
+function serviceRow(ctx,id,value) {
+  return h('div',{class:'list-row'},h('span',{class:'row-icon'},icon(id==='mse-router'?'gateway':'device')),h('span',{class:'row-main'},h('strong',{class:'technical',text:id})),serviceIndicator(ctx,value))
+}
 function rowLink(ctx, view, meta) {
   const [key, symbol] = routeNames[view]
   return h('button', { type:'button', class: 'list-row setting-link', onClick: () => ctx.navigate('system',view) },
@@ -51,7 +58,7 @@ async function systemInfo(ctx, refresh = false) {
   if (!refresh && cached && Date.now() - cached.at < 15000) return cached.value
   const data = await ctx.request('system', {}, { signal: ctx.signal })
   if (!ctx.signal?.aborted) {
-    const value = { services: Object.fromEntries(units.filter(k => typeof data?.services?.[k] === 'string').map(k => [k, data.services[k]])), config: Object.fromEntries(fields.map(([id]) => [id, data?.config?.[id] === true])), interval: typeof data?.interval === 'string' || typeof data?.interval === 'number' ? String(data.interval) : null, owner: typeof data?.owner === 'string' || typeof data?.owner === 'number' ? String(data.owner) : null }
+    const value = { services: Object.fromEntries(units.filter(k => typeof data?.services?.[k] === 'string').map(k => [k, data.services[k]])), config: Object.fromEntries(fields.map(([id]) => [id, typeof data?.config?.[id] === 'boolean' ? data.config[id] : null])), interval: typeof data?.interval === 'string' || typeof data?.interval === 'number' ? String(data.interval) : null, owner: typeof data?.owner === 'string' || typeof data?.owner === 'number' ? String(data.owner) : null }
     ctx.cache.set('system-info', { at: Date.now(), value })
     return value
   }
@@ -61,10 +68,10 @@ async function home(ctx) {
   const root = h('div', { class: 'page stack system-page' }, pageHeading(ctx,ctx.t.systemTitle,ctx.t.systemHint))
   const service = h('div', { class:'surface stack' })
   const info = await systemInfo(ctx).catch(() => null)
-  const count = info && Object.keys(info.services).length ? Object.values(info.services).filter(v => v === 'active').length : null
-  const summary = count == null ? ctx.t.servicesUnavailable : format(ctx.t.serviceCount,{active:count,total:Object.keys(info.services).length})
+  const count = info && units.every(id=>['active','inactive','failed'].includes(info.services[id])) ? units.filter(id=>info.services[id]==='active').length : null
+  const summary = count == null ? ctx.t.servicesUnavailable : format(ctx.t.serviceCount,{active:count,total:units.length})
   service.className='surface stack service-overview'
-  service.append(h('span',{class:'eyebrow'},ctx.t.operatorServices),h('h2',{class:'service-count'},summary),h('div',{class:'list'},...Object.entries(info?.services||{}).map(([id,value])=>item(ctx,id,stateOf(ctx,value)))),rowLink(ctx,'services'))
+  service.append(h('span',{class:'eyebrow'},ctx.t.operatorServices),h('h2',{class:'service-count'},summary),h('div',{class:'list'},...units.map(id=>serviceRow(ctx,id,info?.services?.[id]))),rowLink(ctx,'services'))
   root.append(h('div',{class:'system-main-grid'},service,h('div',{class:'stack system-directory'},h('section',{class:'list'},...['diagnostics','network','telegram','notifications','credentials'].map(view=>rowLink(ctx,view))),h('section',{class:'list'},...['maintenance','about'].map(view=>rowLink(ctx,view))))))
   return root
 }
@@ -77,11 +84,12 @@ async function services(ctx) {
       const data = await systemInfo(ctx,refresh)
       if (ctx.signal?.aborted) return
       list.replaceChildren()
-      for (const [id,value] of Object.entries(data.services)) {
-        const panel = h('article',{class:'surface stack'},h('div',{class:'row'},h('strong',{class:'technical'},id),h('span',{class:'status-pill'},stateOf(ctx,value))))
+      for (const id of units) {
+        const value=data.services[id]
+        const panel = h('article',{class:'surface stack'},h('div',{class:'row'},h('strong',{class:'technical'},id),serviceIndicator(ctx,value)))
         const controls = h('div',{class:'actions'})
-        const actions = value === 'active' ? [['restart','restartPrompt'],['stop','stopPrompt']] : [['start','startPrompt'],['restart','restartPrompt']]
-        for (const [action,prompt] of actions) {
+        const actions = value === 'active' ? ['restart','stop'] : ['inactive','failed'].includes(value) ? ['start','restart'] : []
+        for (const action of actions) {
           controls.append(runButton(ctx,ctx.t[action],async () => {
             const desc=action==='start'?'startService':action==='stop'?(id==='mse-router'?'stopRouter':'stopBot'):(id==='mse-router'?'restartRouter':'restartBot')
             const accepted=await ctx.confirm({title:format(ctx.t.serviceConfirmTitle,{action:ctx.t[action],service:id}),message:ctx.t[desc],confirmLabel:ctx.t[action],danger:action==='stop'})
@@ -92,9 +100,8 @@ async function services(ctx) {
             ctx.toast(ctx.t.serviceQueued,'success')
           }, {kind:action==='stop'?'danger':'secondary'}))
         }
-        panel.append(controls);list.append(panel)
+        if(actions.length)panel.append(controls);else panel.append(h('p',{class:'muted',text:ctx.t.serviceStatusUnavailable}));list.append(panel)
       }
-      if (!Object.keys(data.services).length) list.append(h('div',{class:'empty-state'},ctx.t.servicesUnavailable))
     } catch (e) { if (!ctx.signal?.aborted) list.replaceChildren(errorBox(ctx,e,()=>load(true))) }
   }
   root.append(list,h('div',{class:'actions'},button(ctx.t.refresh,()=>load(true)),button(ctx.t.viewServerLog,()=>ctx.navigate('activity','logs'),{kind:'quiet',icon:'file'})))
@@ -216,7 +223,7 @@ async function credentials(ctx) {
     const data = await systemInfo(ctx)
     const list = h('section',{class:'list'})
     for (const [id,name] of fields) {
-      const b = h('button',{type:'button',class:'list-row setting-link'},h('span',{class:'row-icon'},icon('key')),h('span',{class:'row-main'},h('strong',{},ctx.t[name]),h('small',{class:'muted'},data.config[id]?ctx.t.configured:ctx.t.notConfigured)),icon('chevron'))
+      const b = h('button',{type:'button',class:'list-row setting-link'},h('span',{class:'row-icon'},icon('key')),h('span',{class:'row-main'},h('strong',{},ctx.t[name]),h('small',{class:'muted'},data.config[id]===true?ctx.t.configured:data.config[id]===false?ctx.t.notConfigured:ctx.t.statusUnknown)),icon('chevron'))
       b.addEventListener('click',()=>{
         const input = h('input',{name:'value',type:'password',required:true,autocomplete:'off',spellcheck:'false',autocapitalize:'none',placeholder:ctx.t.newSecret})
         const err = h('p',{class:'field-error',role:'alert',hidden:true})

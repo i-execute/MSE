@@ -156,6 +156,7 @@ function loadState() {
     if (parsed && typeof parsed === 'object') {
       state = {
         devices: parsed.devices || {},
+        accessGeneration: parsed.accessGeneration === undefined ? 0 : Number.isSafeInteger(parsed.accessGeneration) && parsed.accessGeneration >= 0 ? parsed.accessGeneration : Number.MAX_SAFE_INTEGER,
         allow: Array.isArray(parsed.allow) ? parsed.allow : [],
         log: Array.isArray(parsed.log) ? parsed.log : [],
         applications: Array.isArray(parsed.applications) ? parsed.applications : [],
@@ -163,6 +164,14 @@ function loadState() {
         settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {},
         answers: parsed.answers && typeof parsed.answers === 'object' ? parsed.answers : {}
       };
+      for (const rec of Object.values(state.devices)) {
+        if (rec && rec.accessShadow === 2) {
+          if (!rec.accessHold && !rec.accessLimit && !mixedAccess({...rec,status:rec.ownerStatus})) rec.accessHold = true;
+          rec.banned = rec.ownerBanned !== false;
+          rec.status = ['active', 'pending', 'revoked'].includes(rec.ownerStatus) ? rec.ownerStatus : 'revoked';
+          delete rec.accessShadow; delete rec.ownerBanned; delete rec.ownerStatus;
+        }
+      }
       if (Number.isFinite(PORT) && PORT > 0) state.settings.msePort = PORT;
       if (Number.isFinite(UPSTREAM_PORT) && UPSTREAM_PORT > 0) state.settings.upstreamPort = UPSTREAM_PORT;
       const q = Number(state.settings.dailyQuota);
@@ -182,6 +191,41 @@ function loadState() {
     }
   } catch (e) {  }
 }
+function storedState() {
+  const devices = {};
+  for (const [id, rec] of Object.entries(state.devices)) {
+    if (!rec || (!accessExhausted() && !rec.accessHold && !rec.accessLimit && !mixedAccess(rec))) { devices[id] = rec; continue; }
+    devices[id] = { ...rec, accessShadow: 2, ownerBanned: !!rec.banned, ownerStatus: rec.status, banned: true, status: 'revoked' };
+  }
+  return JSON.stringify({ ...state, devices }, null, 1);
+}
+function accessChange(ids) {
+  const prior = new Map(Array.from(ids,id => [id, state.devices[id] ? structuredClone(state.devices[id]) : null]));
+  const retryPending = !!saveTimer;
+  const before = {allow: state.allow.slice(), log: state.log.slice(), applications: state.applications.slice(), accessGeneration: state.accessGeneration || 0};
+  return () => {
+    try { saveStateNow(); }
+    catch (e) {
+      for (const [id, value] of prior) {
+        if (value) state.devices[id] = value;
+        else delete state.devices[id];
+      }
+      Object.assign(state,before);
+      if (retryPending) saveState();
+      throw e;
+    }
+  };
+}
+function accessNote(text, rec) {
+  state.log.push({at:new Date().toISOString(),text,...(rec ? {deviceId:rec.deviceId,moodleId:rec.moodleId} : {})});
+  if (state.log.length > 500) state.log = state.log.slice(-400);
+}
+function accessExhausted() { return state.accessGeneration === Number.MAX_SAFE_INTEGER; }
+function advanceAccess() { state.accessGeneration = (state.accessGeneration || 0) + 1; }
+function generationMatches(value) {
+  const n = typeof value === 'number' || typeof value === 'string' && /^(?:0|[1-9]\d{0,15})$/.test(value) ? Number(value) : NaN;
+  return Number.isSafeInteger(n) && n >= 0 && n === (state.accessGeneration || 0);
+}
 let saveTimer = null;
 function saveState() {
   if (saveTimer) return;
@@ -190,7 +234,7 @@ function saveState() {
     try {
       ensureDataDir();
       const tmp = STATE_FILE + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(state, null, 1));
+      fs.writeFileSync(tmp, storedState(), {mode:0o600});
       fs.renameSync(tmp, STATE_FILE);
     } catch (e) { console.error('state not saved:', e.message); }
   }, 120);
@@ -199,7 +243,7 @@ function saveStateNow() {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   ensureDataDir();
   const tmp = STATE_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 1), {mode:0o600});
+  fs.writeFileSync(tmp, storedState(), {mode:0o600});
   fs.renameSync(tmp, STATE_FILE);
 }
 const ADMIN_TOKEN = (() => {
@@ -264,8 +308,8 @@ function deviceByKey(key) {
   if (rec.keyHash) {
     const a = Buffer.from(rec.keyHash), b = Buffer.from(digest);
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-  } else { rec.keyHash = digest; saveState(); } 
-  return rec;
+  } else { return null; }
+  return guarded(rec) ? { ...rec, status: 'revoked', banned: true } : rec;
 }
 function getQuotaResetInfo() {
   const nowD = new Date();
@@ -340,42 +384,92 @@ function isAdmin(req) {
   const a = Buffer.from(t), b = Buffer.from(ADMIN_TOKEN);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
+const applicationId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+function originScope(value) {
+  if (typeof value !== 'string' || value.length > 200 || !value || value !== value.trim() || /[\\\s?#]/.test(value)) return '';
+  const bare = /^[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(value);
+  if (!bare && !/^https:\/\/[^/?#@]+\/?$/i.test(value)) return '';
+  try {
+    const u = new URL(bare ? 'https://' + value : value);
+    if (u.protocol !== 'https:' || !/^(?:[a-z0-9.-]+|\[[a-f0-9:]+\])$/.test(u.hostname) || u.port === '0' || u.origin.length > 200 || u.username || u.password || u.search || u.hash || u.pathname !== '/') return '';
+    return u.origin;
+  } catch { return ''; }
+}
+function links(rec) { return Array.isArray(rec.accounts) ? rec.accounts : []; }
+function mixedAccess(rec) {
+  const rows = links(rec), seen = new Set();
+  for (const a of rows) {
+    if (!a || !['active','pending','revoked'].includes(a.status) || !/^\d{1,12}$/.test(String(a.moodleId))) return true;
+    const site = originScope(a.site);
+    if (!site && (a.site || rows.length > 1)) return true;
+    const scope = site + ':' + a.moodleId;
+    if (seen.has(scope)) return true;
+    seen.add(scope);
+  }
+  if (rec.status === 'active' && (!rows.length || rows.some(a => a.status !== 'active'))) return true;
+  return rows.length > 1 && rows.some(a => a.status === 'revoked');
+}
+function limitExpired(rec) {
+  if (!rec.accessLimit) return false;
+  const end = Date.parse(rec.accessLimit.expiresAt);
+  return !Number.isFinite(end) || end <= Date.now();
+}
+function guarded(rec) {
+  if (accessExhausted() || rec.banned || rec.accessHold || !/^[0-9a-f]{64}$/.test(rec.keyHash || '') || mixedAccess(rec)) return true;
+  if (!rec.accessLimit) return false;
+  const rows = links(rec), limit = rec.accessLimit;
+  return limitExpired(rec) || rows.length !== 1 || !rows[0] || rows[0].status !== 'active' || !originScope(rows[0].site) || originScope(rows[0].site) !== limit.site || String(rows[0].moodleId) !== limit.moodleId;
+}
+function scopeMode(rec) {
+  if (guarded(rec)) return 'restricted';
+  return links(rec).length === 1 ? 'single' : links(rec).length > 1 ? 'shared' : 'unlinked';
+}
+function exactAccount(rec, id, site) {
+  const origin = originScope(site);
+  if (!origin || !/^\d{1,12}$/.test(id)) return null;
+  const found = links(rec).filter(a => a && String(a.moodleId) === id && originScope(a.site) === origin);
+  return found.length === 1 ? found[0] : null;
+}
+function recordStatus(rec) {
+  const rows = links(rec);
+  rec.status = rec.banned || rec.accessHold ? 'revoked' : rows.some(a => a.status === 'active') ? 'active' : rows.length && rows.every(a => a.status === 'revoked') ? 'revoked' : 'pending';
+}
+function eventRecord(a) {
+  return {id:a.id, kind:['new_device','new_account'].includes(a.kind) ? a.kind : 'access_request', deviceId:a.deviceId, moodleId:a.moodleId, name:a.name, site:originScope(a.site), deviceName:a.deviceName, at:a.at};
+}
 function publicDevice(rec) {
-  const accounts = (rec.accounts || []).map((a) => ({
+  const accounts = links(rec).filter(a => a && typeof a === 'object').map((a) => ({
     moodleId: String(a.moodleId || ''),
     name: String(a.name || ''),
-    site: String(a.site || ''),
-    status: a.status || 'pending',
+    site: originScope(a.site),
+    status: rec.accessLimit && String(a.moodleId) === rec.accessLimit.moodleId && originScope(a.site) === rec.accessLimit.site && limitExpired(rec) ? 'expired' : a.status || 'pending',
+    expiresAt: rec.accessLimit && String(a.moodleId) === rec.accessLimit.moodleId && originScope(a.site) === rec.accessLimit.site ? rec.accessLimit.expiresAt : null,
     at: a.at || rec.created
   }));
   return {
-    deviceId: rec.deviceId, moodleId: rec.moodleId, name: rec.name, site: rec.site, deviceName: rec.deviceName || "",
-    status: rec.status, created: rec.created, seen: rec.seen, requests: rec.requests || 0,
+    deviceId: rec.deviceId, moodleId: rec.moodleId, name: rec.name, site: originScope(rec.site), deviceName: rec.deviceName || "",
+    status: guarded(rec) ? 'revoked' : rec.status, accessMode: scopeMode(rec), created: rec.created, seen: rec.seen, requests: rec.requests || 0,
     quota: quotaOf(rec), quotaUsed: rec.quotaUsed || 0, banned: !!rec.banned,
+    canApproveDevice: !accessExhausted() && links(rec).length === 1 && !!originScope(links(rec)[0]?.site) && /^[0-9a-f]{64}$/.test(rec.keyHash || '') && !rec.accessLimit && !rec.accessHold && !mixedAccess(rec) && (rec.banned || rec.status !== 'active'),
+    canLimitAccess: scopeMode(rec) === 'single' && /^[0-9a-f]{64}$/.test(rec.keyHash || '') && rec.status === 'active' && accounts[0]?.status === 'active' && !!originScope(accounts[0].site),
     accounts: accounts
   };
 }
 
 
 function isDeviceAllowed(rec, moodleId) {
-  if (!rec || rec.banned || rec.status !== 'active') return false;
-  if (moodleId) {
-    const mStr = String(moodleId).trim();
-    if (String(rec.moodleId) === mStr) return true;
-    if (Array.isArray(rec.accounts)) {
-      const acc = rec.accounts.find((a) => String(a.moodleId) === mStr);
-      if (acc && acc.status === 'active') return true;
-    }
-    return false;
-  }
-  return rec.status === 'active';
+  if (!rec || guarded(rec) || rec.status !== 'active') return false;
+  if (!moodleId) return true;
+  const rows = links(rec).filter(a => String(a.moodleId) === String(moodleId).trim());
+  return rows.length === 1 && rows[0].status === 'active';
 }
 
 function registerDevice(body) {
   const key = String(body.key || '');
   const moodleId = String(body.moodleId || '').trim();
   const name = String(body.name || '').trim().slice(0, 120);
-  const site = String(body.site || '').trim().slice(0, 200);
+  const site = body.site === undefined ? '' : body.site;
+  if (typeof site !== 'string' || site.length > 200) return {error:'site must be a complete HTTPS origin or hostname'};
   const deviceName = String(body.deviceName || '').trim().slice(0, 120);
   if (!/^mse_[A-Za-z0-9_-]{32,}$/.test(key)) return { error: 'invalid key' };
   if (!/^\d{1,12}$/.test(moodleId)) return { error: 'moodleId must be a number' };
@@ -383,13 +477,13 @@ function registerDevice(body) {
   const existing = state.devices[deviceId];
   if (existing && !deviceByKey(key)) return { error: 'invalid key' };
   if (existing && existing.banned) return { error: 'this key was revoked', device: existing };
-  if (existing && existing.site && site && existing.site === site && existing.moodleId !== moodleId) {
+  const origin = originScope(site);
+  if (site && !origin) return {error:'site must be an HTTPS origin or hostname'};
+  if (existing?.accessLimit && (existing.accessLimit.moodleId !== moodleId || existing.accessLimit.site !== origin)) return {error:'this installation is bound to an existing account'};
+  if (existing && !origin && existing.site === site && existing.moodleId !== moodleId) {
     return { error: 'key already bound to another identity' };
   }
-  if (existing && !existing.site && !site && existing.moodleId !== moodleId) {
-    return { error: 'key already bound to another identity' };
-  }
-
+  const persist = accessChange([deviceId]);
   const rec = existing || {
     deviceId, keyHash: sha256(key), moodleId, name, site, deviceName, status: 'pending',
     created: now(), seen: now(), requests: 0, quotaDay: day(), quotaUsed: 0,
@@ -400,11 +494,18 @@ function registerDevice(body) {
   if (!Array.isArray(rec.accounts)) {
     rec.accounts = [];
     if (rec.moodleId) {
-      rec.accounts.push({ moodleId: String(rec.moodleId), name: rec.name || '', site: rec.site || '', status: rec.status || 'pending', at: rec.created || now() });
+      rec.accounts.push({ moodleId: String(rec.moodleId), name: rec.name || '', site: rec.site || '', status: 'pending', at: rec.created || now() });
     }
   }
 
-  let acc = rec.accounts.find((a) => String(a.moodleId) === moodleId);
+  if (rec.accounts.some(a => !a || typeof a !== 'object')) return {error:'invalid stored account'};
+  const matching = rec.accounts.filter(a => String(a.moodleId) === moodleId && (origin ? originScope(a.site) === origin : a.site === site));
+  if (matching.length > 1) return {error:'ambiguous stored account'};
+  let acc = matching[0];
+  if (!acc && existing && !origin) return {error:'a complete site is required for a new binding'};
+  if (!acc && accessExhausted()) return {error:'access changes require owner maintenance',status:503};
+  const queued = !acc && state.applications.some(a => a?.deviceId === deviceId && String(a.moodleId) === moodleId && (origin ? originScope(a.site) === origin : a.site === site));
+  if (!acc && !queued && state.applications.length >= 256) return {error:'the request queue is full', status:503};
   let isNewAccount = false;
   if (!acc) {
     acc = { moodleId, name, site, status: 'pending', at: now() };
@@ -420,23 +521,14 @@ function registerDevice(body) {
   if (name) rec.name = name;
   if (site) rec.site = site;
 
-  if (rec.accounts.some((a) => a.status === 'active') && !rec.banned) {
-    rec.status = 'active';
-  } else if (rec.accounts.every((a) => a.status === 'revoked')) {
-    rec.status = 'revoked';
-  } else {
-    rec.status = 'pending';
-  }
-
+  if (!existing) recordStatus(rec);
   state.devices[deviceId] = rec;
-  saveState();
-
   if (isNewAccount || !existing) {
-    note('register ' + deviceId + ' moodle ' + moodleId + ' → pending', rec);
-    state.applications.push({ deviceId, moodleId, name, site, deviceName, at: now() });
-    if (state.applications.length > 40) state.applications.splice(0, state.applications.length - 40);
-    saveState();
-  }
+    accessNote('register ' + deviceId + ' moodle ' + moodleId, rec);
+    if (!queued) state.applications.push({id:crypto.randomUUID(),kind:existing?'new_account':'new_device',deviceId,moodleId,name,site,deviceName,at:now()});
+    advanceAccess();
+    persist();
+  } else saveState();
   return { device: rec, account: acc };
 }
 
@@ -1446,8 +1538,21 @@ async function handleAdmin(req, res, url) {
   }
   if (url.pathname === '/admin/applications' && req.method === 'GET') {
     const take = url.searchParams.get('take') === '1';
-    const items = Array.isArray(state.applications) ? state.applications.slice() : [];
-    if (take && items.length) { state.applications = []; saveState(); }
+    const persist = accessChange([]), seen = new Set();
+    let changed = false;
+    const isEntry = entry => !!entry && typeof entry === 'object' && !Array.isArray(entry);
+    state.applications = state.applications.map(entry => {
+      if (!isEntry(entry)) return entry;
+      if (typeof entry.id !== 'string' || !applicationId.test(entry.id) || seen.has(entry.id)) {
+        entry = {...entry,id:crypto.randomUUID()};
+        changed = true;
+      }
+      seen.add(entry.id);
+      return entry;
+    });
+    const items = state.applications.filter(isEntry).map(eventRecord);
+    if (take && items.length) {state.applications = state.applications.filter(entry => !isEntry(entry));changed = true;}
+    if (changed) persist();
     return send(req, res, 200, { ok: true, applications: items, pending: Object.values(state.devices).filter((d) => d.status === 'pending').length });
   }
   if (url.pathname === '/admin/dumps' && req.method === 'GET') {
@@ -1480,6 +1585,7 @@ async function handleAdmin(req, res, url) {
       models: CFG.models, modelsCount: CFG.models.length, modelsSource: CFG.modelsSource,
       quota: CFG.dailyQuota,
       dumpQuota: CFG.dumpQuota,
+      accessPolicyVersion: 2, accessGeneration: state.accessGeneration || 0,
       allow: state.allow,
       devices: Object.values(state.devices).map(publicDevice),
       log: state.log.slice(-50)
@@ -1492,107 +1598,84 @@ async function handleAdmin(req, res, url) {
     saveStateNow();
     return send(req, res, 200, {ok:true});
   }
-  if (url.pathname === '/admin/allow') {
-    const moodleId = String(body.moodleId || '').trim();
-    if (!/^\d{1,12}$/.test(moodleId)) return oaiError(req, res, 400, 'moodleId must be a number', 'bad_id');
-    const pending = Object.values(state.devices).filter((d) => String(d.moodleId) === moodleId && d.status === 'pending' && !d.banned);
-    if (pending.length > 1) return oaiError(req, res, 409, 'multiple pending devices: approve a deviceId explicitly', 'ambiguous_device');
-    if (!state.allow.some((a) => String(a.moodleId) === moodleId)) {
-      state.allow.push({ moodleId, name: String(body.name || '').trim().slice(0, 120), added: now() });
-    }
-    Object.values(state.devices).forEach((d) => {
-      if (String(d.moodleId) === moodleId || (Array.isArray(d.accounts) && d.accounts.some((a) => String(a.moodleId) === moodleId))) {
-        d.status = 'active';
-        delete d.banned;
-        if (Array.isArray(d.accounts)) {
-          d.accounts.forEach((a) => { if (String(a.moodleId) === moodleId) a.status = 'active'; });
-        }
-      }
-    });
-    saveState();
-    note('allow ' + moodleId);
-    return send(req, res, 200, { ok: true, allow: state.allow });
+  const versionedAccess = url.pathname.startsWith('/admin/access/');
+  const route = versionedAccess ? '/admin/' + url.pathname.slice('/admin/access/'.length) : url.pathname;
+  const keysOnly = (...keys) => Object.keys(body).every(key => keys.includes(key));
+  const accessFields = (...keys) => keysOnly(...keys,'generation');
+  const accessRoutes = ['/admin/allow','/admin/disallow','/admin/approve','/admin/revoke','/admin/disassociate','/admin/temporary','/admin/revoke-all','/admin/applications/ack'];
+  if (accessRoutes.includes(route) && req.method !== 'POST') return oaiError(req,res,405,'POST required','method_not_allowed');
+  if (accessRoutes.includes(route) && route !== '/admin/applications/ack') {
+    if (accessExhausted() || (versionedAccess || Object.hasOwn(body,'generation') || route === '/admin/revoke-all') && !generationMatches(body.generation)) return oaiError(req,res,409,'review the current installation list','state_changed');
   }
-  if (url.pathname === '/admin/approve' || url.pathname === '/admin/revoke') {
-    const deviceId = String(body.deviceId || '').trim();
-    const rec = state.devices[deviceId];
-    if (!rec) return oaiError(req, res, 404, 'no such device', 'no_device');
-    const revoke = url.pathname === '/admin/revoke';
-    const mid = body.moodleId ? String(body.moodleId).trim() : '';
-
-    if (mid) {
-      if (Array.isArray(rec.accounts)) {
-        const acc = rec.accounts.find((a) => String(a.moodleId) === mid);
-        if (acc) {
-          acc.status = revoke ? 'revoked' : 'active';
-        }
-      }
-      if (!revoke) {
-        if (!state.allow.some((a) => String(a.moodleId) === mid)) {
-          state.allow.push({ moodleId: mid, name: String(rec.name || '').trim().slice(0, 120), added: now() });
-        }
-        rec.status = 'active';
-        delete rec.banned;
+  if (route === '/admin/applications/ack') {
+    if (!keysOnly('id') || typeof body.id !== 'string' || !applicationId.test(body.id)) return oaiError(req,res,400,'application id required','bad_id');
+    const persist = accessChange([]), before = state.applications.length;
+    state.applications = state.applications.filter(a=>a?.id !== body.id);
+    if (state.applications.length !== before) persist();
+    return send(req,res,200,{ok:true});
+  }
+  if (route === '/admin/revoke-all') {
+    if (!keysOnly('generation')) return oaiError(req,res,400,'invalid action fields','bad_scope');
+    const persist = accessChange(Object.keys(state.devices));
+    let count=0;
+    for (const rec of Object.values(state.devices)) if (!rec.banned || rec.status !== 'revoked') {rec.banned=true;rec.status='revoked';count++;}
+    if (count) {advanceAccess();accessNote('revoke all installations');persist();}
+    return send(req,res,200,{ok:true,count,accessGeneration:state.accessGeneration || 0});
+  }
+  if (route === '/admin/allow' || route === '/admin/disallow') {
+    const moodleId = typeof body.moodleId === 'string' ? body.moodleId.trim() : '';
+    if (!accessFields(...(route === '/admin/allow' ? ['moodleId','name'] : ['moodleId'])) || !/^\d{1,12}$/.test(moodleId)) return oaiError(req,res,400,'moodleId must be a number','bad_id');
+    const persist=accessChange([]);
+    if (route === '/admin/allow') {
+      if (Object.values(state.devices).filter(d=>links(d).some(a=>String(a.moodleId)===moodleId && a.status==='pending')).length>1) return oaiError(req,res,409,'ambiguous account label','ambiguous_device');
+      if (!state.allow.some(a=>String(a.moodleId)===moodleId)) state.allow.push({moodleId,name:String(body.name || '').trim().slice(0,120),added:now()});
+    } else state.allow = state.allow.filter(a=>String(a.moodleId)!==moodleId);
+    advanceAccess();persist();
+    return send(req,res,200,{ok:true,allow:state.allow});
+  }
+  if (['/admin/approve','/admin/revoke','/admin/disassociate','/admin/temporary'].includes(route)) {
+    const device = typeof body.deviceId==='string' ? body.deviceId : '';
+    if (!accessFields(...(route === '/admin/temporary' ? ['deviceId','moodleId','site','hours'] : ['deviceId','moodleId','site']))) return oaiError(req,res,400,'invalid action fields','bad_scope');
+    if (!Object.hasOwn(state.devices,device)) return oaiError(req,res,404,'no such device','no_device');
+    const rec = state.devices[device], action = route.slice(7);
+    const persist = accessChange([device]);
+    const scoped = Object.hasOwn(body,'site') || Object.hasOwn(body,'moodleId');
+    if (scoped || action === 'disassociate' || action === 'temporary') {
+      const id = typeof body.moodleId === 'string' ? body.moodleId.trim() : '';
+      if (!/^\d{1,12}$/.test(id) || (!originScope(body.site) || versionedAccess && originScope(body.site) !== body.site)) return oaiError(req,res,400,'complete account scope required','bad_scope');
+      const acc = exactAccount(rec,id,body.site);
+      if (!acc) return oaiError(req,res,409,'account scope is unavailable or ambiguous','unknown_scope');
+      if (action === 'temporary') {
+        const hours = Object.hasOwn(body,'hours') ? body.hours : 1;
+        if (!['string','number'].includes(typeof hours) || !/^(?:[1-9]|1\d|2[0-4])$/.test(String(hours))) return oaiError(req,res,400,'hours must be 1 through 24','bad_duration');
+        if (scopeMode(rec)!=='single' || !/^[0-9a-f]{64}$/.test(rec.keyHash || '') || rec.status!=='active' || acc.status!=='active') return oaiError(req,res,409,'only an active single-account installation can be limited','scope_unavailable');
+        const end=Date.now()+Number(hours)*3600000;
+        if (rec.accessLimit && end>=Date.parse(rec.accessLimit.expiresAt)) return oaiError(req,res,409,'a time limit cannot extend access','cannot_extend');
+        rec.accessLimit={moodleId:id,site:originScope(body.site),expiresAt:new Date(end).toISOString()};
+      } else if (action === 'approve') {
+        if (rec.banned || rec.accessHold || rec.accessLimit || links(rec).length!==1 || mixedAccess(rec) || !/^[0-9a-f]{64}$/.test(rec.keyHash || '')) return oaiError(req,res,409,'review the installation scope first','scope_unavailable');
+        acc.status='active';
+        recordStatus(rec);
       } else {
-        if (Array.isArray(rec.accounts) && rec.accounts.every((a) => a.status === 'revoked')) {
-          rec.status = 'revoked';
-          rec.banned = true;
-        }
-      }
-    } else {
-      rec.status = revoke ? 'revoked' : 'active';
-      if (revoke) {
-        rec.banned = true;
-        if (Array.isArray(rec.accounts)) rec.accounts.forEach((a) => { a.status = 'revoked'; });
-      } else {
-        delete rec.banned;
-        if (Array.isArray(rec.accounts)) rec.accounts.forEach((a) => { a.status = 'active'; });
-        if (rec.moodleId) {
-          const mId = String(rec.moodleId).trim();
-          if (mId && !state.allow.some((a) => String(a.moodleId) === mId)) {
-            state.allow.push({ moodleId: mId, name: String(rec.name || '').trim().slice(0, 120), added: now() });
+        if (action==='revoke') acc.status='revoked';
+        else {
+          rec.accounts=links(rec).filter(a=>a!==acc);
+          if (String(rec.moodleId)===id && originScope(rec.site)===originScope(acc.site)) {
+            const next=rec.accounts[0];rec.moodleId=next?.moodleId || '';rec.site=next?.site || '';rec.name=next?.name || '';
           }
         }
+        if (links(rec).length>1 || action==='disassociate' || rec.accessLimit) rec.accessHold=true;
+        recordStatus(rec);
       }
+    } else if (action==='revoke') {
+      rec.banned=true;rec.status='revoked';
+    } else {
+      if (links(rec).length>1 || rec.accessLimit || rec.accessHold || mixedAccess(rec) || !/^[0-9a-f]{64}$/.test(rec.keyHash || '')) return oaiError(req,res,409,'review each installation binding','scope_unavailable');
+      if (links(rec).length!==1 || !originScope(links(rec)[0]?.site)) return oaiError(req,res,409,'no unique registered site and account','scope_unavailable');
+      delete rec.banned;rec.accounts[0].status='active';recordStatus(rec);
     }
-    saveState();
-    note((revoke ? 'revoke ' : 'approve ') + deviceId + (mid ? ' moodle ' + mid : ''), rec);
-    return send(req, res, 200, { ok: true, device: publicDevice(rec), allow: state.allow });
-  }
-  if (url.pathname === '/admin/disassociate') {
-    const deviceId = String(body.deviceId || '').trim();
-    const mid = String(body.moodleId || '').trim();
-    const rec = state.devices[deviceId];
-    if (!rec) return oaiError(req, res, 404, 'no such device', 'no_device');
-    if (!mid) return oaiError(req, res, 400, 'moodleId required', 'bad_request');
-    if (Array.isArray(rec.accounts)) {
-      rec.accounts = rec.accounts.filter((a) => String(a.moodleId) !== mid);
-    }
-    if (String(rec.moodleId) === mid) {
-      rec.moodleId = rec.accounts.length ? rec.accounts[0].moodleId : '';
-    }
-    if (!rec.accounts.some((a) => a.status === 'active')) {
-      rec.status = rec.accounts.length ? 'pending' : 'pending';
-    }
-    saveState();
-    note('disassociate ' + deviceId + ' moodle ' + mid, rec);
-    return send(req, res, 200, { ok: true, device: publicDevice(rec) });
-  }
-  if (url.pathname === '/admin/disallow') {
-    const moodleId = String(body.moodleId || '').trim();
-    state.allow = state.allow.filter((a) => String(a.moodleId) !== moodleId);
-    Object.values(state.devices).forEach((d) => {
-      if (Array.isArray(d.accounts)) {
-        const acc = d.accounts.find((a) => String(a.moodleId) === moodleId);
-        if (acc) acc.status = 'revoked';
-      }
-      if (String(d.moodleId) === moodleId && (!Array.isArray(d.accounts) || d.accounts.every((a) => a.status === 'revoked'))) {
-        d.status = 'revoked';
-      }
-    });
-    saveState();
-    note('disallow ' + moodleId);
-    return send(req, res, 200, { ok: true, allow: state.allow });
+    advanceAccess();accessNote(action+' installation '+device,rec);persist();
+    return send(req,res,200,{ok:true,device:publicDevice(rec),allow:state.allow});
   }
   if (req.method === 'POST' && url.pathname === '/admin/provider/preview') {
     try {
@@ -1690,8 +1773,8 @@ const handler = async (req, res) => {
       const body = parseJson(await readBody(req));
       if (!body) return oaiError(req, res, 400, 'body must be JSON', 'bad_json');
       const r = registerDevice(body);
-      if (r.error) return oaiError(req, res, 400, r.error, 'bad_register');
-      const effStatus = r.device.status;
+      if (r.error) return oaiError(req, res, r.status || 400, r.error, 'bad_register');
+      const effStatus = r.account.status === 'pending' && !r.device.banned ? 'pending' : guarded(r.device) ? 'revoked' : r.account.status === 'active' ? r.device.status : r.account.status;
       res.setHeader('x-mse-status', effStatus);
       return send(req, res, effStatus === 'active' ? 200 : 202, {
         ok: true,
@@ -1701,7 +1784,7 @@ const handler = async (req, res) => {
         device: publicDevice(r.device),
         hint: effStatus === 'active'
           ? 'the key is live: use it as the api key of any OpenAI-compatible client'
-          : 'waiting for the owner: Moodle id ' + r.device.moodleId + ' must be allowed (/admin/allow)'
+          : 'awaiting owner review of this installation'
       });
     }
     if (url.pathname === '/mse/v1/me' && req.method === 'GET') {
@@ -1757,6 +1840,7 @@ const handler = async (req, res) => {
     if (url.pathname === '/mse/v1/quota' && req.method === 'GET') {
       const rec = deviceByKey(keyOf(req));
       if (!rec) return oaiError(req, res, 401, 'unknown key: register the device first', 'invalid_key');
+      if (rec.banned || rec.status === 'revoked') return oaiError(req,res,403,'installation access is restricted','device_revoked');
       rec.seen = now();
       const resetInfo = getQuotaResetInfo();
       const left = quotaOf(rec);

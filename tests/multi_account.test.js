@@ -30,7 +30,7 @@ test('2.10-B: multi-account device registration stores accounts list', async () 
   const r1 = await (await fetch(base + '/mse/v1/register', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ key: KEY, moodleId: '1001', name: 'Alice', site: 'moodle1.edu' })
+    body: JSON.stringify({ key: KEY, moodleId: '1001', name: 'Alice', site: 'https://example.net' })
   })).json();
 
   assert.equal(r1.ok, true);
@@ -40,10 +40,20 @@ test('2.10-B: multi-account device registration stores accounts list', async () 
   assert.equal(r1.device.accounts[0].moodleId, '1001');
 
   
+  const devId = r1.device.deviceId;
+
+
+  const app1 = await (await fetch(base + '/admin/approve', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-admin-token': 'adm_multi_token' },
+    body: JSON.stringify({ deviceId: devId, moodleId: '1001', site: 'https://example.net' })
+  })).json();
+
+  assert.equal(app1.ok, true);
   const r2 = await (await fetch(base + '/mse/v1/register', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ key: KEY, moodleId: '1002', name: 'Alice Alt', site: 'moodle2.edu' })
+    body: JSON.stringify({ key: KEY, moodleId: '1002', name: 'Alice Alt', site: 'https://example.org' })
   })).json();
 
   assert.equal(r2.ok, true);
@@ -51,18 +61,8 @@ test('2.10-B: multi-account device registration stores accounts list', async () 
   assert.equal(r2.device.accounts[1].moodleId, '1002');
   assert.equal(r2.device.accounts[1].status, 'pending');
 
-  const devId = r2.device.deviceId;
-
-  
-  const app1 = await (await fetch(base + '/admin/approve', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-admin-token': 'adm_multi_token' },
-    body: JSON.stringify({ deviceId: devId, moodleId: '1001' })
-  })).json();
-
-  assert.equal(app1.ok, true);
-  const acc1001 = app1.device.accounts.find((a) => a.moodleId === '1001');
-  const acc1002 = app1.device.accounts.find((a) => a.moodleId === '1002');
+  const acc1001 = r2.device.accounts.find((a) => a.moodleId === '1001');
+  const acc1002 = r2.device.accounts.find((a) => a.moodleId === '1002');
   assert.equal(acc1001.status, 'active');
   assert.equal(acc1002.status, 'pending');
 
@@ -70,13 +70,14 @@ test('2.10-B: multi-account device registration stores accounts list', async () 
   const me1 = await fetch(base + '/mse/v1/me', {
     headers: { authorization: 'Bearer ' + KEY, 'x-moodle-id': '1001' }
   });
-  assert.equal(me1.status, 200);
+  assert.equal(me1.status, 403);
+  assert.equal(r2.device.accessMode, 'restricted');
 
   
   const rev1 = await (await fetch(base + '/admin/revoke', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-admin-token': 'adm_multi_token' },
-    body: JSON.stringify({ deviceId: devId, moodleId: '1001' })
+    body: JSON.stringify({ deviceId: devId, moodleId: '1001', site: 'https://example.net' })
   })).json();
 
   assert.equal(rev1.ok, true);
@@ -86,7 +87,7 @@ test('2.10-B: multi-account device registration stores accounts list', async () 
   const dis = await (await fetch(base + '/admin/disassociate', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-admin-token': 'adm_multi_token' },
-    body: JSON.stringify({ deviceId: devId, moodleId: '1002' })
+    body: JSON.stringify({ deviceId: devId, moodleId: '1002', site: 'https://example.org' })
   })).json();
 
   assert.equal(dis.ok, true);

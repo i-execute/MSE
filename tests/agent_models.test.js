@@ -97,7 +97,7 @@ function call(port, method, pathname, body, key) {
 
 const KEY = 'mse_' + 'a'.repeat(48);
 
-test('bug 1: register -> allow -> agent, and the answer is one of the options', { timeout: 60000 }, async () => {
+test('bug 1: register -> approve -> agent, and the answer is one of the options', { timeout: 60000 }, async () => {
   const bg = await backend({
     models: ['model-one', 'model-two'],
     
@@ -108,16 +108,16 @@ test('bug 1: register -> allow -> agent, and the answer is one of the options', 
     const health = await (await fetch('http://127.0.0.1:' + r.port + '/health', { headers: { 'x-admin-token': TOKEN } })).json();
     assert.equal(health.model, 'model-one', 'the default from the env is kept: it is offered by the backend');
 
-    const reg = await call(r.port, 'POST', '/mse/v1/register', { key: KEY, moodleId: '4242', name: 'Test' });
+    const reg = await call(r.port, 'POST', '/mse/v1/register', { key: KEY, moodleId: '4242', site: 'https://example.edu', name: 'Test' });
     assert.equal(reg.status, 202, 'a fresh device waits for the owner: ' + JSON.stringify(reg.json));
     const allow = await call(r.port, 'POST', '/admin/allow', { moodleId: '4242' }, null);
     assert.equal(allow.status, 401, 'admin needs the token');
-    const allowed = await fetch('http://127.0.0.1:' + r.port + '/admin/allow', {
+    const allowed = await fetch('http://127.0.0.1:' + r.port + '/admin/approve', {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-admin-token': TOKEN },
-      body: JSON.stringify({ moodleId: '4242' })
+      body: JSON.stringify({ deviceId: reg.json.device.deviceId, moodleId: '4242', site: 'https://example.edu' })
     });
     assert.equal(allowed.status, 200);
-    const again = await call(r.port, 'POST', '/mse/v1/register', { key: KEY, moodleId: '4242', name: 'Test' });
+    const again = await call(r.port, 'POST', '/mse/v1/register', { key: KEY, moodleId: '4242', site: 'https://example.edu', name: 'Test' });
     assert.equal(again.json.device.status, 'active', 'after the allow the device is active');
 
     const options = ['Wrong one', 'Right one', 'Another one'];
@@ -140,10 +140,10 @@ test('bug 1: register -> allow -> agent, and the answer is one of the options', 
     const bad = await backend({ models: ['model-one'], answer: () => '{"answer": "Something else"}' });
     const r2 = await startRouter(bad.port, { MSE_MODEL: 'model-one' });
     try {
-      await call(r2.port, 'POST', '/mse/v1/register', { key: KEY, moodleId: '4242' });
-      await fetch('http://127.0.0.1:' + r2.port + '/admin/allow', {
+      const reg = await call(r2.port, 'POST', '/mse/v1/register', { key: KEY, moodleId: '4242', site: 'https://example.edu' });
+      await fetch('http://127.0.0.1:' + r2.port + '/admin/approve', {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-admin-token': TOKEN },
-        body: JSON.stringify({ moodleId: '4242' })
+        body: JSON.stringify({ deviceId: reg.json.device.deviceId, moodleId: '4242', site: 'https://example.edu' })
       });
       const out = await call(r2.port, 'POST', '/mse/v1/agent', { question: 'q?', options }, KEY);
       assert.equal(out.json.ok, false, 'an option that was not offered is an agent error');
@@ -224,10 +224,10 @@ test('503 from the selected model is reported as unavailable, not malformed JSON
   const bg = await backend({ models: ['model-one'], status: 503 });
   const r = await startRouter(bg.port, { MSE_MODEL: 'model-one' });
   try {
-    await call(r.port, 'POST', '/mse/v1/register', { key: KEY, moodleId: '4242' });
-    await fetch('http://127.0.0.1:' + r.port + '/admin/allow', {
+    const reg = await call(r.port, 'POST', '/mse/v1/register', { key: KEY, moodleId: '4242', site: 'https://example.edu' });
+    await fetch('http://127.0.0.1:' + r.port + '/admin/approve', {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-admin-token': TOKEN },
-      body: JSON.stringify({ moodleId: '4242' })
+      body: JSON.stringify({ deviceId: reg.json.device.deviceId, moodleId: '4242', site: 'https://example.edu' })
     });
     const out = await call(r.port, 'POST', '/mse/v1/agent', { question: 'q?', options: ['a', 'b'] }, KEY);
     assert.equal(out.status, 503);
@@ -243,10 +243,10 @@ test('B1: model answers with 1-based index (e.g. answer: "3") and resolves to th
   });
   const r = await startRouter(bg.port, { MSE_MODEL: 'model-claude' });
   try {
-    await call(r.port, 'POST', '/mse/v1/register', { key: KEY, moodleId: '5555', name: 'Indexer' });
-    await fetch('http://127.0.0.1:' + r.port + '/admin/allow', {
+    const reg = await call(r.port, 'POST', '/mse/v1/register', { key: KEY, moodleId: '5555', site: 'https://example.edu', name: 'Indexer' });
+    await fetch('http://127.0.0.1:' + r.port + '/admin/approve', {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-admin-token': TOKEN },
-      body: JSON.stringify({ moodleId: '5555' })
+      body: JSON.stringify({ deviceId: reg.json.device.deviceId, moodleId: '5555', site: 'https://example.edu' })
     });
     const options = ['Option Alpha', 'Option Beta', 'Option Gamma', 'Option Delta'];
     const out = await call(r.port, 'POST', '/mse/v1/agent', { question: 'Pick one', options }, KEY);
@@ -288,10 +288,10 @@ test('B2: auto-fallback to next live model on 503 for both agent and chat', { ti
   const bgPort = await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
   const r = await startRouter(bgPort, { MSE_MODEL: 'model-flaky' });
   try {
-    await call(r.port, 'POST', '/mse/v1/register', { key: KEY, moodleId: '7777' });
-    await fetch('http://127.0.0.1:' + r.port + '/admin/allow', {
+    const reg = await call(r.port, 'POST', '/mse/v1/register', { key: KEY, moodleId: '7777', site: 'https://example.edu' });
+    await fetch('http://127.0.0.1:' + r.port + '/admin/approve', {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-admin-token': TOKEN },
-      body: JSON.stringify({ moodleId: '7777' })
+      body: JSON.stringify({ deviceId: reg.json.device.deviceId, moodleId: '7777', site: 'https://example.edu' })
     });
 
     
