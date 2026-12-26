@@ -65,6 +65,7 @@ test('three extension packages: zero auto-uploads, trustworthy manual send and m
         await hit(p,'[data-mse=report]');await Promise.race([sent,new Promise((_,j)=>{const t=setTimeout(()=>j(Error('No manual report')),5000);t.unref();})]);
         await p.evaluate(()=>window.__mse.onDumpQueueChange());
         await p.waitForFunction(()=>{const b=window.__mse.root().querySelector('[data-mse=report]');return b&&b.disabled&&b.textContent==='Sending…';});
+        await p.waitForFunction(()=>window.localRenderDuringTap===true);
         assert.ok(await p.evaluate(()=>window.localRenderDuringTap));await hit(p,'[data-mse=report]');assert.equal(wire.length,1,'no duplicate send while in flight');
         if(evidence&&entry.startsWith('iOS'))await p.screenshot({path:path.join(evidence,engine+'-sending-summary.png'),scale:'device'});
         release();await p.waitForFunction(()=>window.__mse.root().querySelector('[data-mse=report]')?.textContent==='Sent');

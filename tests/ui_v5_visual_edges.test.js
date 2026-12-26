@@ -17,6 +17,8 @@ const edgeCases=[
  {id:'short-390',width:390,height:300,zoom:1,dir:'ltr'},
  {id:'landscape-844',width:844,height:320,zoom:1,dir:'ltr'},
  {id:'rtl-280',width:280,height:568,zoom:1,dir:'rtl'},
+ {id:'rtl-280-wide-font',width:280,height:568,zoom:1,dir:'rtl',font:'DejaVu Sans'},
+ {id:'rtl-280-arabic-font',width:280,height:568,zoom:1,dir:'rtl',font:'Noto Kufi Arabic'},
  {id:'rtl-390-zoom2',width:390,height:568,zoom:2,dir:'rtl'},
  {id:'desktop-1280-zoom3',width:1280,height:800,zoom:3,dir:'ltr'}
 ];
@@ -52,7 +54,17 @@ async function inspect(page){
  return page.evaluate(()=>{
   const root=window.__mse.root(), panel=root.querySelector('.pop.in'), body=panel.querySelector('.pb'), head=panel.querySelector('.ph'), pill=root.querySelector('.pill');
   const box=e=>{const r=e.getBoundingClientRect();return {x:r.left,y:r.top,right:r.right,bottom:r.bottom,w:r.width,h:r.height};};
-  const textBox=e=>{const r=document.createRange();r.selectNodeContents(e);return Array.from(r.getClientRects()).filter(x=>x.width>0&&x.height>0).map(x=>({x:x.left,y:x.top,right:x.right,bottom:x.bottom,w:x.width,h:x.height}));};
+  const textBox=e=>{
+   const range=document.createRange(),walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),rects=[];
+   while(walker.nextNode()){
+    const n=walker.currentNode;
+    for(const word of n.data.matchAll(/\S+/gu)){
+     range.setStart(n,word.index);range.setEnd(n,word.index+word[0].length);
+     for(const x of range.getClientRects())if(x.width>0&&x.height>0)rects.push({x:x.left,y:x.top,right:x.right,bottom:x.bottom,w:x.width,h:x.height});
+    }
+   }
+   return rects;
+  };
   const metrics=e=>({box:box(e),container:box(e.parentElement||e),color:getComputedStyle(e).color,scrollWidth:e.scrollWidth,clientWidth:e.clientWidth,scrollHeight:e.scrollHeight,clientHeight:e.clientHeight,text:e.textContent,direction:getComputedStyle(e).direction,fontSize:getComputedStyle(e).fontSize,overflow:getComputedStyle(e).overflow,rects:textBox(e)});
   const labelNodes=Array.from(panel.querySelectorAll('.mse-question-text,.ans .lbl,.mse-manual-label,.mse-manual-hint,.mse-question-native p,.row .txt,.empty'));
   const fields=Array.from(panel.querySelectorAll('[data-mse=manual-select],[data-mse=manual-input],[data-mse=manual-textarea]'));
@@ -142,7 +154,9 @@ test('v5 visual edge fixtures beyond v4 geometry matrix',{timeout:180000},async(
   for(const edge of edgeCases){
    const {page,show,requests,errors}=await setup(browser,edge), name=engine+'-'+edge.id;
    const record={...edge,states:[],focus:null};
-   await show(edge.dir==='rtl'?rtlQuestion:longQuestion);record.states.push(await capture(page,name,'long-labels'));
+   await show(edge.dir==='rtl'?rtlQuestion:longQuestion);
+   if(edge.font)await page.evaluate(font=>{for(const t of window.__mse.root().querySelectorAll('.mse-question-text,.ans .lbl'))t.style.setProperty('font-family',font,'important');},edge.font);
+   record.states.push(await capture(page,name,'long-labels'));
    await show(shortQuestion);
    await page.evaluate(({url,model})=>{window.MSEBridge.url=()=>url;window.__coreVisualFixture.modelInfo({modelGateway:url,modelObservation:1,state:'active',configuredModel:model},null);},{url:configured,model});
    record.states.push(await capture(page,name,'long-model'));
@@ -156,6 +170,9 @@ test('v5 visual edge fixtures beyond v4 geometry matrix',{timeout:180000},async(
    await page.close();
   }
   const motion=await setup(browser,{width:390,height:844,zoom:1,dir:'ltr'});
+  await motion.show(shortQuestion);
+  await motion.page.evaluate(()=>{const e=window.__mse.root().querySelector('.mse-question-text');e.textContent='VisibleOverflow'.repeat(60);e.style.whiteSpace='nowrap';e.style.overflowWrap='normal';});
+  assert.ok(failures(await inspect(motion.page)).some(s=>s.startsWith('label ink overflows label box:')),'non-whitespace overflow must still fail');
   await motion.show(shortQuestion);report.motion=await stage(motion.page,engine,dir);
   await motion.show(manualQuestion);
   await motion.page.setViewportSize({width:390,height:360});
