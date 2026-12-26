@@ -40,7 +40,7 @@ DEFAULT_MODELS = ["gpt-4o", "gpt-4o-mini", "o1", "o3-mini", "gpt-4-turbo"]
 
 
 class OpenAIRouterHandler(BaseRouterHandler):
-    server_version = "MSE-OpenAIRouter/2.19.1"
+    server_version = "MSE-OpenAIRouter/1.0.0"
 
     def do_POST(self) -> None:
         valid_paths = (

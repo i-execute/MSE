@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import http.client
 import json
+import math
 import re
 import subprocess
 import urllib.error
 import urllib.request
+import unicodedata
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -12,10 +15,60 @@ from .i18n import text as tr
 
 
 class GatewayError(Exception):
-    def __init__(self, message: str, status: int = 0):
+    def __init__(self, message: str, status: int = 0, *, response_kind=None):
         super().__init__(message)
         self.message = message
         self.status = int(status or 0)
+        self.response_kind = response_kind
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _finite(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError
+    return number
+
+
+def _read_object(response, limit):
+    raw = response.read(limit + 1)
+    if len(raw) > limit:
+        raise GatewayError(tr("too_large"), 502, response_kind="payload")
+    try:
+        value = json.loads(raw.decode("utf-8"), parse_constant=_finite, parse_float=_finite)
+        if not isinstance(value, dict):
+            raise ValueError
+        return value
+    except (ValueError, RecursionError):
+        raise GatewayError(tr("unexpected"), 502, response_kind="payload") from None
+
+
+
+def _endpoint(value):
+    if (not isinstance(value, str) or not 1 <= len(value) <= 2048
+            or any(ord(c) < 33 or ord(c) == 127 for c in value) or "\\" in value):
+        return ""
+    try:
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.port == 0:
+            return ""
+        if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+            return ""
+    except ValueError:
+        return ""
+    return value.rstrip("/")
+
+
+def _name(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./ @:+-]{0,179}", value):
+        return ""
+    if re.search(r"(?:\bBearer |\b(?:sk-|tskey-|mse_|adm_)[A-Za-z0-9_-]{16,}|\b[0-9]{5,}:[A-Za-z0-9_-]{25,})", value, re.I):
+        return ""
+    return value
 
 
 class Gateway:
@@ -23,6 +76,7 @@ class Gateway:
         self.base = str(base_url or "").rstrip("/")
         self.token = str(admin_token or "")
         self.timeout = timeout
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
     def applications(self, take: bool = False) -> dict[str, Any]:
         return self._call("GET", "/admin/applications?take=" + ("1" if take else "0"))
@@ -31,6 +85,17 @@ class Gateway:
         if not isinstance(application_id, str) or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", application_id):
             raise ValueError(tr("parameters"))
         return self._call("POST", "/admin/applications/ack", {"id": application_id})
+
+    def requests(self, limit="25", cursor="", q=""):
+        if not isinstance(limit, str) or not re.fullmatch(r"(?:[1-9][0-9]?|100)",limit):
+            raise ValueError(tr("parameters"))
+        if not isinstance(cursor, str) or (cursor and not re.fullmatch(r"[0-9a-f]{24}", cursor)):
+            raise ValueError(tr("parameters"))
+        if not isinstance(q, str) or len(q) > 64 or any(unicodedata.category(c)[0] == "C" or unicodedata.category(c) in {"Zl","Zp"} for c in q):
+            raise ValueError(tr("parameters"))
+        if q:
+            return self._call("POST", "/admin/requests", {"limit":limit, "cursor":cursor, "q":q})
+        return self._call("GET","/admin/requests?limit="+limit+("&cursor="+cursor if cursor else ""))
 
     def dumps(self) -> dict[str, Any]:
         return self._call("GET", "/admin/dumps")
@@ -50,42 +115,25 @@ class Gateway:
         return self._call("GET", "/admin/log")
 
     def _call(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
-        data = json.dumps(body).encode("utf-8") if body is not None else None
-        req = urllib.request.Request(self.base + path, method=method, data=data, headers={
-            "x-admin-token": self.token,
-            "content-type": "application/json",
-            "accept": "application/json",
-        })
+        return self._admin_json(method, path, body, 32 * 1024 * 1024)
+
+    def _admin_json(self, method, path, body, limit):
+        data = json.dumps(body, allow_nan=False).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(self.base + path, method=method, data=data,
+                                    headers={"content-type": "application/json", "accept": "application/json"})
+        if self.token:
+            req.add_unredirected_header("X-admin-token", self.token)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                raw = resp.read(32 * 1024 * 1024)
+            with self._opener.open(req, timeout=self.timeout) as response:
+                return _read_object(response, limit)
         except urllib.error.HTTPError as exc:
-            raw = exc.read(65536) if hasattr(exc, "read") else b""
-            try:
-                payload = json.loads(raw.decode("utf-8", "replace") or "{}")
-                message = ((payload.get("error") or {}).get("message")) or str(exc)
-            except Exception:
-                message = str(exc)
-            raise GatewayError(str(message), exc.code)
-        except (urllib.error.URLError, OSError) as exc:
-            raise GatewayError(tr("unreachable") + str(getattr(exc, "reason", exc)), 0)
-        try:
-            return json.loads(raw.decode("utf-8", "replace") or "{}")
-        except Exception:
-            raise GatewayError(tr("unexpected"), 0)
+            with exc:
+                raise GatewayError(tr("gateway_reply") + str(exc.code), exc.code, response_kind="http") from None
+        except (urllib.error.URLError, OSError, http.client.HTTPException):
+            raise GatewayError(tr("unreachable").rstrip(": "), 0) from None
 
     def health(self) -> dict[str, Any]:
-        headers = {"accept": "application/json"}
-        if self.token:
-            headers["x-admin-token"] = self.token
-        req = urllib.request.Request(self.base + "/health", headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return json.loads(resp.read(1 << 20).decode("utf-8", "replace") or "{}")
-        except urllib.error.HTTPError as exc:
-            raise GatewayError(tr("gateway_reply") + str(exc.code), exc.code)
-        except (urllib.error.URLError, OSError) as exc:
-            raise GatewayError(tr("unreachable") + str(getattr(exc, "reason", exc)), 0)
+        return self._admin_json("GET", "/health", None, 1 << 20)
 
     def gateway_ping(self) -> dict[str, Any]:
         """Measure roundtrip ping to gateway and return basic connectivity metrics."""
@@ -94,19 +142,35 @@ class Gateway:
         try:
             h = self.health()
             ms = round((time.monotonic() - start) * 1000.0, 1)
+            if not isinstance(h, dict):
+                raise ValueError(tr("unexpected"))
+            status = h.get("status")
+            status = status.strip().lower() if isinstance(status, str) else ""
+            reported_ok = False if h.get("ok") is False or status in ("down", "unhealthy", "error", "offline") else True if h.get("ok") is True or (h.get("ok") is None and status in ("up", "healthy", "ok")) else None
             return {
-                "ok": True,
+                "ok": reported_ok,
+                "reachable": True,
+                "status": "healthy" if reported_ok is True else "unhealthy" if reported_ok is False else "reachable",
                 "latency_ms": ms,
-                "port": h.get("port") or 8787,
-                "version": h.get("version") or "2.19.1",
-                "public_url": h.get("publicUrl") or "",
-                "model": h.get("model") or "",
-                "devices": h.get("devices") or 0,
-                "quota": h.get("quota") or 0,
+                "port": h.get("port") if type(h.get("port")) is int and 1 <= h["port"] <= 65535 else None,
+                "version": _name(h.get("version")) or "unknown",
+                "public_url": _endpoint(h.get("publicUrl")),
+                "model": _name(h.get("model")),
+                "devices": h.get("devices") if type(h.get("devices")) is int and h["devices"] >= 0 else None,
+                "quota": h.get("quota") if type(h.get("quota")) is int and h["quota"] >= 0 else None,
+                "error": tr("reported_unhealthy") if reported_ok is False else None,
             }
-        except Exception as exc:
+        except GatewayError as exc:
             ms = round((time.monotonic() - start) * 1000.0, 1)
-            return {"ok": False, "latency_ms": ms, "error": str(exc)}
+            invalid = exc.response_kind == "payload"
+            return {
+                "ok": None if invalid else False, "reachable": bool(exc.status), "latency_ms": ms,
+                "status": "invalid_response" if invalid else "http_error" if exc.status else "unreachable",
+                "error": tr("unexpected") if invalid else tr("gateway_reply") + str(exc.status) if exc.status else tr("offline"),
+            }
+        except (OSError, ValueError, TypeError):
+            return {"ok": None, "reachable": None, "status": "unknown", "latency_ms": round((time.monotonic() - start) * 1000, 1),
+                    "error": tr("unexpected")}
 
     def router_health(self, router_url: str | None = None) -> dict[str, Any]:
         """Inspect and diagnose the upstream AI router (MSE repository router or external backend)."""
@@ -132,86 +196,81 @@ class Gateway:
             port = os.environ.get("MSE_UPSTREAM_PORT", "40848")
             url = f"http://127.0.0.1:{port}"
 
-        url = url.rstrip("/")
+        url = _endpoint(url)
         start = time.monotonic()
-        req = urllib.request.Request(url + "/health", headers={"accept": "application/json"})
+
+        def failed(status, ok, reachable, error):
+            return {
+                "ok": ok, "reachable": reachable, "status": status, "url": url,
+                "latency_ms": round((time.monotonic() - start) * 1000, 1),
+                "version": "unknown", "is_repo_router": False, "active_providers": None,
+                "total_providers": None, "supported_modes": [], "providers": [], "models": [], "error": error,
+            }
+
+        if not url:
+            return failed("invalid_configuration", None, None, tr("parameters"))
+
+        def read_endpoint(suffix, timeout):
+            req = urllib.request.Request(url + suffix, headers={"accept": "application/json"})
+            with self._opener.open(req, timeout=timeout) as response:
+                return _read_object(response, 1 << 20)
+
         try:
-            with urllib.request.urlopen(req, timeout=3.0) as resp:
-                raw = resp.read(1 << 20)
-                latency_ms = round((time.monotonic() - start) * 1000.0, 1)
-                data = json.loads(raw.decode("utf-8", "replace") or "{}")
-                is_repo = bool(data.get("version") == "2.19.1" or "providers" in data or "supported_modes" in data)
-
-                models_list: list[str] = []
-                try:
-                    m_req = urllib.request.Request(url + "/v1/models", headers={"accept": "application/json"})
-                    with urllib.request.urlopen(m_req, timeout=2.0) as m_resp:
-                        m_data = json.loads(m_resp.read(1 << 20).decode("utf-8", "replace") or "{}")
-                        for item in m_data.get("data", []):
-                            if isinstance(item, dict) and item.get("id"):
-                                models_list.append(str(item["id"]))
-                except Exception:
-                    pass
-
-                providers = data.get("providers") or []
-                clean_providers: list[dict[str, Any]] = []
-                for p in providers:
-                    clean_providers.append({
-                        "name": str(p.get("name") or tr("unnamed")),
-                        "mode": str(p.get("mode") or "openai"),
-                        "healthy": bool(p.get("healthy", False)),
-                        "weight": int(p.get("weight") or 1),
-                        "base_url": str(p.get("base_url") or ""),
-                        "cooldown_remaining": float(p.get("cooldown_remaining") or 0.0),
-                        "last_reason": str(p.get("last_reason") or ""),
-                    })
-
-                return {
-                    "ok": True,
-                    "status": "healthy" if data.get("ok", True) else "degraded",
-                    "url": url,
-                    "latency_ms": latency_ms,
-                    "version": data.get("version") or "2.19.1",
-                    "is_repo_router": is_repo,
-                    "active_providers": data.get("active_providers", len([p for p in clean_providers if p["healthy"]])),
-                    "total_providers": data.get("total_providers", len(clean_providers)),
-                    "supported_modes": data.get("supported_modes", sorted(list({p["mode"] for p in clean_providers}))),
-                    "providers": clean_providers,
-                    "models": models_list or [data.get("model")] if data.get("model") else models_list,
-                    "error": None,
-                }
+            data = read_endpoint("/health", 3)
+            latency_ms = round((time.monotonic() - start) * 1000, 1)
         except urllib.error.HTTPError as exc:
-            latency_ms = round((time.monotonic() - start) * 1000.0, 1)
-            return {
-                "ok": False,
-                "status": "http_error",
-                "url": url,
-                "latency_ms": latency_ms,
-                "version": "unknown",
-                "is_repo_router": False,
-                "active_providers": 0,
-                "total_providers": 0,
-                "supported_modes": [],
-                "providers": [],
-                "models": [],
-                "error": f"HTTP {exc.code}: {exc.reason}",
-            }
-        except Exception as exc:
-            latency_ms = round((time.monotonic() - start) * 1000.0, 1)
-            return {
-                "ok": False,
-                "status": "unreachable",
-                "url": url,
-                "latency_ms": latency_ms,
-                "version": "unknown",
-                "is_repo_router": False,
-                "active_providers": 0,
-                "total_providers": 0,
-                "supported_modes": [],
-                "providers": [],
-                "models": [],
-                "error": tr("failed_connection", error=exc),
-            }
+            with exc:
+                return failed("http_error", False, True, "HTTP " + str(exc.code))
+        except GatewayError:
+            return failed("invalid_response", None, True, tr("unexpected"))
+        except (OSError, http.client.HTTPException):
+            return failed("unreachable", False, False, tr("offline"))
+        except (TypeError, ValueError):
+            return failed("invalid_configuration", None, None, tr("parameters"))
+
+        models = []
+        try:
+            values = read_endpoint("/v1/models", 2).get("data")
+            if isinstance(values, list):
+                models = list(dict.fromkeys(n for item in values if isinstance(item, dict) and (n := _name(item.get("id")))))
+        except urllib.error.HTTPError as exc:
+            exc.close()
+        except (GatewayError, OSError, http.client.HTTPException, ValueError):
+            pass
+
+        providers = data.get("providers")
+        observed = isinstance(providers, list) and all(isinstance(p, dict) for p in providers)
+        health_known = observed and all(type(p.get("healthy")) is bool for p in providers)
+        projected = []
+        for item in providers if observed else []:
+            projected.append({
+                "name": _name(item.get("name")) or tr("unnamed"), "mode": _name(item.get("mode")) or "unknown",
+                "healthy": item.get("healthy") if type(item.get("healthy")) is bool else None,
+                "weight": item.get("weight") if type(item.get("weight")) in (int, float) else None,
+                "cooldown_remaining": item.get("cooldown_remaining") if type(item.get("cooldown_remaining")) in (int, float) else None,
+            })
+
+        def count(key, default):
+            v = data.get(key, default)
+            return v if type(v) is int and v >= 0 else None
+
+        active = count("active_providers", sum(p["healthy"] for p in providers) if health_known else None)
+        total = count("total_providers", len(providers) if observed else None)
+        if active is not None and total is not None and active > total:
+            active = total = None
+        status = _name(data.get("status")).lower()
+        down = data.get("ok") is False or status in ("down", "unhealthy", "error", "offline")
+        ok = False if down else True if data.get("ok") is True or status in ("healthy", "ok", "up") else None
+        modes = data.get("supported_modes")
+        modes = [m for m in modes if _name(m)] if isinstance(modes, list) else sorted({p["mode"] for p in projected})
+        model = _name(data.get("model"))
+        return {
+            "ok": ok, "reachable": True, "status": "degraded" if down or status == "degraded" else "healthy" if ok else "reachable",
+            "url": url, "latency_ms": latency_ms, "version": _name(data.get("version")) or "unknown",
+            "is_repo_router": bool(data.get("version") in ("1.0.0", "2.19.1") or any(k in data for k in ("providers", "supported_modes", "active_providers", "total_providers"))),
+            "active_providers": active, "total_providers": total, "supported_modes": modes, "providers": projected,
+            "models": models or ([model] if model else []), "error": tr("reported_unhealthy") if down else None,
+        }
 
     def diagnose_all(self) -> dict[str, Any]:
         """Perform full diagnostic sweep of Gateway, Moodle device auth, and AI Router."""
@@ -223,41 +282,64 @@ class Gateway:
         except Exception:
             pass
 
-        devices = st.get("devices") or []
-        active_devs = len([d for d in devices if d.get("status") in ("active", "approved")])
-        pending_devs = len([d for d in devices if d.get("status") in ("pending", "waiting")])
-        revoked_devs = len([d for d in devices if d.get("status") in ("revoked", "banned")])
+        st = {**st, "model": _name(st.get("model"))} if isinstance(st, dict) else {}
+        devices = st.get("devices")
+        known = isinstance(devices, list) and all(isinstance(d, dict) and isinstance(d.get("status"), str) for d in devices)
+        total = len(devices) if known else None
+        def count(*states):
+            return sum(d["status"] in states for d in devices) if known else None
+        active_devs = count("active", "approved")
+        pending_devs = count("pending", "waiting")
+        revoked_devs = count("revoked", "banned")
 
         if st.get("providerBase"):
             import time
             start = time.monotonic()
-            live = self.models(True)
-            r_health = {"ok": live["ok"], "url": st["providerBase"], "models": live["models"],
+            try:
+                live = self.models(True)
+            except (GatewayError, ValueError, TypeError):
+                live = None
+            live = live if isinstance(live, dict) else {}
+            raw_models = live.get("models")
+            observed_models = isinstance(raw_models, list) and all(_name(m) for m in raw_models)
+            listed = raw_models if observed_models else []
+            reported = live.get("ok")
+            ok = reported if type(reported) is bool else None
+            if ok is True and not listed:
+                ok = None
+            r_health = {"ok": ok, "url": _endpoint(st["providerBase"]), "models": listed,
                         "latency_ms": round((time.monotonic() - start) * 1000), "is_repo_router": True,
-                        "active_providers": int(live["ok"]), "total_providers": 1}
+                        "active_providers": int(ok) if type(ok) is bool else None, "total_providers": 1,
+                        "status": "healthy" if ok is True else "unhealthy" if ok is False else "unknown",
+                        "error": tr("reported_unhealthy") if ok is False else None}
         else:
             r_health = self.router_health(st.get("upstream"))
 
+        online = r_health.get("ok") is True
+        active, size = r_health.get("active_providers"), r_health.get("total_providers")
+        measured = r_health.get("is_repo_router") is True and type(active) is int and type(size) is int and 0 <= active <= size
+        pool_ok = False if r_health.get("ok") is False else (active > 0 if online and measured else None)
+        pool_detail = tr("down") if r_health.get("ok") is False else (tr("pool", active=active, total=size) if online and measured else tr("unobserved"))
         checks: list[dict[str, Any]] = [
             {
                 "name": tr("gateway"),
-                "ok": gw_ping.get("ok", False),
-                "detail": tr("port", number=gw_ping.get("port", 8787), ms=gw_ping.get("latency_ms", 0)) if gw_ping.get("ok") else gw_ping.get("error", tr("offline")),
+                "ok": gw_ping.get("ok"),
+                "detail": (tr("port", number=gw_ping["port"], ms=gw_ping.get("latency_ms", 0)) if type(gw_ping.get("port")) is int else tr("roundtrip", ms=gw_ping.get("latency_ms", 0))) if gw_ping.get("ok") is True else ((gw_ping.get("error") or tr("offline")) if gw_ping.get("ok") is False else tr("health_unobserved", ms=gw_ping.get("latency_ms", 0))),
             },
             {
                 "name": tr("devices"),
-                "ok": True,
-                "detail": tr("counts", active=active_devs, pending=pending_devs, total=len(devices)),
+                "ok": True if known else None,
+                "detail": tr("counts", active=active_devs, pending=pending_devs, total=total) if known else tr("unobserved"),
             },
             {
                 "name": tr("router"),
-                "ok": r_health.get("ok", False),
-                "detail": f"{r_health.get('url')} ({r_health.get('latency_ms', 0)} ms)" if r_health.get("ok") else r_health.get("error", tr("offline")),
+                "ok": r_health.get("ok"),
+                "detail": f"{r_health.get('url')} ({r_health.get('latency_ms', 0)} ms)" if r_health.get("ok") is True else ((r_health.get("error") or tr("offline")) if r_health.get("ok") is False else tr("unobserved")),
             },
             {
                 "name": tr("providers"),
-                "ok": bool(r_health.get("active_providers", 0) > 0 or not r_health.get("is_repo_router")),
-                "detail": tr("pool", active=r_health.get("active_providers", 0), total=r_health.get("total_providers", 0)) if r_health.get("is_repo_router") else (tr("connected") if r_health.get("ok") else tr("down")),
+                "ok": pool_ok,
+                "detail": pool_detail,
             },
             {
                 "name": tr("model"),
@@ -266,9 +348,9 @@ class Gateway:
             },
         ]
 
-        if not gw_ping.get("ok") or not r_health.get("ok"):
+        if gw_ping.get("ok") is False or r_health.get("ok") is False:
             verdict = "CRITICAL"
-        elif any(not c["ok"] for c in checks) or (r_health.get("is_repo_router") and r_health.get("active_providers", 0) < r_health.get("total_providers", 0)):
+        elif any(c["ok"] is not True for c in checks) or (measured and active < size) or r_health.get("status") in ("degraded", "reachable"):
             verdict = "DEGRADED"
         else:
             verdict = "HEALTHY"
@@ -277,16 +359,18 @@ class Gateway:
             "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "verdict": verdict,
             "gateway": {
-                "ok": gw_ping.get("ok", False),
+                "ok": gw_ping.get("ok"),
+                "reachable": gw_ping.get("reachable"),
+                "status": gw_ping.get("status"),
                 "latency_ms": gw_ping.get("latency_ms", 0),
-                "port": gw_ping.get("port", 8787),
-                "version": gw_ping.get("version", "2.19.1"),
-                "public_url": st.get("publicUrl") or gw_ping.get("public_url") or "",
-                "devices_total": len(devices),
+                "port": gw_ping.get("port"),
+                "version": gw_ping.get("version", "unknown"),
+                "public_url": _endpoint(st.get("publicUrl")) or gw_ping.get("public_url") or "",
+                "devices_total": total,
                 "devices_active": active_devs,
                 "devices_pending": pending_devs,
                 "devices_revoked": revoked_devs,
-                "quota": st.get("quota") or gw_ping.get("quota") or 0,
+                "quota": st.get("quota") if type(st.get("quota")) is int and st["quota"] >= 0 else gw_ping.get("quota"),
                 "model": st.get("model") or gw_ping.get("model") or "",
                 "error": gw_ping.get("error"),
             },

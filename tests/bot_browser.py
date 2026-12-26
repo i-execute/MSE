@@ -12,7 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 
 
 WEB = Path(__file__).resolve().parents[1] / "Server" / "bot" / "web"
-BASE = "https://example.net"
+BASE = "https://127.0.0.1:18443"
 PREFIX = "/miniapp/"
 ENTRY = BASE + PREFIX + "index.html"
 PROVIDER = "https://example.org/v1"
@@ -59,7 +59,7 @@ def make_state():
         "accessPolicyVersion": 2, "accessGeneration": 7,
         "log": [{"text": "Access request received", "at": "2026-01-05T10:00:00Z"},
                 {"text": "Provider unavailable", "level": "error", "at": "2026-01-05T12:00:00Z"}],
-        "version": "2.19.1", "publicUrl": "https://example.org",
+        "version": "1.0.0", "publicUrl": "https://example.org",
     }
 
 
@@ -219,7 +219,9 @@ class Fixture:
         elif action == "service":
             assert args["id"] in self.services and args["value"] in {"start", "stop", "restart"}
             return {"queued": True}
-        elif action not in {"models", "config", "update", "tunnel"}:
+        elif action=="update":return {"queued":True}
+        elif action=="config":return {"saved":True}
+        elif action not in {"models", "tunnel"}:
             raise AssertionError("Unexpected action: " + action)
         if action in {"approve", "revoke", "disassociate", "temporary", "revokeAll", "allow", "disallow"}:
             self.state["accessGeneration"] += 1
@@ -258,19 +260,507 @@ def tab(page, name):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
-def modal(page):
-    return page.locator("dialog[open]").last
+def task_page(page):
+    return page.locator("main > .task-page")
 
 
 def close(page):
     page.keyboard.press("Escape")
-    expect(page.locator("dialog[open]")).to_have_count(0)
+    expect(page.locator("main > .task-page")).to_have_count(0)
 
 
 def clean(page):
     assert not page.locator("main sample").count()
     assert TEST_VALUE not in page.locator("body").inner_text()
     assert page.evaluate("localStorage.length + sessionStorage.length") == 0
+
+
+def core_identity(browser):
+    f = Fixture()
+    f.hold["session"] = True
+    with case(browser, f, width=320, height=568) as (page, _):
+        gate = page.locator("#gate")
+        image = gate.get_by_role("img", name="MSE")
+        expect(gate).to_have_attribute("data-busy", "true")
+        expect(gate.get_by_role("status")).to_contain_text("Checking access")
+        assert gate.get_by_role("status").evaluate("el => !el.closest('[aria-busy=true]')")
+        expect(page.locator("#appbar")).to_be_hidden()
+        page.emulate_media(reduced_motion="no-preference")
+        page.wait_for_function("document.querySelector('#gate img')?.currentSrc.endsWith('/core.svg')")
+        page.emulate_media(reduced_motion="reduce")
+        page.wait_for_function("document.querySelector('#gate img')?.currentSrc.endsWith('/core-static.svg')")
+        assert image.evaluate("el => el.decode().then(() => el.naturalWidth > 0)")
+        f.held["session"].fulfill(json={"token": SESSION})
+        expect(page.locator("main h1")).to_have_text("Overview")
+        expect(gate.locator("img")).to_have_count(0)
+        expect(page.locator("#appbar").get_by_role("img", name="MSE")).to_have_attribute("src", "core-static.svg")
+        expect(page.locator("link[rel=icon]")).to_have_attribute("href", "favicon.ico")
+        tab(page, "System")
+        btn(page, "About").click()
+        expect(page.locator(".about-mark")).to_have_attribute("src", "core-static.svg")
+        expect(page.locator("#appbar .brand-mark")).to_be_hidden()
+        expect(page.locator(".appbar-title")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    class MissingMotion(Fixture):
+        def route(self, request):
+            if urlsplit(request.request.url).path.endswith("/core.svg"):
+                return request.fulfill(status=404, body="")
+            return super().route(request)
+    f = MissingMotion()
+    f.hold["session"] = True
+    f.expected_console = True
+    with case(browser, f) as (page, _):
+        page.emulate_media(reduced_motion="no-preference")
+        page.wait_for_function("document.querySelector('#gate img')?.currentSrc.endsWith('/core-static.svg') && !document.querySelector('#gate source')")
+        assert page.locator("#gate img").evaluate("el => el.decode().then(() => el.naturalWidth > 0)")
+        f.held["session"].fulfill(json={"token": SESSION})
+        expect(page.locator("main h1")).to_have_text("Overview")
+    f = Fixture()
+    f.sdk = False
+    with case(browser, f) as (page, _):
+        expect(page.locator("#gate")).to_contain_text("Telegram")
+        expect(page.locator("#gate source")).to_have_count(0)
+        expect(page.locator("#appbar")).to_be_hidden()
+        expect(page.locator("#gate img")).to_have_attribute("src", "core-static.svg")
+        assert not f.calls
+
+
+def section_loading(browser):
+    f = Fixture()
+    with case(browser, f) as (page, _):
+        expect(page.locator("main h1")).to_have_text("Overview")
+        f.hold["system"] = True
+        page.locator("nav [data-page=system]").click()
+        status = page.locator("#page-status[role=status]")
+        expect(status).to_contain_text("Loading")
+        page.emulate_media(reduced_motion="no-preference")
+        page.wait_for_function("document.querySelector('.loading-mark')?.currentSrc.endsWith('/core.svg')")
+        assert status.evaluate("el => !el.closest('[aria-busy=true]')")
+        expect(page.locator(".loading-line img")).to_have_attribute("alt", "")
+        page.emulate_media(reduced_motion="reduce")
+        page.wait_for_function("document.querySelector('.loading-mark')?.currentSrc.endsWith('/core-static.svg')")
+        del f.hold["system"]
+        f.held["system"].fulfill(json=f.respond("system", {}))
+        expect(page.locator("main h1")).to_have_text("System")
+        expect(page.locator(".loading-mark")).to_have_count(0)
+        btn(page, "Diagnostics").click()
+        f.hold["diagnostics"] = True
+        btn(page, "Run diagnostics").click()
+        expect(page.locator(".diagnostic-loading [role=status]")).to_be_visible()
+        expect(page.locator(".diagnostic-loading img")).to_have_attribute("src", "core-static.svg")
+        f.expected_console = True
+        del f.hold["diagnostics"]
+        f.held["diagnostics"].fulfill(status=502, json={"error":"Fixture unavailable"})
+        expect(page.locator(".diagnostic-loading")).to_have_count(0)
+        expect(page.get_by_role("heading",name="Degraded")).to_be_visible()
+        expect(page.locator("main")).to_contain_text("The dashboard is unavailable.")
+        expect(page.locator(".loading-mark")).to_have_count(0)
+
+
+def live_waits(browser):
+    f = Fixture()
+    with case(browser, f, width=320, height=568) as (page, _):
+        expect(page.locator("main h1")).to_have_text("Overview")
+        expect(page.locator(".brand-slot[data-core-wait] .brand-mark")).to_be_visible()
+        f.sockets[-1].send(json.dumps(f.state))
+        expect(page.locator(".wait-art")).to_have_count(0)
+        page.emulate_media(reduced_motion="no-preference")
+        page.wait_for_function("document.querySelector('.brand-slot .brand-mark')?.currentSrc.endsWith('/core-idle.svg')")
+        page.context.set_offline(True)
+        expect(page.locator("#connection")).to_have_attribute("data-state","offline")
+        expect(page.locator(".wait-mark")).to_have_count(0)
+        page.context.set_offline(False)
+        expect(page.locator(".brand-slot[data-core-wait] .brand-mark")).to_be_visible()
+        f.sockets[-1].send(json.dumps(f.state))
+        expect(page.locator(".wait-art")).to_have_count(0)
+        f.hold["state"] = True
+        page.locator("#refresh").click()
+        expect(page.locator("#refresh .wait-mark")).to_be_visible()
+        expect(page.locator(".wait-art,.loading-mark")).to_have_count(1)
+        f.expected_console = True
+        del f.hold["state"]
+        f.held["state"].fulfill(status=502,json={"error":"Fixture unavailable"})
+        expect(page.locator("#sync-notice")).to_be_visible()
+        expect(page.locator(".wait-art")).to_have_count(0)
+        tab(page, "Gateway")
+        f.hold["test"] = True
+        btn(page, "Test model").click()
+        expect(btn(page,"Test model").locator(".wait-mark")).to_be_visible()
+        page.emulate_media(reduced_motion="reduce")
+        page.wait_for_function("document.querySelector('.wait-mark')?.currentSrc.endsWith('/core-static.svg')")
+        del f.hold["test"]
+        f.held["test"].fulfill(json=f.respond("test", {}))
+        expect(page.locator(".wait-art")).to_have_count(0)
+        expect(task_page(page)).to_be_visible()
+        close(page)
+        btn(page, "Replace connection").click()
+        dialog=task_page(page)
+        dialog.locator("input[name=base]").fill(PROVIDER)
+        dialog.locator("input[name=key]").fill(TEST_VALUE)
+        f.hold["previewProvider"]=True
+        btn(dialog,"Check connection").click()
+        expect(dialog.locator("[data-core-wait] .wait-mark")).to_be_visible()
+        expect(page.locator(".wait-art,.loading-mark")).to_have_count(1)
+        del f.hold["previewProvider"]
+        f.held["previewProvider"].fulfill(json=f.respond("previewProvider",{"base":PROVIDER,"key":TEST_VALUE}))
+        expect(btn(task_page(page),"candidate-two")).to_be_visible()
+        expect(page.locator(".wait-art")).to_have_count(0)
+    f = Fixture()
+    f.sdk = False
+    with case(browser,f) as (page,_):
+        expect(page.locator("#gate")).to_contain_text("Telegram")
+        assert page.evaluate("performance.getEntriesByType('resource').every(e => !e.name.endsWith('/core.svg'))")
+
+
+def restart_wait(browser):
+    with case(browser) as (page, f):
+        expect(page.locator("main h1")).to_have_text("Overview")
+        f.sockets[-1].send(json.dumps(f.state))
+        expect(page.locator("#connection")).to_have_attribute("data-state","connected")
+        tab(page,"System")
+        btn(page,"Services").click()
+        row=page.locator("article").filter(has_text="mse-bot")
+        btn(row,"Restart").click()
+        expect(task_page(page).get_by_role("heading")).to_have_text("Restart mse-bot?")
+        expect(task_page(page).get_by_role("button",name="Cancel")).to_be_focused()
+        page.wait_for_timeout(170)
+        assert not f.count("service") and page.locator(".wait-art,.loading-mark").count()==0
+        assert not row.count() and task_page(page).get_attribute("aria-busy") is None
+        f.hold["service"]=True
+        btn(task_page(page),"Restart").click()
+        expect(btn(row,"Restart").locator(".wait-mark")).to_be_visible()
+        assert page.locator(".wait-art,.loading-mark").count()==1
+        del f.hold["service"]
+        f.held["service"].fulfill(json={"queued":True})
+        expect(page.locator("#feedback-live")).to_contain_text("Command queued")
+        expect(page.locator(".wait-art")).to_have_count(0)
+        assert ("service",{"id":"mse-bot","value":"restart"}) in f.calls
+
+
+class TelemetryFixture(Fixture):
+    def __init__(self):
+        super().__init__()
+        self.state["requestTelemetryVersion"] = 1
+        self.can_send = True
+        self.seed = datetime(2026, 12, 23, 16, 40, tzinfo=timezone.utc)
+        self.records = []
+        ages = [h for h,n in enumerate([3,7,4,1,0,0,2,0,0,5,3,1,0,0,0,4,3,0,0,2,4]) for _ in range(n)]
+        for i,age in enumerate(ages):
+            stamp = (self.seed - timedelta(hours=age)).replace(minute=35-i%7*4)
+            self.records.append({"id": f"{i+1:024x}", "at": stamp.isoformat(timespec="milliseconds").replace("+00:00","Z"),
+                "type": ["chat", "agent", "dump"][i % 3], "status": [200, 202, None, 429, 200][i % 5],
+                "durationMs": [218, 1640, None, 37, 514][i % 5], "sizeBytes": [1387, 24098, 0, None, 529][i % 5],
+                "peerIp": ["192.0.2.10", "2001:db8:14::42", None][i % 3],
+                "outcome": "interrupted" if i % 5 == 2 else "finished", "body": "RAW-FIXTURE-DO-NOT-DISPLAY",
+                "dumpId": "PRIVATE-ID-NOT-FOR-EXPORT"})
+        response=self.respond("requests",{"limit":"1"})
+        self.state["requestActivitySummary"]={**response["summary"],"coverage":response["coverage"]}
+    def respond(self, action, args):
+        if action == "requests":
+            assert set(args) <= {"cursor", "limit"} and 1 <= int(args["limit"]) <= 100
+            start = int(args["cursor"],16) if args.get("cursor") else 0
+            end = start + int(args["limit"])
+            origin = self.seed.replace(minute=0) - timedelta(hours=23)
+            buckets = []
+            for n in range(24):
+                at = origin + timedelta(hours=n)
+                count = sum(at <= datetime.fromisoformat(r["at"]) < at + timedelta(hours=1) for r in self.records)
+                buckets.append({"start": at.isoformat(timespec="milliseconds").replace("+00:00","Z"), "count": count})
+            return {"records": self.records[start:end], "nextCursor":self.records[end-1]["id"] if end<len(self.records) else None,
+                    "coverage":{"maxRecords":500,"retentionHours":24,"scope":"observed-since-update","ipSource":"socket-peer"},
+                    "summary":{"observedSince":(self.seed-timedelta(hours=21)).isoformat(timespec="milliseconds").replace("+00:00","Z") if self.records else None,
+                               "buckets":buckets,"truncated":False,"kindCounts":{k:sum(r["type"]==k for r in self.records) for k in ("chat","agent","dump")}}, "canSendLogs":self.can_send}
+        if action == "sendLogs":
+            assert args == {}
+            return {"ok":True,"count":len(self.records)}
+        return super().respond(action,args)
+
+
+def request_metadata(browser):
+    f = TelemetryFixture()
+    with case(browser,f,width=320,height=568) as (page,_):
+        expect(page.locator("main h1")).to_have_text("Overview")
+        expect(page.locator(".overview-timeline .request-fill").first).to_be_visible()
+        assert not f.count("requests")
+        expect(page.locator(".request-legend")).to_contain_text("chat")
+        f.sockets[-1].send(json.dumps(f.state))
+        btn(page,"View request metadata").click()
+        rows=page.locator(".request-row")
+        expect(rows).to_have_count(25)
+        expect(rows.first).to_contain_text("192.0.2.10")
+        expect(rows.nth(1)).to_contain_text("2001:db8:14::42")
+        expect(rows.nth(2)).to_contain_text("No HTTP status")
+        assert "RAW-FIXTURE" not in page.locator("main").inner_text() and "PRIVATE-ID" not in page.locator("main").inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.get_by_text("Hourly breakdown",exact=True).click()
+        page.get_by_text("Values for observed hours (UTC)",exact=True).click()
+        expect(page.locator(".hourly-values li").first).to_be_visible()
+        page.get_by_text("Hourly breakdown",exact=True).click()
+        btn(page,"Older").click()
+        expect(rows).to_have_count(14)
+        expect(rows.first).to_be_focused()
+        assert 0<=rows.first.bounding_box()["y"]<150
+        expect(btn(page,"Older")).to_be_disabled()
+        btn(page,"Newer").click()
+        expect(rows).to_have_count(25)
+        expect(rows.first).to_be_focused()
+        assert 0<=rows.first.bounding_box()["y"]<150
+        search=page.get_by_role("searchbox",name="Search loaded requests")
+        search.fill("2001:db8")
+        expect(rows).to_have_count(13)
+        search.fill("nomatch")
+        expect(rows).to_have_count(0)
+        search.fill("")
+        send=btn(page,"Send logs to bot")
+        send.click()
+        expect(task_page(page)).to_contain_text("IPv4 /24, IPv6 /48")
+        assert not page.locator(".ledger-head .btn").count() and task_page(page).get_attribute("aria-busy") is None
+        assert f.count("sendLogs")==0
+        btn(task_page(page),"Cancel").click()
+        assert f.count("sendLogs")==0
+        send.click();f.hold["sendLogs"]=True
+        btn(task_page(page),"Send logs to bot").click()
+        pending=btn(page,"Sending logs…");expect(pending).to_be_disabled();expect(pending).to_have_attribute("aria-busy","true")
+        expect(pending.locator(".wait-mark")).to_be_visible()
+        assert f.calls[-1]==("sendLogs",{})
+        del f.hold["sendLogs"];f.held["sendLogs"].fulfill(json={"ok":True,"count":39})
+        expect(page.locator(".requests-view")).to_contain_text("39 records sent")
+        expect(send).to_be_enabled();expect(pending).to_have_count(0);expect(send.locator(".wait-mark")).to_have_count(0)
+        for invalid in ({"queued":True},{"ok":True},{"ok":True,"count":-1},{"ok":True,"count":101},{"ok":True,"count":"20"}):
+            f.responses["sendLogs"]=invalid
+            send.click();btn(task_page(page),"Send logs to bot").click()
+            expect(page.locator(".requests-view")).to_contain_text("Delivery was not confirmed")
+        f.expected_console=True;f.failures["sendLogs"]=(503,"upstream unavailable")
+        send.click();btn(task_page(page),"Send logs to bot").click()
+        expect(page.locator(".requests-view")).to_contain_text("Delivery was not confirmed")
+        del f.failures["sendLogs"]
+        for status, marker, message in ((429,'not_attempted','No new report was sent'),(502,'not_attempted','The export is unavailable'),(503,'not_attempted','The export is unavailable'),(502,'rejected','Telegram rejected the report'),(504,'rejected','Delivery was not confirmed'),(400,'not_attempted','Delivery was not confirmed'),(503,'rejected','Delivery was not confirmed')):
+            send.click();f.hold['sendLogs']=True
+            with page.expect_request(lambda r:r.url.endswith('/api/sendLogs')):btn(task_page(page),'Send logs to bot').click()
+            del f.hold['sendLogs'];f.held.pop('sendLogs').fulfill(status=status,json={'delivery':marker})
+            expect(page.locator('.requests-view')).to_contain_text(message)
+        f.sockets[-1].send(json.dumps({"gatewayOffline":True}))
+        expect(page.locator(".requests-view")).to_contain_text("not available")
+        expect(rows).to_have_count(0)
+        expect(send).to_have_count(0)
+        clean(page)
+
+
+def request_compat(browser):
+    with case(browser) as (p,f):
+        tab(p,"Activity");btn(p,"Requests").click()
+        expect(p.locator(".requests-view")).to_contain_text("not available")
+        assert not f.count("requests") and not f.count("sendLogs")
+    f=TelemetryFixture();f.records=[];f.can_send=False
+    with case(browser,f) as (p,_):
+        tab(p,"Activity");btn(p,"Requests").click()
+        expect(p.locator(".requests-view")).to_contain_text("No request metadata has been recorded")
+        expect(p.locator(".request-bars")).to_have_count(0)
+        expect(btn(p,"Send logs to bot")).not_to_be_visible()
+
+
+class SearchFixture(TelemetryFixture):
+    def __init__(self):
+        super().__init__()
+        self.state["requestTelemetrySearchVersion"]=1
+        self.records[-1]["peerIp"]="2001:db8:4444::a"
+    def respond(self,action,args):
+        if action!="requests":return super().respond(action,args)
+        result=super().respond("requests",{"limit":"100"})
+        q=args.get("q","").casefold()
+        assert len(q)<=64 and set(args)<={"cursor","q","limit"}
+        fields=("at","type","status","durationMs","sizeBytes","peerIp","outcome","id","dumpId")
+        rows=[r for r in result["records"] if any(q in str(r.get(k) or "").casefold() for k in fields)]
+        ids=[r["id"] for r in rows];cursor=args.get("cursor","");result["cursorExpired"]=bool(cursor and cursor not in ids)
+        start=ids.index(cursor)+1 if cursor in ids else 0
+        result["records"]=[] if result["cursorExpired"] else rows[start:start+int(args["limit"])]
+        result["matchCount"]=len(rows)
+        result["nextCursor"]=result["records"][-1]["id"] if result["records"] and start+len(result["records"])<len(rows) else None
+        return result
+
+
+def retained_search(browser):
+    f=SearchFixture()
+    with case(browser,f) as (p,_):
+        expect(p.locator("main h1")).to_have_text("Overview")
+        assert not f.count("requests")
+        ui=p.locator("main");btn(p,"View request metadata").click()
+        rows=ui.locator(".request-row");expect(rows).to_have_count(25)
+        expect(ui.locator(".request-pager")).to_contain_text("1 to 25 of 39 retained matches")
+        search=ui.get_by_role("searchbox",name="Search retained requests")
+        search.fill("2001:db8:");search.fill("2001:db8:4444")
+        expect(rows).to_have_count(1)
+        expect(rows.first).to_contain_text("2001:db8:4444::a")
+        assert f.calls[-1]==("requests",{"limit":"25","q":"2001:db8:4444"})
+        assert not any(args.get("q")=="2001:db8:" for _,args in f.calls)
+        search.fill("RAW-FIXTURE");expect(ui).to_contain_text("0 retained matches")
+        search.fill("");expect(rows).to_have_count(25);expect(search).to_be_focused()
+        f.hold["requests"]=True;search.fill("agent")
+        expect(ui.locator(".loading-mark")).to_be_visible()
+        first=f.held["requests"];del f.hold["requests"]
+        search.fill("chat");expect(rows).to_have_count(13)
+        first.fulfill(json=f.respond("requests",{"limit":"25","q":"agent"}))
+        p.wait_for_timeout(120)
+        assert all(el.inner_text().casefold()=="chat" for el in rows.locator(".request-kind").all())
+        search.fill("");expect(rows).to_have_count(25)
+        f.responses["requests"]={"records":[],"nextCursor":None,"cursorExpired":True,"matchCount":39}
+        btn(p,"Older").click();expect(ui).to_contain_text("rolled off")
+        expect(rows).to_have_count(25);expect(btn(p,"Older")).to_be_disabled()
+        assert not f.count("sendLogs")
+
+
+def quiet_feedback(browser):
+    with case(browser,width=320,height=568) as(p,f):
+        expect(p.locator("main h1")).to_have_text("Overview")
+        f.sockets[-1].send(json.dumps(f.state))
+        assert not p.locator("#toasts,.toast,.toast-region").count()
+        p.emulate_media(reduced_motion="reduce")
+        p.evaluate("""() => {window.__fixtureCopy={fail:false,writes:0};Object.defineProperty(navigator,'clipboard',{configurable:true,value:{async writeText(){if(window.__fixtureCopy.fail)throw Error('fixture');window.__fixtureCopy.writes++}}})}""")
+        live=p.locator("#feedback-live")
+        tab(p,"Activity");p.get_by_role("button",name=re.compile("Provider unavailable")).click()
+        d=task_page(p);d.get_by_text("View raw data",exact=True).click()
+        copy=btn(d,"Copy");copy.click()
+        expect(copy).to_have_attribute("data-feedback-kind","check")
+        expect(live).to_have_text("Copied")
+        assert p.evaluate("window.__fixtureCopy.writes")==1
+        assert live.bounding_box()["height"]<=1 and not d.locator(".action-feedback").count()
+        assert copy.evaluate("e=>getComputedStyle(e).animationName")=="none"
+        p.evaluate("window.__fixtureCopy.fail=true");copy.click()
+        issue=d.locator(".action-feedback[role=alert]")
+        expect(issue).to_contain_text("Could not copy")
+        assert issue.locator("xpath=preceding-sibling::*[1]").evaluate("e=>e.textContent").strip()=="Copy"
+        assert issue.evaluate("e=>getComputedStyle(e).position") not in {"fixed","absolute"}
+        close(p);tab(p,"Access")
+        p.get_by_role("button",name=re.compile("Studio <sample>")).click()
+        idcopy=btn(p,"Copy ID");p.evaluate("window.__fixtureCopy.fail=false");idcopy.click()
+        expect(idcopy).to_have_attribute("data-feedback-kind","check")
+        expect(live).to_have_text("ID copied")
+        p.evaluate("window.__fixtureCopy.fail=true");idcopy.click()
+        expect(p.locator(".action-feedback[role=alert]")).to_contain_text("Could not copy")
+        tab(p,"System");btn(p,"Services").click()
+        panel=p.locator("article").filter(has_text="mse-bot");restart=btn(panel,"Restart")
+        restart.click();expect(task_page(p)).to_be_visible()
+        assert not f.count("service") and not overlay_feedback(p)
+        btn(task_page(p),"Restart").click()
+        expect(panel.locator(".action-feedback")).to_contain_text("Command queued")
+        expect(live).to_contain_text("Command queued")
+        assert panel.locator(".action-feedback").evaluate("e=>getComputedStyle(e).position") not in {"fixed","absolute"}
+        tab(p,"Overview");expect(p.locator(".action-feedback")).to_have_count(0)
+        expect(live).to_have_text("")
+        p.locator("#refresh").click();expect(live).to_have_text("Status refreshed")
+        expect(p.locator("#refresh")).to_have_attribute("data-feedback-kind","check")
+        assert not overlay_feedback(p) and p.evaluate("document.documentElement.scrollWidth<=innerWidth")
+
+
+def overlay_feedback(page):
+    return page.locator("#toasts,.toast-region,.toast").count()
+
+
+def scoped_waits(browser):
+    with case(browser) as (page, f):
+        expect(page.locator("main h1")).to_have_text("Overview")
+        f.sockets[-1].send(json.dumps(f.state))
+        expect(page.locator("#connection")).to_have_attribute("data-state","connected")
+        tab(page,"Access")
+        page.get_by_role("button",name=re.compile("Account permissions")).click()
+        page.get_by_role("button",name=re.compile("Saved Moodle IDs")).click()
+        btn(page,"Save Moodle ID").click()
+        dialog=task_page(page)
+        dialog.locator("input[name=id]").fill("23456")
+        dialog.locator("input[name=name]").fill("Fixture learner")
+        btn(dialog,"Save Moodle ID").click()
+        expect(task_page(page)).to_contain_text("23456")
+        page.wait_for_timeout(170)
+        assert not f.count("allow") and page.locator(".wait-art").count()==0
+        f.hold["allow"]=True
+        btn(task_page(page),"Save Moodle ID").click()
+        expect(task_page(page).locator(".wait-mark")).to_be_visible()
+        assert page.locator(".wait-art,.loading-mark").count()==1
+        del f.hold["allow"]
+        f.expected_console=True
+        f.held["allow"].fulfill(status=409,json={"error":"State changed"})
+        expect(page.locator(".wait-art")).to_have_count(0)
+        assert not f.state["allow"]
+    with case(browser) as (page, f):
+        expect(page.locator("main h1")).to_have_text("Overview")
+        f.sockets[-1].send(json.dumps(f.state))
+        expect(page.locator("#connection")).to_have_attribute("data-state","connected")
+        tab(page,"Activity")
+        btn(page,"Dumps").click()
+        item=page.locator(".record-row").first
+        expect(item).to_be_visible()
+        f.hold["dump"]=True
+        item.click()
+        expect(item.locator(".wait-mark")).to_be_visible()
+        expect(item).to_have_attribute("aria-busy","true")
+        assert page.locator(".wait-art,.loading-mark").count()==1
+        del f.hold["dump"]
+        f.expected_console=True
+        f.held["dump"].fulfill(status=502,json={"error":"Fixture unavailable"})
+        expect(page.locator(".wait-art")).to_have_count(0)
+        expect(item).to_be_enabled()
+        assert not item.get_attribute("aria-busy")
+
+
+def long_directory_rows(browser):
+    f = Fixture()
+    title = "الجهاز " + "имя_устройства_" * 14
+    f.state["devices"][0]["deviceName"] = title
+    f.state["devices"][0]["accounts"][0]["name"] = "وصف " + "Описание " * 22
+    with case(browser, f, width=320, height=568) as (page, _):
+        expect(page.locator("main h1")).to_have_text("Overview")
+        page.evaluate("document.documentElement.style.fontSize='200%'")
+        tab(page, "Access")
+        row = page.locator(".section > .list button.list-row").filter(has_text=title)
+        expect(row).to_have_count(1)
+        assert row.bounding_box()["height"] < 340
+        expect(row.locator(".row-title")).to_have_attribute("dir", "auto")
+        row.click()
+        expect(page.locator("main")).to_contain_text(title)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
+
+
+def adaptive_shell(browser):
+    with case(browser, width=1440, height=900) as (page, _):
+        expect(page.locator("main h1")).to_have_text("Overview")
+        nav, screen = page.locator("nav").bounding_box(), page.locator("main").bounding_box()
+        assert nav["x"] + nav["width"] <= screen["x"] and nav["height"] > nav["width"]
+        page.set_viewport_size({"width":390, "height":844})
+        nav = page.locator("nav").bounding_box()
+        assert nav["y"] + nav["height"] >= 842 and nav["width"] > nav["height"]
+        tab(page, "Activity")
+        field = page.get_by_role("searchbox", name="Search activity")
+        field.fill("Provider")
+        field.focus()
+        page.evaluate("""() => {
+          Object.defineProperty(visualViewport,'height',{configurable:true,get:()=>460})
+          visualViewport.dispatchEvent(new Event('resize'))
+        }""")
+        expect(page.locator("html")).to_have_attribute("data-keyboard-open", "")
+        expect(page.locator("nav")).to_be_hidden()
+        expect(field).to_be_focused()
+        expect(field).to_have_value("Provider")
+        page.evaluate("""() => {
+          delete visualViewport.height
+          visualViewport.dispatchEvent(new Event('resize'))
+        }""")
+        expect(page.locator("nav")).to_be_visible()
+        expect(field).to_have_value("Provider")
+        page.set_viewport_size({"width":320,"height":568})
+        page.evaluate("document.documentElement.style.fontSize='200%'")
+        expect(page.locator("nav")).to_be_visible()
+        assert page.evaluate("""() => [...document.querySelectorAll('nav .tab-label')].every(el => {
+          const range=document.createRange();range.selectNodeContents(el)
+          return range.getClientRects().length===1
+        })""")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
+    f = Fixture()
+    f.sdk = False
+    with case(browser, f, width=320, height=568) as (page, _):
+        expect(page.locator("#gate")).to_contain_text("Telegram")
+        mark = page.locator(".gate-mark").bounding_box()
+        assert abs(mark["x"] + mark["width"] / 2 - 160) < 2
+        assert page.evaluate("document.documentElement.scrollHeight <= innerHeight+1")
 
 
 def navigation(browser):
@@ -290,7 +780,7 @@ def gateway(browser):
     with case(browser) as (page, f):
         tab(page, "Gateway")
         btn(page, "Change model").click()
-        dialog = modal(page)
+        dialog = task_page(page)
         search = dialog.get_by_role("searchbox")
         search.fill("not-a-model")
         expect(dialog.get_by_text("No results", exact=True)).to_be_visible()
@@ -312,7 +802,7 @@ def gateway(browser):
         expect(page.locator("main")).to_contain_text("studio-003")
         assert f.count("model") == 1
         btn(page, "Replace connection").click()
-        dialog = modal(page)
+        dialog = task_page(page)
         dialog.locator("input[name=base]").fill(PROVIDER)
         key = dialog.locator("input[name=key]")
         key.fill(TEST_VALUE)
@@ -326,7 +816,7 @@ def gateway(browser):
         clean(page)
         btn(dialog, "candidate-two").click()
         btn(dialog, "Save connection").click()
-        btn(modal(page), "Save connection").click()
+        btn(task_page(page), "Save connection").click()
         expect(page.locator("main")).to_contain_text("candidate-two")
         assert f.count("applyProvider") == 1
         clean(page)
@@ -339,7 +829,7 @@ def gateway(browser):
             assert f.state[action] == int(value)
             expect(form).to_contain_text(label)
         btn(page, "Test model").click()
-        expect(modal(page)).to_contain_text("Check complete")
+        expect(task_page(page)).to_contain_text("Check complete")
         close(page)
         btn(page, "Refresh models").click()
         assert f.count("models") == 1
@@ -358,13 +848,13 @@ def activity(browser):
         event = page.get_by_role("button", name=re.compile("Provider unavailable"))
         expect(event).to_have_count(1)
         event.click()
-        expect(modal(page)).to_contain_text("Event details")
-        modal(page).get_by_text("View raw data", exact=True).click()
-        expect(modal(page).locator("pre")).to_contain_text("2026-01-05")
+        expect(task_page(page)).to_contain_text("Event details")
+        task_page(page).get_by_text("View raw data", exact=True).click()
+        expect(task_page(page).locator("pre")).to_contain_text("2026-01-05")
         close(page)
         btn(page, "Dumps").click()
         page.get_by_role("button", name=re.compile("Fixture record")).click()
-        dialog = modal(page)
+        dialog = task_page(page)
         dialog.get_by_text("View raw data", exact=True).click()
         expect(dialog.locator("pre")).to_contain_text("[redacted]")
         expect(dialog.locator("pre")).not_to_contain_text(TEST_VALUE)
@@ -400,7 +890,7 @@ def overview_and_access(browser):
         page.get_by_role("button", name=re.compile("Studio <sample>")).click()
         expect(page.locator("main")).to_contain_text("fixture-active")
         btn(page, "Revoke all device access").click()
-        btn(modal(page), "Cancel").click()
+        btn(task_page(page), "Cancel").click()
         assert f.count("revoke") == 0
         page.evaluate("window.fixtureSdk.back()")
         expect(page.get_by_role("searchbox")).to_have_value("Studio <sample>")
@@ -409,7 +899,7 @@ def overview_and_access(browser):
         page.get_by_role("button", name=re.compile("Test User")).click()
         btn(page, "Approve account").click()
         with page.expect_response(lambda r: r.url.endswith("/api/approve")):
-            btn(modal(page), "Approve account").click()
+            btn(task_page(page), "Approve account").click()
         assert ("approve", {"generation": "7", "id": "12345", "device": "fixture-pending", "site": "https://example.edu"}) in f.calls
         tab(page, "Overview")
         expect(page.locator(".hero-value")).to_have_text("58")
@@ -430,10 +920,10 @@ def system(browser):
         panel = page.locator("article").filter(has_text="mse-bot")
         btn(panel, "Stop").focus()
         btn(panel, "Stop").press("Enter")
-        expect(modal(page).get_by_role("heading")).to_have_text("Stop mse-bot?")
-        expect(modal(page)).to_contain_text("The Telegram bot will stop responding")
-        expect(btn(modal(page), "Cancel")).to_be_focused()
-        btn(modal(page), "Cancel").click()
+        expect(task_page(page).get_by_role("heading")).to_have_text("Stop mse-bot?")
+        expect(task_page(page)).to_contain_text("The Telegram bot will stop responding")
+        expect(btn(task_page(page), "Cancel")).to_be_focused()
+        btn(task_page(page), "Cancel").click()
         expect(btn(panel, "Stop")).to_be_focused()
         assert not f.count("service")
         page.evaluate("window.fixtureSdk.back()")
@@ -446,27 +936,27 @@ def system(browser):
         page.evaluate("window.fixtureSdk.back()")
         btn(page, "Credentials").click()
         page.get_by_role("button", name=re.compile("Bot token")).click()
-        field = modal(page).locator("input[type=password]")
+        field = task_page(page).locator("input[type=password]")
         expect(field).to_have_value("")
         field.fill(TEST_VALUE)
-        btn(modal(page), "Replace").click()
-        btn(modal(page), "Cancel").click()
+        btn(task_page(page), "Replace").click()
+        btn(task_page(page), "Cancel").click()
         page.keyboard.press("Escape")
-        btn(modal(page), "Discard").click()
-        expect(page.locator("dialog[open]")).to_have_count(0)
+        btn(task_page(page), "Discard").click()
+        expect(page.locator("main > .task-page")).to_have_count(0)
         assert f.count("config") == 1
         clean(page)
         page.evaluate("window.fixtureSdk.back()")
         btn(page, "Maintenance").click()
         btn(page, "Update MSE").click()
-        btn(modal(page), "Cancel").click()
+        btn(task_page(page), "Cancel").click()
         assert not f.count("update")
         page.evaluate("window.fixtureSdk.back()")
         btn(page, "Network & Tailscale").click()
         with page.expect_response(lambda r: r.url.endswith("/api/tunnel")):
             btn(page, "Status").click()
         btn(page, "Turn off").click()
-        btn(modal(page), "Cancel").click()
+        btn(task_page(page), "Cancel").click()
         assert f.count("tunnel") == 2
         assert all(not args["value"] for action, args in f.calls if action == "tunnel")
         page.evaluate("window.fixtureSdk.back()")
@@ -515,9 +1005,9 @@ def operation_controls(browser):
         row = page.locator("article").filter(has_text="mse-bot")
         for label, next_label in (("Stop", "Start"), ("Start", "Stop"), ("Restart", "Stop")):
             btn(row, label).click()
-            expect(modal(page).get_by_role("heading")).to_have_text(label + " mse-bot?")
-            btn(modal(page), label).click()
-            expect(page.locator("#toasts")).to_contain_text("Command queued")
+            expect(task_page(page).get_by_role("heading")).to_have_text(label + " mse-bot?")
+            btn(task_page(page), label).click()
+            expect(page.locator("#feedback-live")).to_contain_text("Command queued")
             expect(btn(row, label)).to_be_visible()
             assert ("service", {"id": "mse-bot", "value": label.lower()}) in f.calls
             f.services["mse-bot"] = "inactive" if label == "Stop" else "active"
@@ -535,9 +1025,9 @@ def operation_controls(browser):
         for label, action in actions:
             if action != "doctor":
                 btn(page, label).click()
-                expect(modal(page)).to_be_visible()
+                expect(task_page(page)).to_be_visible()
                 assert ("tunnel", {"value": action}) not in f.calls
-                active = modal(page)
+                active = task_page(page)
             else:
                 active = page
             with page.expect_response(lambda r: r.url.endswith("/api/tunnel")):
@@ -548,13 +1038,14 @@ def operation_controls(browser):
         btn(page, "Credentials").click()
         btn_token = page.get_by_role("button", name=re.compile("Bot token"))
         btn_token.click()
-        modal(page).locator("input[type=password]").fill(TEST_VALUE)
-        btn(modal(page), "Replace").click()
-        btn(modal(page), "Replace").click()
-        expect(page.locator("dialog[open]")).to_have_count(0)
+        task_page(page).locator("input[type=password]").fill(TEST_VALUE)
+        btn(task_page(page), "Replace").click()
+        expect(task_page(page)).to_have_attribute("data-task", "review")
+        btn(task_page(page), "Replace").click()
+        expect(page.locator("main > .task-page")).to_have_count(0)
         assert ("config", {"id": "MSE_BOT_TOKEN", "value": TEST_VALUE}) in f.calls
         btn_token.click()
-        expect(modal(page).locator("input[type=password]")).to_have_value("")
+        expect(task_page(page).locator("input[type=password]")).to_have_value("")
         close(page)
         clean(page)
         page.evaluate("window.fixtureSdk.back()")
@@ -562,7 +1053,7 @@ def operation_controls(browser):
         btn(page, "Update MSE").click()
         assert not f.count("update")
         with page.expect_response(lambda r: r.url.endswith("/api/update")):
-            btn(modal(page), "Update MSE").click()
+            btn(task_page(page), "Update MSE").click()
         assert f.count("update") == 1
 
 
@@ -571,12 +1062,12 @@ def session_lifecycle(browser):
         expect(page.locator("main h1")).to_have_text("Overview")
         tab(page, "Gateway")
         btn(page, "Replace connection").click()
-        modal(page).locator("input[name=key]").fill(TEST_VALUE)
+        task_page(page).locator("input[name=key]").fill(TEST_VALUE)
         page.clock.fast_forward(901000)
         expect(page.locator("#gate")).to_contain_text("Session expired")
         expect(page.locator("nav")).to_be_hidden()
         expect(page.locator("main")).to_be_empty()
-        expect(page.locator("dialog")).to_have_count(0)
+        expect(page.locator("main > .task-page,dialog,[aria-modal=true]")).to_have_count(0)
         clean(page)
         requests = len(f.calls)
         page.clock.fast_forward(900000)
@@ -694,10 +1185,10 @@ def chronology(browser):
         expect(rows.first).to_have_accessible_name(re.compile(r"Late.+Jan 5, 2026"))
         expect(rows.first.locator("small")).not_to_contain_text("2026")
         rows.first.click()
-        expect(modal(page)).to_contain_text("Jan 5, 2026")
+        expect(task_page(page)).to_contain_text("Jan 5, 2026")
         close(page)
         page.get_by_role("button", name=re.compile("Missing date")).click()
-        expect(modal(page)).to_contain_text("Time not available")
+        expect(task_page(page)).to_contain_text("Time not available")
 
 
 def access_management(browser):
@@ -706,21 +1197,21 @@ def access_management(browser):
         page.get_by_role("button", name=re.compile("Account permissions")).click()
         page.get_by_role("button", name=re.compile("Saved Moodle IDs")).click()
         btn(page, "Save Moodle ID").click()
-        sheet = modal(page)
+        sheet = task_page(page)
         sheet.locator("input[name=id]").fill("23456")
         sheet.locator("input[name=name]").fill("Demo learner")
         btn(sheet, "Save Moodle ID").click()
-        expect(modal(page)).to_contain_text("23456")
-        btn(modal(page), "Save Moodle ID").click()
+        expect(task_page(page)).to_contain_text("23456")
+        btn(task_page(page), "Save Moodle ID").click()
         row = page.get_by_role("button", name=re.compile("Demo learner"))
         expect(row).to_be_visible()
         assert ("allow", {"generation": "7", "id": "23456", "name": "Demo learner"}) in f.calls
         row.click()
         btn(page, "Remove saved ID").click()
-        btn(modal(page), "Cancel").click()
+        btn(task_page(page), "Cancel").click()
         assert not f.count("disallow")
         btn(page, "Remove saved ID").click()
-        btn(modal(page), "Remove saved ID").click()
+        btn(task_page(page), "Remove saved ID").click()
         expect(row).to_have_count(0)
         expect(btn(page, "Save Moodle ID")).to_be_visible()
         assert ("disallow", {"generation": "8", "id": "23456"}) in f.calls
@@ -729,15 +1220,15 @@ def access_management(browser):
         page.evaluate("window.fixtureSdk.back()")
         page.get_by_role("button", name=re.compile("Studio <sample>")).click()
         btn(page, "Revoke all device access").click()
-        btn(modal(page), "Revoke all device access").click()
+        btn(task_page(page), "Revoke all device access").click()
         expect(btn(page, "Approve device")).to_be_visible()
         assert ("revoke", {"device": "fixture-active", "generation": "9"}) in f.calls
         page.get_by_role("button", name=re.compile("Test User")).click()
         btn(page, "Unlink").click()
-        btn(modal(page), "Cancel").click()
+        btn(task_page(page), "Cancel").click()
         assert not f.count("disassociate")
         btn(page, "Unlink").click()
-        btn(modal(page), "Unlink").click()
+        btn(task_page(page), "Unlink").click()
         expect(page.locator("main h1")).to_have_text("Device details")
         assert ("disassociate", {"generation": "10", "device": "fixture-active", "id": "12346", "site": "https://example.edu"}) in f.calls
         expect(page.get_by_role("button", name=re.compile("Test User"))).to_have_count(0)
@@ -760,16 +1251,16 @@ def scoped_access(browser):
         expect(page.locator("main")).to_contain_text("example.org")
         expect(btn(page, "Set time limit")).to_have_count(0)
         btn(page, "Revoke account").click()
-        dialog = modal(page)
+        dialog = task_page(page)
         for text in ("example.org", "42", "mse-000000000000000a"):
             expect(dialog).to_contain_text(text)
         expect(btn(dialog, "Cancel")).to_be_focused()
         page.keyboard.press("Escape")
-        expect(page.locator("dialog[open]")).to_have_count(0)
+        expect(page.locator("main > .task-page")).to_have_count(0)
         expect(btn(page.locator("main"), "Revoke account")).to_be_focused()
         assert not f.count("revoke")
         btn(page, "Revoke account").click()
-        btn(modal(page), "Revoke account").click()
+        btn(task_page(page), "Revoke account").click()
         expect(page.locator("main")).to_contain_text("Revoked")
         assert [args for action, args in f.calls if action == "revoke"] == [{**exact, "generation": "7"}]
         assert f.state["devices"][0]["accounts"][0] == before["devices"][0]["accounts"][0]
@@ -781,8 +1272,8 @@ def scoped_access(browser):
         expect(south).to_contain_text("Revoked")
         south.click()
         btn(page, "Unlink").click()
-        expect(modal(page)).to_contain_text("example.org")
-        btn(modal(page), "Unlink").click()
+        expect(task_page(page)).to_contain_text("example.org")
+        btn(task_page(page), "Unlink").click()
         expect(south).to_have_count(0)
         expect(north).to_contain_text("Device access blocked")
         assert [args for action, args in f.calls if action == "disassociate"] == [{**exact, "generation": "8"}]
@@ -799,8 +1290,8 @@ def scoped_access(browser):
         f.state["devices"][0]["accounts"].pop(1)
         f.sockets[-1].send(json.dumps(f.state))
         expect(page.locator("main")).not_to_contain_text("example.org")
-        if modal(page).count():
-            btn(modal(page), "Unlink").click()
+        if task_page(page).count():
+            btn(task_page(page), "Unlink").click()
         assert f.count("disassociate") == 0
         assert [a["moodleId"] for a in f.state["devices"][0]["accounts"]] == ["42", "55"]
 
@@ -813,7 +1304,7 @@ def temporary_access(browser):
         page.get_by_role("button", name=re.compile("Desk B")).click()
         page.get_by_role("button", name=re.compile("Shared learner")).click()
         btn(page, "Set time limit").click()
-        sheet = modal(page)
+        sheet = task_page(page)
         hours = sheet.get_by_role("spinbutton", name="Duration in hours")
         expect(hours).to_have_value("1")
         hours.fill("25")
@@ -822,22 +1313,22 @@ def temporary_access(browser):
         expect(hours).to_be_visible()
         hours.fill("2")
         btn(sheet, "Review time limit").click()
-        dialog = modal(page)
+        dialog = task_page(page)
         for text in ("42", "mse-000000000000000b", "example.net"):
             expect(dialog).to_contain_text(text)
         btn(dialog, "Cancel").click()
         assert not f.count("temporary")
         expect(hours).to_have_value("2")
-        btn(modal(page), "Review time limit").click()
-        btn(modal(page), "Set time limit").click()
+        btn(task_page(page), "Review time limit").click()
+        btn(task_page(page), "Set time limit").click()
         expect(page.locator("main")).to_contain_text("Access ends")
         assert [args for action, args in f.calls if action == "temporary"] == [
             {"device": "mse-000000000000000b", "id": "42", "site": "https://example.net", "hours": "2", "generation": "7"}]
         btn(page, "Shorten time limit").click()
-        shorter = modal(page).get_by_role("spinbutton", name="Duration in hours")
+        shorter = task_page(page).get_by_role("spinbutton", name="Duration in hours")
         expect(shorter).to_have_attribute("max", "1")
-        btn(modal(page), "Review time limit").click()
-        btn(modal(page), "Shorten time limit").click()
+        btn(task_page(page), "Review time limit").click()
+        btn(task_page(page), "Shorten time limit").click()
         expect(btn(page, "Shorten time limit")).to_have_count(0)
         assert f.calls.count(("temporary", {"device": "mse-000000000000000b", "id": "42", "site": "https://example.net", "hours": "1", "generation": "8"})) == 1
         assert f.state["devices"][0] == scoped_state()["devices"][0]
@@ -894,9 +1385,9 @@ def individual_conflict(browser):
         exact["name"] = "Updated label"
         before = f.count("state")
         with page.expect_response(lambda r: r.url.endswith("/api/revoke") and r.status == 409):
-            btn(modal(page), "Revoke account").click()
+            btn(task_page(page), "Revoke account").click()
         expect(page.locator("main")).to_contain_text("Updated label")
-        expect(page.locator("#toasts")).to_contain_text("Permissions changed")
+        expect(page.locator("#feedback-live")).to_contain_text("Permissions changed")
         assert f.count("state") == before + 1 and f.count("revoke") == 1
         assert exact["status"] == "active"
         assert f.state["accessGeneration"] == 8
@@ -910,7 +1401,7 @@ def global_access(browser):
         page.get_by_role("button", name=re.compile("Account permissions")).click()
         action = btn(page, "Revoke all access")
         action.click()
-        sheet = modal(page)
+        sheet = task_page(page)
         expect(sheet).to_contain_text("2 registered devices")
         expect(sheet).to_contain_text("4 linked account records")
         expect(btn(sheet, "Cancel")).to_be_focused()
@@ -925,11 +1416,11 @@ def global_access(browser):
         f.state["devices"].append(added)
         f.sockets[-1].send(json.dumps(f.state))
         expect(page.locator("main")).to_contain_text("Newly reported account")
-        btn(modal(page), "Revoke all access").click()
+        expect(task_page(page)).to_have_count(0)
         assert f.count("revokeAll") == 0
         action.click()
-        btn(modal(page), "Revoke all access").click()
-        expect(page.locator("#toasts")).to_contain_text("All device access revoked")
+        btn(task_page(page), "Revoke all access").click()
+        expect(page.locator("#feedback-live")).to_contain_text("All device access revoked")
         assert [args for name, args in f.calls if name == "revokeAll"] == [{"generation": "8"}]
         assert [len(d["accounts"]) for d in f.state["devices"]] == [3, 1, 1]
 
@@ -966,7 +1457,7 @@ def provider_failures(browser):
     with case(browser, f) as (page, _):
         tab(page, "Gateway")
         btn(page, "Replace connection").click()
-        dialog = modal(page)
+        dialog = task_page(page)
         base = dialog.locator("input[name=base]")
         key = dialog.locator("input[name=key]")
         base.fill(PROVIDER)
@@ -1015,7 +1506,7 @@ def live_and_export(browser):
         expect(page.get_by_role("button", name=re.compile("Provider restored"))).to_have_count(1)
         btn(page, "Export records").click()
         with page.expect_download() as download:
-            btn(modal(page), "Export records").click()
+            btn(task_page(page), "Export records").click()
         assert download.value.suggested_filename == "mse-activity.json"
         content = Path(download.value.path()).read_text()
         assert TEST_VALUE not in content and "privateFixture" not in content
@@ -1040,7 +1531,7 @@ def empty_and_pressure(browser):
     with case(browser, f, width=320, height=568) as (page, _):
         tab(page, "Gateway")
         btn(page, "Change model").click()
-        dialog = modal(page)
+        dialog = task_page(page)
         search = dialog.get_by_role("searchbox")
         assert dialog.locator("[data-model]").count() < 300
         search.fill("fixture-model-299")
@@ -1051,10 +1542,130 @@ def empty_and_pressure(browser):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
+def inline_route_contract(browser):
+    with case(browser, width=320, height=568) as (p, f):
+        native=[]
+        p.on('dialog',lambda d:(native.append(d.type),d.dismiss()))
+        p.emulate_media(reduced_motion='reduce')
+        tab(p,'System');btn(p,'Credentials').click();p.get_by_role('button',name=re.compile('Bot token')).click()
+        screen=task_page(p);field=screen.locator('input[type=password]')
+        p.evaluate("window.__invalid=0;document.addEventListener('invalid',()=>window.__invalid++,true)")
+        btn(screen,'Replace').click();expect(screen.locator('.field-error')).to_be_visible();expect(field).to_be_focused()
+        assert p.evaluate('window.__invalid')==0 and f.count('config')==0
+        field.fill(TEST_VALUE)
+        btn(screen,'Replace').click();expect(screen).to_have_attribute('data-task','review')
+        cancel=btn(screen,'Cancel');expect(cancel).to_be_focused()
+        assert cancel.evaluate("e=>!!document.getElementById(e.getAttribute('aria-describedby'))?.textContent")
+        assert not p.locator('dialog,[aria-modal=true],[popover],.sheet,#toasts').count()
+        assert screen.evaluate("e=>getComputedStyle(e).position==='static' && e.parentNode===document.querySelector('main') && e.querySelector('.task-return').getBoundingClientRect().height>=44")
+        assert not p.locator('main input[type=password]').count()
+        cancel.click();expect(field).to_have_value(TEST_VALUE)
+        p.locator('nav [data-page=gateway]').click();expect(screen).to_have_attribute('data-task','review');btn(screen,'Cancel').click();expect(field).to_have_value(TEST_VALUE)
+        expect(p.locator('nav [data-page=system]')).to_have_attribute('aria-current','page')
+        p.locator('nav [data-page=gateway]').click();btn(screen,'Discard').click();expect(p.locator('main h1')).to_have_text('Gateway')
+        assert not f.count('config') and not native and not p.locator('main input[type=password],.task-page').count()
+        tab(p,'Activity');btn(p,'Dumps').click();expect(p.get_by_role('button',name=re.compile('Fixture record'))).to_be_visible()
+        baseline=(f.count('state'),f.count('dumps'));f.hold['dumps']=True
+        with p.expect_request(lambda r:r.url.endswith('/api/dumps')):p.locator('#refresh').click()
+        expect(p.locator('#refresh')).to_have_attribute('aria-busy','true');p.locator('#refresh').dispatch_event('click')
+        assert (f.count('state'),f.count('dumps'))==(baseline[0]+1,baseline[1]+1)
+        del f.hold['dumps'];f.held['dumps'].fulfill(json={'unrelated':'fixture'})
+        expect(p.locator('#refresh')).not_to_have_attribute('aria-busy','true');expect(p.locator('#feedback-live')).not_to_contain_text('Status refreshed');expect(p.locator('#refresh')).not_to_have_attribute('data-feedback-kind','check')
+        assert not native
+
+
+def latest_state_races(browser):
+    with case(browser) as (p,f):
+        tab(p,'System');btn(p,'Notifications').click()
+        field=p.get_by_role('spinbutton');field.fill('11');f.hold['config']=True
+        with p.expect_request(lambda r:r.url.endswith('/api/config')):btn(p,'Save').click()
+        field.fill('12');del f.hold['config'];f.held.pop('config').fulfill(json={'saved':True})
+        expect(p.locator('#feedback-live')).to_contain_text('Current edits are not saved yet')
+        expect(field).to_have_value('12')
+        p.locator('nav [data-page=gateway]').click();btn(task_page(p),'Cancel').click();expect(field).to_have_value('12')
+        btn(p,'Save').click();expect(btn(p,'Save')).to_be_enabled()
+        assert [args['value'] for action,args in f.calls if action=='config']==['11','12']
+        tab(p,'Gateway');f.hold['test']=True
+        with p.expect_request(lambda r:r.url.endswith('/api/test')):btn(p,'Test model').click()
+        f.state['model']='studio-002';f.sockets[-1].send(json.dumps(f.state))
+        expect(p.locator('main')).to_contain_text('studio-002')
+        del f.hold['test'];f.held.pop('test').fulfill(json={'ok':True,'latency_ms':23})
+        expect(p.locator('#feedback-live')).to_contain_text('Configuration changed during the check')
+        expect(task_page(p)).to_have_count(0)
+        for malformed in ('',False,[], -1):
+            f.responses['test']={'ok':True,'latency_ms':malformed}
+            btn(p,'Test model').click();expect(task_page(p)).to_contain_text('Check complete')
+            assert ' ms' not in task_page(p).inner_text();close(p)
+        f.responses['test']={'ok':True,'latency_ms':0}
+        btn(p,'Test model').click();expect(task_page(p)).to_contain_text('0 ms');close(p)
+
+
+def pending_form_write(browser):
+    with case(browser) as (p,f):
+        tab(p,'System');btn(p,'Notifications').click();field=p.get_by_role('spinbutton');field.fill('11');f.hold['config']=True
+        with p.expect_request(lambda r:r.url.endswith('/api/config')):btn(p,'Save').click()
+        p.locator('nav [data-page=gateway]').click()
+        expect(p.locator('#feedback-live')).to_contain_text('This change was already sent')
+        expect(task_page(p)).to_have_count(0);expect(field).to_have_value('11')
+        p.evaluate('window.fixtureSdk.back()');expect(p.locator('main h1')).to_have_text('Notifications')
+        p.locator('#refresh').click();expect(btn(p,'Save')).to_be_disabled();assert f.count('config')==1
+        del f.hold['config'];f.held.pop('config').fulfill(json={'saved':True});expect(btn(p,'Save')).to_be_enabled()
+        tab(p,'Gateway');field=p.locator('form').filter(has=btn(p,'Save request limit')).get_by_role('spinbutton');field.fill('12');f.hold['quota']=True
+        with p.expect_request(lambda r:r.url.endswith('/api/quota')):btn(p,'Save request limit').click()
+        field.fill('13');p.locator('nav [data-page=activity]').click();expect(p.locator('#feedback-live')).to_contain_text('This change was already sent')
+        expect(task_page(p)).to_have_count(0);expect(field).to_have_value('13')
+        del f.hold['quota'];f.state['quota']=12;f.held.pop('quota').fulfill(json={'ok':True});expect(btn(p,'Save request limit')).to_be_enabled()
+        expect(p.locator('#feedback-live')).to_contain_text('Current edits are not saved yet');expect(field).to_have_value('13')
+        p.locator('nav [data-page=activity]').click();btn(task_page(p),'Discard').click();expect(p.locator('main h1')).to_have_text('Activity');assert f.count('quota')==1
+
+
+def stable_gateway_frames(browser):
+    with case(browser) as (p,f):
+        tab(p,'Gateway');field=p.locator('form').filter(has=btn(p,'Save request limit')).get_by_role('spinbutton');field.fill('8');field.focus()
+        p.evaluate("""()=>{window.observed=0;window.originalDot=document.querySelector('main .provider-connection .status-dot');window.watcher=new MutationObserver(records=>{window.observed+=records.filter(r=>r.type==='childList'||r.type==='characterData').length});window.watcher.observe(document.querySelector('main'),{subtree:true,childList:true,characterData:true});}""")
+        for _ in range(60):f.sockets[-1].send(json.dumps(f.state))
+        p.wait_for_timeout(250)
+        assert p.evaluate("window.observed === 0 && window.originalDot === document.querySelector('main .provider-connection .status-dot')")
+        expect(field).to_be_focused();expect(field).to_have_value('8')
+        f.state['model']='studio-002';f.sockets[-1].send(json.dumps(f.state));expect(p.locator('.active-model')).to_have_text('studio-002')
+        assert p.evaluate('window.observed>0');expect(field).to_be_focused();expect(field).to_have_value('8')
+
+
+def activity_focus_and_chart(browser):
+    with case(browser) as (p,f):
+        tab(p,'Activity');event=p.get_by_role('button',name=re.compile('Provider unavailable'));event.click()
+        f.state['log'].append({'text':'Unrelated fixture event','level':'info','at':'2026-01-05T13:00:00Z'});f.sockets[-1].send(json.dumps(f.state));p.wait_for_timeout(150)
+        close(p);expect(event).to_be_focused();expect(p.get_by_role('button',name=re.compile('Unrelated fixture event'))).to_be_visible()
+        event.click();f.state['log']=[r for r in f.state['log'] if r.get('text')!='Provider unavailable'];f.sockets[-1].send(json.dumps(f.state));p.wait_for_timeout(150);close(p);expect(p.locator('main')).to_be_focused()
+    f=SearchFixture()
+    with case(browser,f) as (p,_):
+        btn(p,'View request metadata').click();expect(p.locator('.request-row')).to_have_count(25)
+        p.get_by_text('Hourly breakdown',exact=True).click();p.get_by_text('Values for observed hours (UTC)',exact=True).click();inner=p.locator('.hourly-details');expect(inner).to_have_attribute('open','')
+        p.evaluate("window.__chart=document.querySelector('.request-chart')")
+        search=p.get_by_role('searchbox',name='Search retained requests');search.fill('chat');expect(p.locator('.request-row')).to_have_count(13)
+        expect(inner).to_have_attribute('open','');assert p.evaluate("window.__chart===document.querySelector('.request-chart')")
+        f.records[0]['type']='agent';search.fill('agent');expect(p.locator('.request-row').first).to_be_visible()
+        expect(inner).to_have_attribute('open','')
+
+
+def stale_model_picker(browser):
+    with case(browser) as (p,f):
+        tab(p,'Gateway');btn(p,'Change model').click();btn(task_page(p),'studio-002').click()
+        f.state.update(providerBase='https://example.net/v2',model='new-one',models=['new-one','new-two']);f.sockets[-1].send(json.dumps(f.state));p.wait_for_timeout(150)
+        btn(task_page(p),'Apply').click();expect(task_page(p)).to_have_count(0);expect(p.locator('#feedback-live')).to_contain_text('Model list or connection changed');assert not f.count('model')
+        btn(p,'Change model').click();btn(task_page(p),'new-two').click();f.hold['model']=True
+        with p.expect_request(lambda r:r.url.endswith('/api/model')):btn(task_page(p),'Apply').click()
+        p.keyboard.press('Escape');expect(task_page(p)).to_have_count(1);assert f.count('model')==1
+        assert task_page(p).locator('.model-picker').evaluate('e=>e.inert===true')
+        expect(btn(task_page(p),'Apply')).to_be_disabled();expect(task_page(p).locator('[data-model="new-two"]')).to_have_attribute('aria-pressed','true')
+        del f.hold['model'];f.state['model']='new-two';f.held.pop('model').fulfill(json={'ok':True});expect(task_page(p)).to_have_count(0);expect(p.locator('.active-model')).to_have_text('new-two')
+
+
 def main():
-    suites = (navigation, overview_and_access, gateway, activity, system, boundaries, empty_and_pressure, concurrency, provider_failures, live_and_export, access_management, chronology, session_lifecycle, diagnostic_failures, operation_controls, activity_context, scoped_access, temporary_access, global_access, partial_system, individual_conflict, pending_expiry)
+    suites = (stale_model_picker,activity_focus_and_chart,stable_gateway_frames,pending_form_write,latest_state_races,inline_route_contract, quiet_feedback,retained_search, request_metadata, request_compat, core_identity, live_waits, restart_wait, scoped_waits, section_loading, adaptive_shell, long_directory_rows, navigation, overview_and_access, gateway, activity, system, boundaries, empty_and_pressure, concurrency, provider_failures, live_and_export, access_management, chronology, session_lifecycle, diagnostic_failures, operation_controls, activity_context, scoped_access, temporary_access, global_access, partial_system, individual_conflict, pending_expiry)
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("MSE_TEST_CHROMIUM") or None)
+        engine = os.environ.get("MSE_TEST_BROWSER", "chromium")
+        browser = getattr(pw, engine).launch(executable_path=os.environ.get("MSE_TEST_BROWSER_BIN") or os.environ.get("MSE_TEST_CHROMIUM") or None)
         try:
             for suite in suites:
                 suite(browser)

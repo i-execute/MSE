@@ -10,7 +10,7 @@ const path = require('path');
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'mse-gw-'));
 process.env.MSE_DATA_DIR = DATA;
 process.env.MSE_ADMIN_TOKEN = 'adm_test_token';
-process.env.MSE_UPSTREAM_URL = 'http://127.0.0.1:0/v1'; 
+process.env.MSE_UPSTREAM_URL = 'http://127.0.0.1:0/v1';
 process.env.MSE_MODEL = 'mock-model';
 process.env.MSE_DAILY_QUOTA = '3';
 process.env.MSE_ALLOW_ORIGINS = '*';
@@ -116,7 +116,7 @@ test('G7 streaming: the bytes go through as a normal OpenAI SSE', async () => {
 });
 
 test('G8 the quota: three calls a day, then a plain 429', async () => {
-  
+
   const third = await post('/v1/chat/completions', { messages: [{ role: 'user', content: 'third' }] }, { authorization: 'Bearer ' + key(1) });
   assert.equal(third.status, 200);
   assert.equal(third.headers.get('x-quota-left'), '0');
@@ -138,7 +138,7 @@ test('G9 the log knows who asked, and the allow-list can be read back', async ()
 
 const http = require('http');
 function fakeModel(reply) {
-  
+
   const srv = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
@@ -151,7 +151,7 @@ function fakeModel(reply) {
 }
 
 test('A-g1 the agent answers with one of the options, and that is what comes back', async () => {
-  
+
   const reg = await post('/mse/v1/register', { key: key(9), moodleId: '33333', name: 'Agent' });
   assert.ok([200, 202].includes(reg.status));
   await post('/admin/allow', { moodleId: '33333' }, admin);

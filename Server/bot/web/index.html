@@ -6,7 +6,8 @@
     <meta name="referrer" content="no-referrer" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#000000" />
-    <title>MSE</title>
+    <title>MSE Control Center</title>
+    <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48" />
     <link rel="stylesheet" href="style.css" />
     <link rel="modulepreload" href="app.js" />
     <link rel="modulepreload" href="i18n.js" />
@@ -14,22 +15,31 @@
     <link rel="modulepreload" href="api.js" />
     <link rel="modulepreload" href="telegram.js" />
     <link rel="modulepreload" href="overview.js" />
-    <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script async id="telegram-sdk" src="https://telegram.org/js/telegram-web-app.js"></script>
     <script type="module" src="app.js"></script>
   </head>
   <body>
     <div id="shell" class="app-shell">
-      <header class="appbar">
+      <header id="appbar" class="appbar" hidden>
         <button id="route-back" class="icon-button" type="button" hidden></button>
-        <div class="brand"><svg class="brand-mark" viewBox="0 0 34 22" width="32" height="22" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M2 19V4l8 9 7-9v15M24 4h8m-8 7h6m-6 7h8" /></svg><span>MSE</span></div>
+        <span class="brand-slot"><img class="brand-mark" src="core-static.svg" width="56" height="56" alt="MSE" /></span>
+        <span class="appbar-title">MSE Control Center</span>
         <div class="appbar-actions"><span id="connection" class="connection" role="status" hidden></span><button id="refresh" class="icon-button" type="button" hidden></button></div>
       </header>
-      <div id="gate" class="gate" role="status" aria-live="polite" aria-busy="true"><div class="skeleton" aria-hidden="true"></div></div>
+      <div id="gate" class="gate" role="main" data-busy="false">
+        <div id="gate-controls"><button id="fullscreen" class="icon-button" type="button" hidden></button></div>
+        <div id="gate-emblem"><img class="gate-mark" src="core-static.svg" width="112" height="112" alt="MSE" /></div>
+        <div role="status" aria-atomic="true"><h1 id="gate-message" class="gate-message">Opening MSE…</h1></div>
+        <p id="fullscreen-note" class="field-error" role="status" hidden></p>
+        <div id="gate-actions" hidden></div>
+        <noscript>Enable JavaScript to open the control center.</noscript>
+      </div>
       <div id="sync-notice" class="field-error" role="status" hidden></div>
       <div id="route-notice" class="field-error" role="status" hidden></div>
       <main id="main" class="screen" tabindex="-1" hidden></main>
+      <div id="page-status" class="sr-only" role="status" aria-atomic="true"></div>
       <nav id="nav" class="tabbar" hidden></nav>
     </div>
-    <div id="toasts" class="toast-region"></div>
+    <div id="feedback-live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   </body>
 </html>

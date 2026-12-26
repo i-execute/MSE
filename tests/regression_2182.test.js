@@ -17,7 +17,7 @@ const vm = require('vm');
 const http = require('http');
 
 const ROOT = path.resolve(__dirname, '..');
-const USER_JS = path.join(ROOT, 'Storage/artifacts/mse.user.js');
+const USER_JS = path.join(ROOT, 'Extensions/iOS/mse.user.js');
 const ROUTER_PATH = path.join(ROOT, 'Server/mse-router.js');
 const UI_SRC = path.join(ROOT, 'Extensions/src/mse-ui.js');
 const BRIDGE_SRC = path.join(ROOT, 'Extensions/src/mse-bridge.js');
@@ -71,6 +71,7 @@ function createMockDOM(customBridge = {}) {
       set innerHTML(v) {
         this._innerHTML = String(v);
         if (v === '') {
+          for (const child of this.childNodes) child.parentNode = null;
           this.children = [];
           this.childNodes = [];
         }
@@ -95,12 +96,15 @@ function createMockDOM(customBridge = {}) {
       removeAttribute(k) { delete this.attributes[k]; },
       appendChild(child) {
         if (!child) return child;
+        if (child.parentNode) child.remove();
         child.parentNode = this;
         this.children.push(child);
         this.childNodes.push(child);
         return child;
       },
       insertBefore(newChild, refChild) {
+        if (newChild === refChild) return newChild;
+        if (newChild.parentNode) newChild.remove();
         newChild.parentNode = this;
         const idx = this.children.indexOf(refChild);
         if (idx >= 0) {
@@ -110,6 +114,18 @@ function createMockDOM(customBridge = {}) {
           this.appendChild(newChild);
         }
         return newChild;
+      },
+      replaceChild(newChild, oldChild) {
+        if (newChild === oldChild) return oldChild;
+        if (!this.childNodes.includes(oldChild)) throw new Error('Node is not a child');
+        if (newChild.parentNode) newChild.remove();
+        const index = this.children.indexOf(oldChild);
+        const nodeIndex = this.childNodes.indexOf(oldChild);
+        if (index >= 0) this.children[index] = newChild;
+        this.childNodes[nodeIndex] = newChild;
+        newChild.parentNode = this;
+        oldChild.parentNode = null;
+        return oldChild;
       },
       addEventListener(type, fn) {
         this.listeners[type] = this.listeners[type] || [];
@@ -132,6 +148,13 @@ function createMockDOM(customBridge = {}) {
           stopPropagation: () => {}
         });
       },
+      contains(node) {
+        return node === this || this.childNodes.some(child => child === node || (typeof child.contains === 'function' && child.contains(node)));
+      },
+      matches(sel) {
+        return matchesSel(this, sel);
+      },
+      get parentElement() { return this.parentNode || null; },
       querySelector(sel) {
         return findFirst(this, sel);
       },
@@ -150,8 +173,12 @@ function createMockDOM(customBridge = {}) {
       },
       remove() {
         if (this.parentNode && this.parentNode.children) {
-          const idx = this.parentNode.children.indexOf(this);
-          if (idx >= 0) this.parentNode.children.splice(idx, 1);
+          const parent = this.parentNode;
+          for (const siblings of [parent.children, parent.childNodes]) {
+            const idx = siblings.indexOf(this);
+            if (idx >= 0) siblings.splice(idx, 1);
+          }
+          this.parentNode = null;
         }
       }
     };
@@ -272,7 +299,7 @@ test('1. True Monochrome finishing: Bootstrap CSS variables, focus, selection, a
   const themeCss = fs.readFileSync(THEME_SRC, 'utf8');
   const uiJs = fs.readFileSync(UI_SRC, 'utf8');
 
-  
+
   const forbiddenColoredTokens = [
     /--bs-primary:\s*#0d6efd/i,
     /--bs-primary-rgb:\s*13,\s*110,\s*253/i,
@@ -287,20 +314,20 @@ test('1. True Monochrome finishing: Bootstrap CSS variables, focus, selection, a
     assert.ok(!pat.test(userJs), `Stock Bootstrap colored variable must not be present: ${pat}`);
   }
 
-  
+
   assert.ok(themeCss.includes('--mono-0:#000000'), 'theme.css must declare --mono-0');
   assert.ok(themeCss.includes('--mono-9:#ffffff'), 'theme.css must declare --mono-9');
   assert.ok(runtimeJs.includes('--bs-primary: #ffffff !important;'), 'runtime.js must override --bs-primary with monochrome');
   assert.ok(runtimeJs.includes('--bs-focus-ring-color: rgba(255,255,255,.25) !important;'), 'runtime.js must override focus ring color');
 
-  
+
   assert.ok(themeCss.includes('*:focus, *:focus-visible'), 'theme.css must declare monochrome focus outline');
   assert.ok(themeCss.includes('outline-color: rgba(255,255,255,.4) !important'), 'focus outline must be monochrome');
   assert.ok(themeCss.includes('::selection'), 'theme.css must declare monochrome ::selection');
   assert.ok(themeCss.includes('background: rgba(255,255,255,.24) !important'), 'selection highlight must be monochrome');
   assert.ok(themeCss.includes('.mse a'), 'theme.css must declare monochrome links');
 
-  
+
   const forbiddenHues = [/#667eea/i, /#5b8def/i, /#4aa3f0/i, /#cbd6ff/i, /#9fe6b4/i, /#7ee0a0/i, /#9ec1ff/i];
   for (const pat of forbiddenHues) {
     assert.ok(!pat.test(runtimeJs), `runtime.js must not contain colored token ${pat}`);
@@ -326,26 +353,26 @@ test('2. Restored Profile page: 1-tap navigation, fields display, live router st
   assert.ok(win.__mse, 'win.__mse must be exported');
   win.__mse.open();
 
-  
+
   const profileBtn = doc.querySelector('[data-mse="profile-btn"]');
   assert.ok(profileBtn, 'Profile button must exist in header on main screen');
 
   profileBtn.click();
-  
+
   await new Promise(r => setTimeout(r, 120));
   assert.equal(win.__mse.getRoute(), 'profile', 'Route must change to profile on tap');
 
-  
+
   const statusRow = doc.querySelector('[data-mse="device-status-row"]');
   assert.ok(statusRow, 'Device status row must render in profile view');
   assert.ok(statusRow.textContent.includes('status:'), 'Status row must show status text');
 
-  
+
   const regBtn = doc.querySelector('[data-mse="register-btn"]');
   assert.ok(regBtn, 'Register button must render when unregistered');
   regBtn.click();
 
-  
+
   await new Promise(r => setTimeout(r, 120));
   assert.ok(registrationCalled, 'Clicking Register must invoke win.MSEBridge.register()');
 });
@@ -399,16 +426,15 @@ test('3. Agent stage progression: querying -> reasoning -> writing answer -> ok,
   const { win, doc } = createMockDOM({
     cachedCheck: () => ({ state: 'active', model: 'test-agent' }),
     agent: (payload, onStage) => {
-      stagesObserved.push('querying agent…');
-      onStage('querying agent…');
-      setTimeout(() => {
-        stagesObserved.push('reasoning…');
-        onStage('reasoning…');
-      }, 20);
-      setTimeout(() => {
-        stagesObserved.push('writing answer…');
-        onStage('writing answer…');
-      }, 40);
+      function emit(stage, source) {
+        onStage(stage, source);
+        const row = doc.querySelector('[data-mse="agent-status"]');
+        const label = row && row.querySelector('.agent-stage-label');
+        stagesObserved.push({ stage, source, label: label && label.textContent, live: !!(row && row.classList.contains('mse-phase-live')) });
+      }
+      emit('receiving response', 'server-stage');
+      setTimeout(() => emit('reasoning', 'server-stage'), 20);
+      setTimeout(() => emit('writing answer', 'content-delta'), 40);
       return new Promise(resolve => {
         setTimeout(() => {
           resolve({ ok: true, answer: 'Paris', model: 'test-agent' });
@@ -425,12 +451,19 @@ test('3. Agent stage progression: querying -> reasoning -> writing answer -> ok,
   win.__mse.open();
   win.__mse.runAgent();
 
-  
-  await new Promise(r => setTimeout(r, 100));
 
-  assert.ok(stagesObserved.includes('querying agent…'), 'Must transition through querying agent…');
-  assert.ok(stagesObserved.includes('reasoning…'), 'Must transition through reasoning…');
-  assert.ok(stagesObserved.includes('writing answer…'), 'Must transition through writing answer…');
+  const deadline = Date.now() + 3000;
+  while (win.__mse.agent().state === 'running' && Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, 15));
+  }
+
+  assert.deepEqual(stagesObserved, [
+    { stage: 'receiving response', source: 'server-stage', label: 'Thinking', live: true },
+    { stage: 'reasoning', source: 'server-stage', label: 'Reasoning…', live: true },
+    { stage: 'writing answer', source: 'content-delta', label: 'Writing answer', live: true }
+  ], 'Actually rendered stage strip must follow observed server stages and content deltas');
+  const stageTexts = Array.from(win.__mse.log()).filter(entry => entry.kind === 'stage').map(entry => entry.text);
+  assert.deepEqual(stageTexts.slice(0, 4), ['Sending request', 'Thinking', 'Reasoning…', 'Writing answer']);
 
   const finalAgentState = win.__mse.agent();
   assert.equal(finalAgentState.state, 'ok', 'Final agent state must be ok');
@@ -443,7 +476,7 @@ test('4. Answer database identity & server-side cache: shuffled options stabilit
 
   assert.equal(typeof computeQuestionIdentity, 'function', 'computeQuestionIdentity must be exported');
 
-  
+
   const qText = 'Which element has the chemical symbol "O"?';
   const opts1 = ['Oxygen', 'Gold', 'Silver', 'Iron'];
   const opts2 = ['Iron', 'Oxygen', 'Silver', 'Gold'];
@@ -457,14 +490,14 @@ test('4. Answer database identity & server-side cache: shuffled options stabilit
   assert.equal(id2, id3, 'Shuffled options must yield identical question identity');
   assert.ok(id1 > 0 && id1 <= 2147483647, 'Identity must be a 32-bit positive integer');
 
-  
+
   const siteA = 'moodle.uni-a.example.edu';
   const siteB = 'moodle.uni-b.example.edu';
   const compoundKeyA = ['multichoice', siteA, id1].join(':');
   const compoundKeyB = ['multichoice', siteB, id1].join(':');
   assert.notEqual(compoundKeyA, compoundKeyB, 'Different sites must yield distinct compound cache keys');
 
-  
+
   const mockRec = { deviceId: 'dev_test_42', moodleId: 1001, site: 'test.moodle.edu', quotaUsed: 0 };
   const mockBody = {
     type: 'multichoice',
@@ -476,7 +509,7 @@ test('4. Answer database identity & server-side cache: shuffled options stabilit
   const computedId = computeQuestionIdentity(mockBody.question, mockBody.options);
   const expectedCacheKey = ['multichoice', 'test.moodle.edu', computedId].join(':');
 
-  
+
   const state = router.state();
   if (!state.answers) state.answers = {};
   state.answers[expectedCacheKey] = {
@@ -492,7 +525,7 @@ test('4. Answer database identity & server-side cache: shuffled options stabilit
     timestamp: new Date().toISOString()
   };
 
-  
+
   let resStatus = 0;
   let resHeaders = {};
   let resJson = null;
@@ -519,15 +552,15 @@ test('4. Answer database identity & server-side cache: shuffled options stabilit
   assert.equal(resJson.cached, true, 'Second request must hit cache fast path with cached: true');
   assert.equal(resJson.answer, '300,000 km/s', 'Cached answer must match pre-seeded answer');
 
-  
-  
-  
-  
-  
+
+
+
+
+
   const anagram1 = computeQuestionIdentity('abc', ['1']);
   const anagram2 = computeQuestionIdentity('bca', ['1']);
   assert.equal(anagram1, anagram2, 'Identical character multisets produce identical hash under linear accumulation');
-  
+
   const keyTypeA = ['multichoice', 'siteA', anagram1].join(':');
   const keyTypeB = ['shortanswer', 'siteA', anagram2].join(':');
   assert.notEqual(keyTypeA, keyTypeB, 'Compound key must isolate collision across different question types');
@@ -548,13 +581,13 @@ test('5. Debug queue indicator: concise "Dump in queue" label and compact badge 
 
   win.__mse.open();
 
-  
+
   let row = doc.querySelector('[data-mse="debug-dump-queued"]');
   assert.ok(row, 'Debug queued row must exist');
   assert.ok(row.textContent.includes('Dump in queue'), 'Label must be Dump in queue');
   assert.ok(!row.querySelector('.mono-badge'), 'Single dump should not show badge chip');
 
-  
+
   dumpCount = 4;
   win.__mse.onDumpQueueChange();
   row = doc.querySelector('[data-mse="debug-dump-queued"]');

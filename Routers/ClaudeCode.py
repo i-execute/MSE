@@ -46,7 +46,7 @@ DEFAULT_MODELS = [
 
 
 class ClaudeCodeRouterHandler(BaseRouterHandler):
-    server_version = "MSE-ClaudeCodeRouter/2.19.1"
+    server_version = "MSE-ClaudeCodeRouter/1.0.0"
 
     def do_POST(self) -> None:
         valid_paths = (

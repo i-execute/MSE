@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "files": {
+    "Extensions/src/mse-ui.js": "3a945aa99640321258e737168f4ef709de2a9150533c7fa1510bc419f2857212",
+    "Extensions/src/debug.js": "d4f9e48b4db4ebd605bb57b6c5cbeda7c8af43842cfc0994d38824a85d980ebb",
+    "Extensions/src/theme.css": "179e4f97306e8cb5cc14e07b20f3d30cca95e754f1415f7acb07cb61473afdc2",
+    "Extensions/src/runtime.js": "d8046de6e4d496517b020863c028b6a90e6dcbc6b2c67dabbc6debf837e6c4bd",
+    "Extensions/src/mse-bridge.js": "cc05a43503898895356a030665e16889ea78d741e1ac51ea065749e7dbad0180",
+    "Extensions/src/mse-auth.js": "d39174d52e0b50a46ebc5b50650f640886293ce75eb9552e2d58b355b38344a5",
+    "Extensions/Desktop/content.js": "268bf4aa146941c8ac5313694a1488c726577ec2436b99a174c191427f4e3c7f",
+    "Extensions/Android/content.js": "268bf4aa146941c8ac5313694a1488c726577ec2436b99a174c191427f4e3c7f",
+    "Extensions/iOS/mse.user.js": "26b8be85feaf844c7991c41b7129269eebc165790e303e5a50bf4634098b1f9c",
+    "Extensions/Desktop/theme.css": "179e4f97306e8cb5cc14e07b20f3d30cca95e754f1415f7acb07cb61473afdc2",
+    "Extensions/Android/theme.css": "179e4f97306e8cb5cc14e07b20f3d30cca95e754f1415f7acb07cb61473afdc2"
+  },
+  "projections": {
+    "Extensions/Desktop/content.js": {
+      "ui": {
+        "matching_lines": 4389,
+        "source_lines": 4637,
+        "package_lines": 4418,
+        "platform_hunks": 34,
+        "projection_sha256": "7a8c6d788ad20ff12c96c3dd1a6c710430d8081e2671c82b12362d29069c44a9"
+      },
+      "debug": {
+        "matching_lines": 613,
+        "source_lines": 636,
+        "package_lines": 636,
+        "platform_hunks": 16,
+        "projection_sha256": "d3825370556858e2a18806684ae3d2360d21671f74d5498740d936755930369f"
+      }
+    },
+    "Extensions/Android/content.js": {
+      "ui": {
+        "matching_lines": 4389,
+        "source_lines": 4637,
+        "package_lines": 4418,
+        "platform_hunks": 34,
+        "projection_sha256": "7a8c6d788ad20ff12c96c3dd1a6c710430d8081e2671c82b12362d29069c44a9"
+      },
+      "debug": {
+        "matching_lines": 613,
+        "source_lines": 636,
+        "package_lines": 636,
+        "platform_hunks": 16,
+        "projection_sha256": "d3825370556858e2a18806684ae3d2360d21671f74d5498740d936755930369f"
+      }
+    },
+    "Extensions/iOS/mse.user.js": {
+      "ui": {
+        "matching_lines": 4632,
+        "source_lines": 4637,
+        "package_lines": 4637,
+        "platform_hunks": 5,
+        "projection_sha256": "38787ac825f7e315cef72f5c195d4686fb8071d4266d683762da430733e14da7"
+      },
+      "debug": {
+        "matching_lines": 613,
+        "source_lines": 636,
+        "package_lines": 636,
+        "platform_hunks": 16,
+        "projection_sha256": "d3825370556858e2a18806684ae3d2360d21671f74d5498740d936755930369f"
+      }
+    }
+  }
+}

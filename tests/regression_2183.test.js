@@ -17,7 +17,7 @@ const path = require('path');
 const vm = require('vm');
 
 const ROOT = path.resolve(__dirname, '..');
-const USER_JS = path.join(ROOT, 'Storage/artifacts/mse.user.js');
+const USER_JS = path.join(ROOT, 'Extensions/iOS/mse.user.js');
 const ROUTER_PATH = path.join(ROOT, 'Server/mse-router.js');
 const UI_SRC = path.join(ROOT, 'Extensions/src/mse-ui.js');
 const THEME_SRC = path.join(ROOT, 'Extensions/src/theme.css');
@@ -71,6 +71,7 @@ function createMockDOM(customBridge = {}) {
       set innerHTML(v) {
         this._innerHTML = String(v);
         if (v === '') {
+          for (const child of this.childNodes) child.parentNode = null;
           this.children = [];
           this.childNodes = [];
         }
@@ -95,12 +96,15 @@ function createMockDOM(customBridge = {}) {
       removeAttribute(k) { delete this.attributes[k]; },
       appendChild(child) {
         if (!child) return child;
+        if (child.parentNode) child.remove();
         child.parentNode = this;
         this.children.push(child);
         this.childNodes.push(child);
         return child;
       },
       insertBefore(newChild, refChild) {
+        if (newChild === refChild) return newChild;
+        if (newChild.parentNode) newChild.remove();
         newChild.parentNode = this;
         const idx = this.children.indexOf(refChild);
         if (idx >= 0) {
@@ -110,6 +114,18 @@ function createMockDOM(customBridge = {}) {
           this.appendChild(newChild);
         }
         return newChild;
+      },
+      replaceChild(newChild, oldChild) {
+        if (newChild === oldChild) return oldChild;
+        if (!this.childNodes.includes(oldChild)) throw new Error('Node is not a child');
+        if (newChild.parentNode) newChild.remove();
+        const index = this.children.indexOf(oldChild);
+        const nodeIndex = this.childNodes.indexOf(oldChild);
+        if (index >= 0) this.children[index] = newChild;
+        this.childNodes[nodeIndex] = newChild;
+        newChild.parentNode = this;
+        oldChild.parentNode = null;
+        return oldChild;
       },
       addEventListener(type, fn) {
         this.listeners[type] = this.listeners[type] || [];
@@ -132,6 +148,13 @@ function createMockDOM(customBridge = {}) {
           stopPropagation: () => {}
         });
       },
+      contains(node) {
+        return node === this || this.childNodes.some(child => child === node || (typeof child.contains === 'function' && child.contains(node)));
+      },
+      matches(sel) {
+        return matchesSel(this, sel);
+      },
+      get parentElement() { return this.parentNode || null; },
       querySelector(sel) {
         return findFirst(this, sel);
       },
@@ -150,8 +173,12 @@ function createMockDOM(customBridge = {}) {
       },
       remove() {
         if (this.parentNode && this.parentNode.children) {
-          const idx = this.parentNode.children.indexOf(this);
-          if (idx >= 0) this.parentNode.children.splice(idx, 1);
+          const parent = this.parentNode;
+          for (const siblings of [parent.children, parent.childNodes]) {
+            const idx = siblings.indexOf(this);
+            if (idx >= 0) siblings.splice(idx, 1);
+          }
+          this.parentNode = null;
         }
       }
     };
@@ -221,7 +248,7 @@ function createMockDOM(customBridge = {}) {
     maskedKey: () => 'mse_••••_12345',
     deviceId: () => 'mse-test-device-id',
     meta: () => ({ device: 'mse-test-device-id', status: 'active', moodleId: '12345', name: 'Ivan Petrov', site: 'moodle.example.edu' }),
-    cachedCheck: () => ({ state: 'active', model: 'gpt-4o-mini', moodleId: '12345', quotaUsed: 5, quotaLimit: 100 }),
+    cachedCheck: () => ({ state: 'active', model: 'gpt-4o-mini', modelGateway: 'https://mse-gateway.example.ts.net', configuredModel: 'gpt-4o-mini', modelObservation: 1, moodleId: '12345', quotaUsed: 5, quotaLimit: 100 }),
     debugEnabled: () => false,
     copy: async (t) => { copiedTexts.push(t); return true; },
     check: async (id) => ({ ok: true, state: 'active', moodleId: id, model: 'gpt-4o-mini', quotaUsed: 5, quotaLimit: 100 }),
@@ -326,14 +353,14 @@ test('1. Stage strip decoupling & journal logging (>= 3 stages in journal, queue
   const { win, doc } = createMockDOM({
     agent: (payload, onStage) => {
       stagesObserved.push('looking at image…');
-      onStage('looking at image…');
+      onStage('looking at image…', 'server-stage');
       setTimeout(() => {
         stagesObserved.push('reasoning…');
-        onStage('reasoning…');
+        onStage('reasoning…', 'server-stage');
       }, 25);
       setTimeout(() => {
         stagesObserved.push('writing answer…');
-        onStage('writing answer…');
+        onStage('writing answer…', 'content-delta');
       }, 50);
       return new Promise(resolve => {
         setTimeout(() => {
@@ -351,22 +378,22 @@ test('1. Stage strip decoupling & journal logging (>= 3 stages in journal, queue
   win.__mse.open();
   win.__mse.runAgent();
 
-  
+
   await new Promise(r => setTimeout(r, 150));
 
-  
+
   const logEntries = win.__mse.log();
   const stageLogs = logEntries.filter(x => (x.kind || x.cat) === 'stage');
 
   assert.ok(stageLogs.length >= 3, `Expected >= 3 stage entries in journal, found ${stageLogs.length}`);
-  const messages = stageLogs.map(x => x.text || x.msg);
+  const messages = stageLogs.map(x => String(x.text || x.msg).toLowerCase());
   assert.ok(messages.some(m => m.includes('looking at image') || m.includes('reasoning') || m.includes('writing answer') || m.includes('querying')), 'Journal must record agent stages');
 
-  
+
   const stageCountBefore = stageLogs.length;
   const agentBefore = win.__mse.agent();
 
-  
+
   win.MSEBridge.getDumpsQueued = () => 4;
   win.__mse.onDumpQueueChange();
 
@@ -384,7 +411,7 @@ test('2. True monochrome hard-purge & grayscale palette assertion (|R-G| <= 2, |
   const runtimeJs = fs.readFileSync(RUNTIME_SRC, 'utf8');
   const userJs = fs.readFileSync(USER_JS, 'utf8');
 
-  
+
   const blueTokens = [
     '#12141a', '#1c1f28', '#2a2e3b', '#262b3a', '#8d96ad', '#1e2433',
     '#2f374b', '#2b3247', '#171b28', '#e9edf7', '#7d869c', '#f2f4f8',
@@ -397,7 +424,7 @@ test('2. True monochrome hard-purge & grayscale palette assertion (|R-G| <= 2, |
     assert.ok(!runtimeJs.includes(token), `runtime.js must not contain blue token ${token}`);
   }
 
-  
+
   function assertGrayscale(text, filename) {
     const hexMatches = text.match(/#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b/g) || [];
     for (const hex of hexMatches) {
@@ -423,7 +450,7 @@ test('2. True monochrome hard-purge & grayscale palette assertion (|R-G| <= 2, |
   assertGrayscale(debugJs, 'debug.js');
   assertGrayscale(runtimeJs, 'runtime.js');
 
-  
+
   assert.ok(userJs.includes('--paper:#0b0b0b;--paper-2:#121212;--paper-3:#1c1c1c;'), 'Artifact must use neutral paper tokens');
   assert.ok(userJs.includes('--rule:#1c1c1c;--rule-2:#2a2a2a;--rule-3:#3a3a3a;'), 'Artifact must use neutral rule tokens');
 });
@@ -439,11 +466,11 @@ test('3. Header status plate removed for model chip fitting', () => {
 
   win.__mse.open();
 
-  
+
   const miniStatus = doc.querySelector('.mini-status');
   assert.equal(miniStatus, null, 'Active mini-status plate must be removed from header');
 
-  
+
   const modelChip = doc.querySelector('.model-chip');
   assert.ok(modelChip, 'Model chip must be in header');
 });
@@ -460,7 +487,7 @@ test('4. Copy button UX & layout stability (immediate clipboard copy, no prompts
   win.__mse.open();
   win.__mse.route('profile');
 
-  
+
   const valRow = doc.querySelector('.val');
   assert.ok(valRow, 'Value row must exist in profile view');
 
@@ -469,11 +496,11 @@ test('4. Copy button UX & layout stability (immediate clipboard copy, no prompts
   valRow.click();
   await new Promise(r => setTimeout(r, 80));
 
-  
+
   assert.ok(copiedTexts.length > 0, 'Clicking value row must immediately invoke clipboard copy');
   assert.ok(copiedTexts[0] === '12345' || copiedTexts[0].includes('mse-test-device-id'), 'Copied text must be identity or device ID');
 
-  
+
   const rectAfter = valRow.getBoundingClientRect();
   assert.equal(rectAfter.width, rectBefore.width, 'Row width must stay stable');
   assert.equal(rectAfter.height, rectBefore.height, 'Row height must stay stable');
@@ -490,7 +517,7 @@ test('5. Profile / Settings view split (Profile = identity only; Settings = conf
 
   win.__mse.open();
 
-  
+
   win.__mse.route('profile');
 
   const profileBody = doc.body.textContent;
@@ -498,14 +525,14 @@ test('5. Profile / Settings view split (Profile = identity only; Settings = conf
   assert.ok(profileBody.includes('12345'), 'Profile must display Moodle ID');
   assert.ok(profileBody.includes('moodle.example.edu'), 'Profile must display site');
 
-  
+
   const gatewayInputInProfile = doc.querySelector('input[data-mse="gateway-url-input"]');
   assert.equal(gatewayInputInProfile, null, 'Gateway URL input must NOT be in Profile view');
 
-  
+
   win.__mse.route('gateway');
 
-  
+
   const gatewayInputInSettings = doc.querySelector('input[data-mse="gateway-url-input"]') || doc.querySelector('.inp');
   assert.ok(gatewayInputInSettings, 'Configuration inputs must be in Settings view');
 });
@@ -516,10 +543,10 @@ test('5. Profile / Settings view split (Profile = identity only; Settings = conf
 test('6. Router fixes (numeric bytes, 502/503 retry, 120-char 5xx excerpt, stripFormatting)', () => {
   const router = require(ROUTER_PATH);
 
-  assert.ok(router.VERSION === '2.18.3' || router.VERSION === '2.19.0' || router.VERSION === '2.19.1', 'Router VERSION must be valid');
+  assert.ok(router.VERSION === require('../Server/package.json').version, 'Router VERSION must be valid');
   assert.ok(typeof router.stripFormatting === 'function', 'Router must export stripFormatting');
 
-  
+
   const raw1 = '**Option B: Paris**';
   assert.equal(router.stripFormatting(raw1), 'Option B: Paris');
 
@@ -538,10 +565,10 @@ test('6. Router fixes (numeric bytes, 502/503 retry, 120-char 5xx excerpt, strip
   const raw6 = '> Quoted answer: Berlin.';
   assert.equal(router.stripFormatting(raw6), 'Quoted answer: Berlin');
 
-  
+
   const images = [
-    { data: '12345' }, 
-    { data: '1234567890' }, 
+    { data: '12345' },
+    { data: '1234567890' },
     { data: null },
     null
   ];

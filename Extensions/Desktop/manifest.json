@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "MSE Desktop",
-  "version": "2.19.1",
-  "description": "MSE - Medical Student Extension for Moodle quizzes on Firefox Desktop & Chromium browsers.",
+  "version": "1.0.0",
+  "description": "MSE - Medical Student Extension for Firefox Desktop and compatible Manifest V2 browsers.",
   "browser_specific_settings": {
     "gecko": {
       "id": "mse-desktop@example.com",
@@ -37,7 +37,11 @@
     "default_title": "MSE Desktop",
     "default_popup": "popup.html",
     "default_icon": {
-      "48": "icons/icon-48.png"
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "96": "icons/icon-96.png",
+      "128": "icons/icon-128.png"
     }
   },
   "options_ui": {
@@ -54,8 +58,7 @@
         "*://*/*my/*",
         "*://*/*course/*"
       ],
-      "js": ["content.js"],
-      "css": ["theme.css"],
+      "js": ["content.js", "launcher.js"],
       "run_at": "document_end"
     }
   ],

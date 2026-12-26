@@ -40,7 +40,7 @@ DEFAULT_MODELS = ["codex", "gpt-5-codex", "code-davinci-002", "o1-code"]
 
 
 class CodexRouterHandler(BaseRouterHandler):
-    server_version = "MSE-CodexRouter/2.19.1"
+    server_version = "MSE-CodexRouter/1.0.0"
 
     def do_POST(self) -> None:
         valid_paths = (

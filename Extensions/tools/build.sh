@@ -23,7 +23,7 @@ it is somebody else's build and must not be put into a public repository.
 
   MSE_VENDOR=/path/to/syncshare-2.22.0 bash Extensions/tools/build.sh
 
-if the folder is not there at all, an already built userscript is in Storage/artifacts/mse.user.js.
+To package the released scripts instead, use the platform package.sh files under Extensions/.
 MSG
   exit 2
 fi

@@ -166,71 +166,20 @@ def pty_run(answers: list[str], extra_env: dict | None = None, timeout: float = 
     return output.decode("utf-8", "replace"), box
 
 
-def tui_run(keys: list[bytes] | None = None, keys_typed: list[bytes] | None = None,
-            wait_for: str = "", timeout: float = 120) -> str:
-    """Drives the panel (mse_setup.py) through a pty: the same keys a person would press, in order.
-
-    The panel draws with cursor moves, so the frames are stripped of ANSI before they are searched: what is left is
-    the text a person reads. Typed values are injected after the panel is up, one per field, the way the key reader
-    takes them.
-    """
-    import fcntl
-    import struct
-    import termios
-
-    box = sandbox()
-    env = env_of(box)
-    env.update({"TERM": "xterm-256color", "MSE_FORCE_COLOR": "1"})
-    env.pop("MSE_BOT_TOKEN", None)
-    env.pop("MSE_OWNER_ID", None)
-    env.pop("MSE_TAILSCALE_KEY", None)
-    master, slave = pty.openpty()
-    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
-    proc = subprocess.Popen([sys.executable, str(PANEL)], env=env, stdin=slave, stdout=slave, stderr=slave,
-                            close_fds=True, start_new_session=True)
-    os.close(slave)
-    out = b""
-    deadline = time.time() + timeout
-    pending = list(keys_typed or [])
-    keys = list(keys or [])
-    sent = False
-    while time.time() < deadline:
-        ready, _, _ = select.select([master], [], [], 0.3)
-        if ready:
-            try:
-                chunk = os.read(master, 65536)
-            except OSError:
-                break
-            if not chunk:
-                break
-            out += chunk
-            text = out.decode("utf-8", "replace")
-            if wait_for and wait_for in text and not sent:
-                sent = True
-                for key in keys:
-                    os.write(master, key)
-                    time.sleep(0.15)
-        if proc.poll() is not None:
-            break
-    try:
-        proc.wait(timeout=20)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-    try:
-        while True:
-            ready, _, _ = select.select([master], [], [], 0.2)
-            if not ready:
-                break
-            chunk = os.read(master, 65536)
-            if not chunk:
-                break
-            out += chunk
-    except OSError:
-        pass
-    os.close(master)
-    shutil.rmtree(box["_base"], ignore_errors=True)
-    plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out)
-    return plain.decode("utf-8", "replace")
+def tui_run() -> str:
+    from tui_smoke import ANSI, ESC, Terminal
+    with tempfile.TemporaryDirectory(prefix="mse-dialog-tui-") as work:
+        terminal = Terminal(Path(work), 100, 40)
+        try:
+            terminal.expect("6. Diagnostics")
+            start = terminal.cursor
+            terminal.selection(1, "Full setup · credentials")
+            terminal.send(ESC)
+            terminal.expect("Control Center")
+            terminal.leave()
+            return ANSI.sub(b"", terminal.raw[start:]).decode("utf-8", "replace")
+        finally:
+            terminal.close()
 
 
 def calls(box: dict) -> list[str]:
@@ -313,7 +262,8 @@ def main() -> int:
             sock.close()
 
     print("\n== 4. First setup")
-    tui = tui_run([b"\x1b"], wait_for="First setup")
+    tui = tui_run()
+    check("Full setup · credentials" in tui, "Full setup opens explicitly from the menu")
     for prompt in ("api id", "api hash", "bot token", "user id", "tailscale key"):
         check(prompt in tui.lower(), "the panel asks for the " + prompt)
     check("space" in tui.lower() and "enter" in tui.lower(), "and the footer says how a field is filled")

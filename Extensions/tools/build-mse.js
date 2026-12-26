@@ -29,7 +29,7 @@ const VENDOR = LAYOUT.VENDOR;
 const OUT = LAYOUT.OUT;
 const SRC = LAYOUT.SRC;
 const BRAND = 'MSE';
-const VERSION = '2.17.0';
+const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const read = (p) => fs.readFileSync(path.join(VENDOR, p), 'utf8');
@@ -111,7 +111,7 @@ function bundleBody(name) {
   const count = raw.split(CHUNK_GLOBAL).length - 1;
   const expected = name === 'popper' || name === 'bootstrap' ? 0 : 2;
   if (count !== expected) throw new Error(`${name}: expected ${expected} chunk refs, found ${count}`);
-  
+
   let out = rebrand(raw.split(CHUNK_GLOBAL).join(CHUNK_LOCAL), BUNDLES[name]);
   const assets = [];
   out = out.replace(ASSET_RE, (m, file, ext) => {
@@ -120,7 +120,7 @@ function bundleBody(name) {
     return JSON.stringify('data:' + MIME[ext] + ';base64,' + bin.toString('base64'));
   });
   if (/\.p\+"/.test(out)) throw new Error(name + ': unhandled asset reference');
-  
+
   for (const [k, v] of Object.entries(SERVICE)) {
     if (name === 'background' && !out.includes(v)) throw new Error('background.js lost the answer service URL: ' + v);
   }
@@ -186,9 +186,7 @@ const data = { manifest, locales, resources, pages };
 const shellSrc = (() => {
   const css = fs.readFileSync(path.join(SRC, 'theme.css'), 'utf8');
   const shell = fs.readFileSync(path.join(SRC, 'mse-ui.js'), 'utf8');
-  const marker = '  var CSS = [ /* @theme */ ];';
-  if (!shell.includes(marker)) throw new Error('the theme marker is gone from src/mse-ui.js');
-  return shell.replace(marker, '  var CSS = ' + JSON.stringify(':host,*{box-sizing:border-box}\n' + css) + ';');
+  return require('./embed-theme').embedTheme(shell, css);
 })();
 const debugSrc = rebrand(fs.readFileSync(path.join(SRC, 'debug.js'), 'utf8'), 'src/debug.js');
 const authSrc = fs.readFileSync(path.join(SRC, 'mse-auth.js'), 'utf8');
@@ -206,7 +204,7 @@ function pageScript(src, name) {
   verifySanitized(src, clean);
   report.pageScripts = report.pageScripts || {};
   report.pageScripts[name] = { bytes: clean.code.length, sha256: sha(clean.code), sanitizer: clean.stats };
-  
+
   return 'var __ssW=window,__msePageWindow=window;\n' + clean.code;
 }
 

@@ -90,7 +90,7 @@ test('R4 the owner approves the registered device and Moodle account: same key b
   assert.equal(r.status, 200);
   assert.match(r.headers.get('content-type') || '', /text\/event-stream/);
   const text = await r.text();
-  
+
   const streamed = text.split('\n')
     .map((l) => /^data: (\{.*\})$/.exec(l.trim()))
     .filter(Boolean)

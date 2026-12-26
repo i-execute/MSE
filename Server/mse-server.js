@@ -17,19 +17,21 @@
 
 const http = require('http');
 const https = require('https');
-const tls = require('tls');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { URL } = require('url');
+const { buildInstruction } = require('./instruction-registry');
+const { agentType, nonAnswerableType, serializeAgentQuestionData, parseAgentEnvelope, normalizeAgentAnswer } = require('./instruction-request');
+const { gatewayPage } = require('./gateway-page.js');
+const { readPrivate, replacePrivate, adminCredential } = require('./private-files');
 
 
-const here = __dirname;
 const DATA_DIR = path.resolve(process.env.MSE_DATA_DIR || process.env.MSE_STATE_DIR || path.join(require('os').homedir(), '.local', 'share', 'mse'));
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const PORT = Number(process.env.MSE_PORT || 34851);
 const HOST = process.env.MSE_HOST || '127.0.0.1';
-const VERSION = '2.19.1';
+const VERSION = '1.0.0';
 
 const TLS_CERT = process.env.MSE_TLS_CERT || '';
 const TLS_KEY = process.env.MSE_TLS_KEY || '';
@@ -49,42 +51,33 @@ const CFG = {
 };
 
 
-fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(DATA_DIR, { recursive: true, mode:0o700 });
 let state = { devices: {}, allow: [], log: [] };
 function loadState() {
   try {
-    const raw = fs.readFileSync(STATE_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    state = Object.assign({ devices: {}, allow: [], log: [] }, parsed);
-  } catch (e) {
-    if (e.code !== 'ENOENT') console.error('state file is unreadable, starting empty:', e.message);
+    const parsed=JSON.parse(readPrivate(STATE_FILE));
+    const record=value=>value!==null && typeof value==='object' && !Array.isArray(value);
+    if(!record(parsed) || ('devices' in parsed && !record(parsed.devices)) ||
+        ['allow','log'].some(k=>k in parsed && !Array.isArray(parsed[k])) ||
+        Object.values(parsed.devices || {}).some(v=>!record(v))) throw Error();
+    state=Object.assign({devices:{},allow:[],log:[]},parsed);
+  } catch(e) {
+    if(e.code!=='ENOENT') throw Error('Stored gateway state is unreadable or invalid');
   }
 }
-let saveTimer = null;
+let saveTimer=null, dirty=false;
+function flushState() {
+  clearTimeout(saveTimer);saveTimer=null;
+  try {replacePrivate(STATE_FILE,JSON.stringify(state,null,1));dirty=false;return true;}
+  catch {console.error('Could not write gateway state');return false;}
+}
 function saveState() {
-  if (saveTimer) return;
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    const tmp = STATE_FILE + '.tmp';
-    try {
-      fs.writeFileSync(tmp, JSON.stringify(state, null, 1));
-      fs.renameSync(tmp, STATE_FILE);
-    } catch (e) { console.error('could not write state:', e.message); }
-  }, 60);
+  dirty=true;
+  if(!saveTimer) saveTimer=setTimeout(flushState,60);
 }
 loadState();
 
-
-const ADMIN_TOKEN = (() => {
-  if (process.env.MSE_ADMIN_TOKEN) return process.env.MSE_ADMIN_TOKEN;
-  const f = path.join(DATA_DIR, 'admin-token.txt');
-  try { return fs.readFileSync(f, 'utf8').trim(); } catch (e) {}
-  const t = 'adm_' + crypto.randomBytes(24).toString('base64url');
-  try { fs.writeFileSync(f, t + '\n', { mode: 0o600 }); } catch (e) {}
-  console.log('admin token written to', f);
-  return t;
-})();
-
+const ADMIN_TOKEN=adminCredential(DATA_DIR, process.env.MSE_ADMIN_TOKEN);
 
 const now = () => Date.now();
 const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
@@ -170,7 +163,7 @@ function registerDevice(body) {
   if (!/^\d{1,12}$/.test(moodleId)) return { error: 'moodleId must be a number: the id from the profile page' };
   const deviceId = deviceIdOf(key);
   const existing = state.devices[deviceId];
-  
+
   if (existing) {
     return { device: existing, repeat: true };
   }
@@ -190,7 +183,7 @@ function registerDevice(body) {
     requests: 0
   };
   state.devices[deviceId] = rec;
-  
+
   if (rec.status === 'active') {
     const slot = state.allow.find((a) => String(a.moodleId) === moodleId);
     if (slot && slot.deviceId && slot.deviceId !== deviceId) {
@@ -344,12 +337,6 @@ async function handleModels(req, res) {
 
 
 
-function extractJson(text) {
-  var s = String(text || '');
-  var m = /\{[\s\S]*\}/.exec(s);
-  if (!m) return null;
-  try { return JSON.parse(m[0]); } catch (e) { return null; }
-}
 const RU_LETTERS = 'абвгдежзийклмнопрстуфхцчшщэюя';
 const TRUE_VALS = ['true', 'верно', 'правда', 'да', 't'];
 const FALSE_VALS = ['false', 'неверно', 'ложь', 'нет', 'f'];
@@ -435,20 +422,21 @@ function matchOption(part, options) {
   const pRaw = String(part || '').trim();
   let m = options.filter((o) => o.trim().toLowerCase() === pRaw.toLowerCase());
   if (m.length === 1) return makeMatch(m[0], 'exact', 1.0);
+  if (m.length > 1) return null;
   const np = normOpt(pRaw);
   if (np) {
     m = options.filter((o) => normOpt(o) === np);
     if (m.length === 1) return makeMatch(m[0], 'exact', 1.0);
+    if (m.length > 1) return null;
   }
   const pClean = pRaw.toLowerCase().replace(/[\.\)\:]$/, '');
   const isTrue = TRUE_VALS.includes(pClean);
   const isFalse = FALSE_VALS.includes(pClean);
   if (isTrue || isFalse) {
-    const truthyOpt = options.find((o) => TRUE_VALS.includes(normOpt(o)));
-    const falsyOpt = options.find((o) => FALSE_VALS.includes(normOpt(o)));
-    if (truthyOpt && falsyOpt) {
-      return makeMatch(isTrue ? truthyOpt : falsyOpt, 'exact', 1.0);
-    }
+    const truthy = options.filter((o) => TRUE_VALS.includes(normOpt(o)));
+    const falsy = options.filter((o) => FALSE_VALS.includes(normOpt(o)));
+    if (truthy.length > 1 || falsy.length > 1) return null;
+    if (truthy.length === 1 && falsy.length === 1) return makeMatch(isTrue ? truthy[0] : falsy[0], 'exact', 1.0);
   }
   if (/^\d+$/.test(pRaw)) {
     const idx = parseInt(pRaw, 10);
@@ -465,9 +453,9 @@ function matchOption(part, options) {
     if (ruCode >= 0 && ruCode < options.length) return makeMatch(options[ruCode], 'exact', 1.0);
   }
 
-  
+
   if (np && np.length >= 3) {
-    
+
     const subMatches = options.filter((o) => {
       const no = normOpt(o);
       return no && (no.includes(np) || np.includes(no));
@@ -478,7 +466,7 @@ function matchOption(part, options) {
       return makeMatch(subMatches[0], 'fuzzy', score);
     }
 
-    
+
     let bestDist = Infinity;
     let candidates = [];
     for (const o of options) {
@@ -504,72 +492,8 @@ function matchOption(part, options) {
 }
 
 function buildAgentPrompt(body) {
-  var options = Array.isArray(body.options) ? body.options.map(function (o, i) { return (i + 1) + '. ' + o; }).join('\n') : '';
-  var type = String(body.type || '').toLowerCase();
-  var isNumeric = /^(numerical|calculated|calculatedsimple)$/.test(type);
-  var isDdwtos = type === 'ddwtos' || Number(body.placesCount) > 0;
-  var isCoderunner = type === 'coderunner';
-
-  var system = 'You are solving a Moodle quiz. Answer with ONE JSON object only, no explanations: ' +
-    '{"answer": "<verbatim option text or exact answer value>", "confidence": <0..1>, "reason": "<up to 120 characters>"}. ' +
-    'If there is no correct option or the data is missing, return {"error": "<short reason>"}. ' +
-    'Add nothing outside the JSON.';
-  if (options && !isDdwtos) {
-    system += ' MANDATORY: For choice questions, return the EXACT VERBATIM text of the option as listed. Do NOT prefix with option numbers or index numbers.';
-  }
-
-  var contextLine = '';
-  if (body.context && typeof body.context === 'object') {
-    var parts = [];
-    if (body.context.course && String(body.context.course).trim()) {
-      parts.push('Course: ' + String(body.context.course).trim().slice(0, 150));
-    }
-    if (body.context.quiz && String(body.context.quiz).trim()) {
-      parts.push('Quiz: ' + String(body.context.quiz).trim().slice(0, 150));
-    }
-    if (Array.isArray(body.context.headings) && body.context.headings.length) {
-      var validHeadings = body.context.headings
-        .map(function (h) { return String(h || '').trim(); })
-        .filter(function (h) { return h && h !== body.context.course && h !== body.context.quiz; })
-        .slice(0, 2);
-      if (validHeadings.length) {
-        parts.push(validHeadings.join(' · ').slice(0, 200));
-      }
-    }
-    if (parts.length) {
-      contextLine = parts.join(' · ') + '\n';
-    }
-  }
-
-  var user = (contextLine ? contextLine : '') + 'Question: ' + String(body.question || '').slice(0, 3000) + '\n';
-  if (Array.isArray(body.fields) && body.fields.length > 1) {
-    user += 'This question has ' + body.fields.length + ' inputs in order from left to right, joined by |:\n';
-    body.fields.forEach(function (f, i) {
-      var lbl = f.label ? ' [' + f.label + ']' : '';
-      if (f.kind === 'select') {
-        user += (i + 1) + '.' + lbl + ' [Dropdown] Options: ' + (Array.isArray(f.options) ? f.options.join(' / ') : '') + '\n';
-      } else if (f.kind === 'place') {
-        user += (i + 1) + '.' + lbl + ' [Blank] Choose matching option from the options list below\n';
-      } else {
-        user += (i + 1) + '.' + lbl + ' [Text field] Enter value\n';
-      }
-    });
-    if (options) user += 'Available options:\n' + options + '\n';
-    user += 'Provide the answer for all ' + body.fields.length + ' inputs in exact order, joined by |.\n';
-  } else if (isDdwtos) {
-    var places = Number(body.placesCount) || 1;
-    user += 'This is a drag-and-drop into text question with ' + places + ' blank(s) marked [[1]]' + (places > 1 ? ', [[2]], etc.' : '') + '.\n';
-    if (options) user += 'Available options:\n' + options + '\n';
-    user += 'Choose one option for each blank in order, joined by | (exact verbatim option text only).\n';
-  } else if (options) {
-    user += (body.multiple ? 'Options (pick all that apply):\n' : 'Options (pick exactly one):\n') + options + '\n';
-    user += 'Return the exact verbatim text of the chosen option as listed. Do not include option numbers or letters.\n';
-  }
-  if (body.multiple && !isDdwtos) user += 'Several may be correct: list them separated by "|" in answer (verbatim text only, no numbers).\n';
-  if (isNumeric) user += 'Give the exact numerical answer as a number (e.g. 42 or 3.14). Do not include units unless explicitly asked.\n';
-  if (isCoderunner) user += 'Provide only the exact working code to solve the task. Do not wrap in markdown fences or explanations.\n';
-  if (body.image) user += 'The question has an image attached, but it was not passed as text.\n';
-  return [{ role: 'system', content: system }, { role: 'user', content: user }];
+  const text = serializeAgentQuestionData(body, false);
+  return [{ role: 'system', content: buildInstruction(agentType(body)) }, { role: 'user', content: text }];
 }
 
 async function handleAgent(req, res) {
@@ -584,9 +508,16 @@ async function handleAgent(req, res) {
   }
   const text = await readBody(req, 256 * 1024);
   const body = parseJson(text);
-  if (!body || !body.question) return oaiError(req, res, 400, 'question is required', 'bad_request');
-
-  const payload = { model: CFG.model, temperature: 0, messages: buildAgentPrompt(body) };
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return oaiError(req, res, 400, 'question is required', 'bad_request');
+  const unsupported = nonAnswerableType(agentType(body));
+  if (unsupported) return send(req, res, 200, { ok: false, code: 'agent_error', ms: 0, message: unsupported });
+  let messages;
+  try { messages = buildAgentPrompt(body); }
+  catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return oaiError(req, res, 400, error.message, 'bad_request');
+  }
+  const payload = { model: CFG.model, temperature: 0, messages };
   const started = now();
   rec.requests = (rec.requests || 0) + 1;
   rec.quotaUsed = (rec.quotaUsed || 0) + 1;
@@ -611,82 +542,23 @@ async function handleAgent(req, res) {
     return send(req, res, 429, { ok: false, code: 'rate_limited', retry_after: 5, message: 'the model rate-limited the call' });
   }
   const parsed = parseJson(raw);
-  if (!parsed || !parsed.choices) {
+  const message = parsed && Array.isArray(parsed.choices) && parsed.choices[0] && parsed.choices[0].message;
+  if (!message || typeof message.content !== 'string') {
     return send(req, res, 502, { ok: false, code: 'upstream_bad', retry_after: 5, message: 'the model answered in an unexpected format' });
   }
-  const prose = String((parsed.choices[0].message || {}).content || '');
-  const answerObj = extractJson(prose);
-  const options = Array.isArray(body.options) ? body.options : [];
+  const prose = message.content;
+  const answerObj = parseAgentEnvelope(prose);
   if (!answerObj) {
-    return send(req, res, 200, { ok: false, code: 'agent_error', ms, message: 'the agent could not parse the task', raw: prose.slice(0, 200) });
+    return send(req, res, 200, { ok: false, code: 'agent_error', ms, message: 'the agent could not parse the task' });
   }
-  if (answerObj.error) {
-    return send(req, res, 200, { ok: false, code: 'agent_error', ms, message: String(answerObj.error).slice(0, 160) });
-  }
-  let rawAns = answerObj.answer;
-  if (Array.isArray(rawAns)) {
-    rawAns = rawAns.map((x) => String(x == null ? '' : x)).join(' | ');
-  } else if (rawAns && typeof rawAns === 'object') {
-    rawAns = Object.values(rawAns).map((x) => String(x == null ? '' : x)).join(' | ');
-  } else if (rawAns != null) {
-    rawAns = String(rawAns);
-  } else {
-    rawAns = '';
-  }
-  const answer = rawAns.trim();
-  if (answer === '') {
-    return send(req, res, 200, { ok: false, code: 'agent_error', ms, message: 'the agent did not pick an option' });
-  }
-  let cleanAnswer = answer.replace(/^```[a-z]*\s*\n?/i, '').replace(/\n?```\s*$/i, '');
-  const parts = cleanAnswer.split('|').map((x) => x.trim()).filter(Boolean);
-  let picked = cleanAnswer;
-  let isFuzzyMatched = false;
-
-  if (Array.isArray(body.fields) && body.fields.length > 1) {
-    let fieldFailMatch = null;
-    let hasFieldFuzzy = false;
-    const matched = parts.map((part, i) => {
-      const f = body.fields[i];
-      if (f && f.kind === 'select' && Array.isArray(f.options)) {
-        const m = matchOption(part, f.options);
-        if (!m) fieldFailMatch = findBestMatch(part, f.options);
-        else if (m.matched === 'fuzzy') hasFieldFuzzy = true;
-        return m ? String(m) : null;
-      }
-      if (f && f.kind === 'place' && options.length) {
-        const m = matchOption(part, options);
-        if (!m) fieldFailMatch = findBestMatch(part, options);
-        else if (m.matched === 'fuzzy') hasFieldFuzzy = true;
-        return m ? String(m) : null;
-      }
-      return part;
-    });
-    if (matched.some((x) => x === null)) {
-      return send(req, res, 200, { ok: false, code: 'agent_error', ms, message: 'the agent named an option that is not in the task', answer, bestMatch: fieldFailMatch });
-    }
-    picked = matched.join(' | ');
-    if (hasFieldFuzzy) isFuzzyMatched = true;
-  } else if (options.length) {
-    let optFailMatch = null;
-    let hasOptFuzzy = false;
-    const matches = parts.map((part) => {
-      const m = matchOption(part, options);
-      if (!m) optFailMatch = findBestMatch(part, options);
-      else if (m.matched === 'fuzzy') hasOptFuzzy = true;
-      return m ? String(m) : null;
-    });
-    if (matches.some((xs) => xs === null)) {
-      return send(req, res, 200, { ok: false, code: 'agent_error', ms, message: 'the agent named an option that is not in the task', answer, bestMatch: optFailMatch });
-    }
-    picked = matches.join(' | ');
-    if (hasOptFuzzy) isFuzzyMatched = true;
-  }
+  const result = normalizeAgentAnswer(answerObj, body, { matchOption, normOpt });
+  if (!result.ok) return send(req, res, 200, { code: 'agent_error', ms, ...result });
   const resPayload = {
-    ok: true, code: 'ok', ms, answer: picked || answer,
-    confidence: typeof answerObj.confidence === 'number' ? answerObj.confidence : null,
-    reasoning: answerObj.reason || null, model: CFG.model
+    ok: true, code: 'ok', ms, answer: result.answer,
+    confidence: result.confidence,
+    reasoning: result.reasoning, model: CFG.model
   };
-  if (isFuzzyMatched) {
+  if (result.isFuzzyMatched) {
     resPayload.matched = 'fuzzy';
   }
   return send(req, res, 200, resPayload);
@@ -703,7 +575,7 @@ async function handleChat(req, res) {
   const text = await readBody(req, 4 * 1024 * 1024);
   const body = parseJson(text);
   if (!body || !Array.isArray(body.messages)) return oaiError(req, res, 400, 'messages[] is required', 'bad_request');
-  
+
   const payload = Object.assign({}, body, { model: CFG.model });
   const wantStream = body.stream === true;
   payload.stream = wantStream;
@@ -731,7 +603,7 @@ async function handleChat(req, res) {
     return send(req, res, upstream.statusCode || 200, parsed);
   }
 
-  
+
   res.writeHead(upstream.statusCode || 200, {
     'content-type': 'text/event-stream; charset=utf-8',
     'cache-control': 'no-cache, no-transform',
@@ -765,12 +637,8 @@ const handler = async (req, res) => {
         time: new Date().toISOString()
       };
       if (url.pathname === '/' && (req.headers.accept || '').includes('text/html')) {
-        const html = '<!doctype html><meta charset="utf-8"><title>MSE gateway</title>' +
-          '<body style="background:#050505;color:#fafafa;font:14px/1.6 system-ui;padding:32px;max-width:640px;margin:auto">' +
-          '<h1 style="font-weight:700;letter-spacing:.14em;text-shadow:0 0 18px rgba(255,255,255,.55)">MSE GATEWAY</h1>' +
-          '<p>alive, version ' + VERSION + '</p><pre style="background:#0e0e0e;border:1px solid #2b2b2b;border-radius:10px;padding:14px;overflow:auto">' +
-          JSON.stringify(body, null, 2) + '</pre>' +
-          '<p style="color:#8b8b8b">endpoint for the extension: <code>' + (req.headers['x-forwarded-proto'] || 'https') + '://' + (req.headers.host || '') + '</code></p></body>';
+        const endpoint = (req.headers['x-forwarded-proto'] || 'https') + '://' + (req.headers.host || '');
+        const html = gatewayPage(body, endpoint);
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         return res.end(html);
       }
@@ -799,6 +667,7 @@ if (require.main === module) {
     console.error('MSE_PORT must be a valid port');
     process.exit(1);
   }
+  require('./service-lifecycle').onServiceStop([server],()=>!dirty||flushState());
   server.listen(PORT, HOST, () => {
     console.log('MSE gateway ' + VERSION + ' on ' + ((TLS_CERT && TLS_KEY) ? 'https' : 'http') + '://' + HOST + ':' + PORT);
     console.log('  upstream:', CFG.upstreamUrl, CFG.upstreamKey ? '(key set)' : '(NO KEY: chat will fail)');

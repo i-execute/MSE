@@ -37,7 +37,7 @@ SKIP_DIRS = {
     '.git', 'node_modules', 'vendor', '.venv', 'venv', '__pycache__', 'dist', 'build-out',
     '.mypy_cache', '.pytest_cache', '.ruff_cache', 'evidence', '.original', 'artifacts-cache', 'dumps',
 }
-SKIP_PREFIXES = ('tests/lib/stay/', 'tests/fixtures/tls/')                                        
+SKIP_PREFIXES = ('tests/lib/stay/', 'tests/fixtures/tls/')
 BUNDLE_RULES = {'telegram-bot-token', 'github-token', 'openai-key', 'google-oauth', 'oauth-secret',
                 'private-key', 'tailscale-key', 'admin-token', 'socks-proxy', 'tunnel-url',
                 'tailnet-host', 'telegram-link', 'home-path', 'tool-config-path', 'owner-tool', 'ip-address'}
@@ -102,6 +102,7 @@ RULE_IP = _r('ip-address', r'\b(?:\d{1,3}\.){3}\d{1,3}\b', 'an address outside d
 LIVE_HOST_OK = (
     'example.com', 'example.org', 'example.edu', 'example.net', 'sub.example.edu',
     'school.moodledemo.net', 'moodledemo.net', 'moodle.org', 'moodle.com', 'download.moodle.org',
+    'docs.moodle.org', 'moodledev.io', 'phpdoc.moodledev.io',
     'localhost', '127.0.0.1', 'syncshare.ru', 'syncshare.naloaty.me', 'github.com', 'raw.githubusercontent.com',
     'api.github.com',
     'api.telegram.org', 'cloud.telegram.org', 'tailscale.com', 'registry.npmjs.org', 'cdn.jsdelivr.net', 'fontawesome.com',
@@ -114,15 +115,16 @@ LIVE_HOST_OK = (
     'pkgs.tailscale.com', 'tailscale.com', 'deb.nodesource.com', 'archive.ubuntu.com', 'security.ubuntu.com',
     't.me', 'telegram.org', 'core.telegram.org',
     'login.tailscale.com',
+    'my.telegram.org', 'extensionworkshop.com', 'developer.chrome.com', 'support.apple.com',
 )
 RULE_HOST = _r('live-moodle-host', r'\bhttps?://([a-z0-9][a-z0-9.-]*\.[a-z]{2,})', 'a host outside the allowed placeholders')
 
 ALLOW_PATTERNS = [
-    re.compile(r'Storage/artifacts/mse\.user\.js'),                                                             
+    re.compile(r'Storage/artifacts/mse\.user\.js'),
 ]
 
 NOT_OURS = {
-    'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml',
+    'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml',
 }
 
 
@@ -138,26 +140,26 @@ def read_text(path: Path) -> str | None:
     return data.decode('utf-8', 'replace')
 
 
+def included(p: Path) -> bool:
+    rel = str(p.relative_to(ROOT))
+    return (p.suffix.lower() not in BINARY_EXT and p.name not in SKIP_FILES and
+            p.name not in NOT_OURS and not any(part in SKIP_DIRS for part in p.relative_to(ROOT).parts) and
+            not any(rel.startswith(pref) for pref in SKIP_PREFIXES))
+
+
 def iter_files(use_git: bool) -> list[Path]:
     if use_git:
         try:
             out = subprocess.run(['git', 'ls-files', '-z'], cwd=ROOT, capture_output=True, check=True).stdout
-            return [ROOT / p for p in out.decode('utf-8', 'replace').split('\0') if p]
+            return [ROOT / p for p in out.decode('utf-8', 'replace').split('\0') if p and included(ROOT / p)]
         except (OSError, subprocess.CalledProcessError):
             pass
     files: list[Path] = []
     for base, dirs, names in os.walk(ROOT):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
         for name in names:
-            if name in NOT_OURS:
-                continue
             p = Path(base) / name
-            if p.suffix.lower() in BINARY_EXT or name in SKIP_FILES:
-                continue
-            rel = str(p.relative_to(ROOT))
-            if any(rel.startswith(pref) for pref in SKIP_PREFIXES):
-                continue
-            files.append(p)
+            if included(p): files.append(p)
     return files
 
 
@@ -200,7 +202,7 @@ def scan_text(rel: str, text: str) -> list[Hit]:
             hits.append(Hit('ip-address', rel, lineno, ip, 'an address outside documentation'))
         for m in RULE_HOST.pattern.finditer(line):
             host = m.group(1).lower()
-            if host in LIVE_HOST_OK or host.endswith('.example.com') or host.endswith('.example.edu'):
+            if (rel == 'package-lock.json' and host == 'opencollective.com') or host in LIVE_HOST_OK or host.endswith('.example.com') or host.endswith('.example.edu'):
                 continue
             if re.match(r'^[\d.]+$', host):
                 continue

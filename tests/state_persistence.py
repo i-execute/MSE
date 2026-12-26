@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -37,6 +38,37 @@ def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def copy_router_runtime(destination: Path) -> None:
+    root = ROUTER.parent.resolve()
+    pending, copied = [ROUTER.resolve()], set()
+    local_import = re.compile(r"""\brequire\(\s*['"](\./[\w./-]+)['"]\s*\)""")
+    while pending:
+        source = pending.pop()
+        if source in copied:
+            continue
+        relative = source.relative_to(root)
+        target = destination / relative
+        target.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copy2(source, target)
+        copied.add(source)
+        if relative == Path("instruction-registry.js"):
+            manifest = root / "instructions" / "manifest.json"
+            catalog = json.loads(manifest.read_text(encoding="utf-8"))
+            for name in ("manifest.json", catalog["fallback"]["file"], *(entry["file"] for entry in catalog["types"])):
+                asset = (manifest.parent / name).resolve()
+                asset.relative_to(manifest.parent)
+                pending.append(asset)
+        if source.suffix == ".js":
+            for specifier in local_import.findall(source.read_text(encoding="utf-8")):
+                candidate = (source.parent / specifier).resolve()
+                candidate.relative_to(root)
+                choices = [candidate] if candidate.suffix else [candidate.with_suffix(".js"), candidate.with_suffix(".json")]
+                dependency = next((path for path in choices if path.is_file() and path.suffix in (".js", ".json")), None)
+                if dependency is None:
+                    raise RuntimeError(f"Missing local runtime dependency {specifier} required by {relative}")
+                pending.append(dependency)
 
 
 def wait_health(port: int, token: str, timeout: float = 20.0) -> bool:
@@ -103,12 +135,10 @@ class Router:
 
 def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="mse-state-"))
-    data = work / "var"                                                  
-    code = work / "opt"                                   
+    data = work / "var"
+    code = work / "opt"
     code.mkdir(parents=True)
-    shutil.copy2(ROUTER, code / "mse-router.js")
-    for module in ("mse-dumps.js", "mse-provider.js"):
-        shutil.copy2(ROUTER.parent / module, code / module)
+    copy_router_runtime(code)
     token = "adm_test_token_for_the_state_test"
     port = free_port()
     router = Router(data, port, token)
@@ -126,7 +156,7 @@ def main() -> int:
     check(allowed.get("ok") is True or allowed.get("allow") is not None, "a Moodle ID reference is saved without granting access")
     quota = call(port, token, "POST", "/admin/quota", {"quota": 77})
     check(quota.get("quota") == 77, "the quota is changed")
-    time.sleep(0.6)                                                         
+    time.sleep(0.6)
     state_file = data / "state.json"
     check(state_file.is_file(), "state.json is in the data directory")
     saved = json.loads(state_file.read_text()) if state_file.is_file() else {}
@@ -166,7 +196,7 @@ def main() -> int:
     env_vault = subprocess.run(
         ["node", "-e", "process.env.MSE_DATA_DIR=%r; const p=require(%r); " % (str(data), str(ROUTER))],
         capture_output=True, text=True)
-    del env_vault                                                                        
+    del env_vault
     check((data / "mse-bot-123.session").is_file(), "the vault is in the data directory")
     check(not (code / "mse-bot-123.session").exists(), "there is no vault in the code directory")
 
@@ -178,12 +208,14 @@ def main() -> int:
     check((data / "mse-bot-123.session").is_file(), "an update (code wiped) keeps the vault")
     check((data / "state.json").is_file(), "an update keeps the state")
 
-    shutil.copy2(ROUTER, code / "mse-router.js")
-    for module in ("mse-dumps.js", "mse-provider.js"):
-        shutil.copy2(ROUTER.parent / module, code / module)
+    copy_router_runtime(code)
     router = Router(data, port, token, code_dir=code)
     router.start()
-    check(wait_health(port, token), "the router starts from a fresh code copy")
+    ready = wait_health(port, token)
+    check(ready, "the router starts from a fresh code copy")
+    if not ready:
+        tail = router.log.read_text(errors="replace").splitlines()[-18:]
+        raise RuntimeError("Fresh code copy failed to boot:\n" + "\n".join(tail))
     state = call(port, token, "GET", "/admin/state")
     check(any(str(a.get("moodleId")) == "2040" for a in state.get("allow", [])), "the state is intact after the update")
     router.stop()

@@ -40,7 +40,7 @@ DEFAULT_MODELS = ["opencode", "qwen-2.5-coder", "deepseek-coder", "starcoder2"]
 
 
 class OpenCodeRouterHandler(BaseRouterHandler):
-    server_version = "MSE-OpenCodeRouter/2.19.1"
+    server_version = "MSE-OpenCodeRouter/1.0.0"
 
     def do_POST(self) -> None:
         valid_paths = (

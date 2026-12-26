@@ -5,9 +5,9 @@
 
 
 chrome.runtime.onInstalled.addListener(() => {
-  console.log('[MSE Desktop] Extension initialized v2.19.1');
+  console.log('[MSE Desktop] Extension initialized v1.0.0');
 
-  
+
   if (chrome.contextMenus) {
     chrome.contextMenus.create({
       id: 'mse_solve_selection',
@@ -34,20 +34,10 @@ chrome.commands.onCommand.addListener((command) => {
   if (command === 'toggle_mse_panel') {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       if (tabs[0] && tabs[0].id) {
-        chrome.tabs.sendMessage(tabs[0].id, { type: 'MSE_TOGGLE_PANEL' });
+        chrome.tabs.sendMessage(tabs[0].id, { type: 'MSE_TOGGLE_PANEL' }, () => {
+          void chrome.runtime.lastError;
+        });
       }
     });
   }
-});
-
-
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-  if (request && request.type === 'GATEWAY_HEALTH') {
-    fetch(request.url + '/health')
-      .then(res => res.json())
-      .then(data => sendResponse({ ok: true, data }))
-      .catch(err => sendResponse({ ok: false, error: err.message }));
-    return true;
-  }
-  return false;
 });

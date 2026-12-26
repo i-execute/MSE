@@ -20,7 +20,7 @@ const WINDOW_ALIAS = '__ssW';
 const OPTS = { ecmaVersion: 'latest', sourceType: 'script', allowReturnOutsideFunction: true };
 
 function escLiteralText(raw) {
-  
+
   return raw
     .replace(/\/(?=[\/*])/g, '/\\')
     .replace(/\*(?=\/)/g, '*\\')
@@ -40,12 +40,12 @@ function escRegex(raw) {
       else out += ch + nx;
       i++;
     } else if (ch === '/') {
-      out += '\\x2F'; 
+      out += '\\x2F';
     } else {
       out += ch;
     }
   }
-  
+
   if (out.endsWith('\\*')) out = out.slice(0, -2) + '\\x2A';
   else if (out.endsWith('*')) out = out.slice(0, -1) + '{0,}';
   if (/window\./.test(out)) throw new Error('regex literal with "window." is not supported: ' + raw.slice(0, 80));
@@ -109,7 +109,7 @@ function sanitize(code) {
       const prev = tokens[i - 1];
       const prevLabel = prev ? prev.type.label : '';
       if (prevLabel === '.') {
-        
+
         edits.push({ start: prev.start, end: t.end, text: '[' + JSON.stringify(t.value) + ']' });
         stats.windowProps++;
       } else if (prevLabel === '?.') {
@@ -161,7 +161,7 @@ function normTokens(code) {
     if (label === 'regexp') out.push('re:' + normPattern(t.value.pattern) + '/' + t.value.flags);
     else if (label === 'string' || label === 'template') out.push(label + ':' + t.value);
     else if (label === 'name' || label === 'num' || label === 'privateId') out.push(label + ':' + t.value);
-    else out.push(typeof t.value === 'string' ? label + ' ' + t.value : label); 
+    else out.push(typeof t.value === 'string' ? label + ' ' + t.value : label);
   }
   return out;
 }
@@ -185,7 +185,7 @@ function expectedTokens(code) {
     if (label === 'regexp') out.push('re:' + normPattern(t.value.pattern) + '/' + t.value.flags);
     else if (label === 'string' || label === 'template') out.push(label + ':' + t.value);
     else if (label === 'name' || label === 'num' || label === 'privateId') out.push(label + ':' + t.value);
-    else out.push(typeof t.value === 'string' ? label + ' ' + t.value : label); 
+    else out.push(typeof t.value === 'string' ? label + ' ' + t.value : label);
   }
   return out;
 }

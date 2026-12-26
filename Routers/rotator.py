@@ -38,7 +38,6 @@ import http.client
 import http.server
 import json
 import os
-import re
 import secrets
 import shutil
 import signal
@@ -48,7 +47,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from typing import Any, Callable, Generator
+from typing import Any
 
 DEFAULT_CONFIG = os.environ.get("ROTATOR_CONFIG", "keys.json")
 DEFAULT_LISTEN = "127.0.0.1:40848"
@@ -643,7 +642,7 @@ class KeyRotator:
         return {
             "ok": any(p.is_healthy(now) for p in self.providers),
             "status": "healthy" if any(p.is_healthy(now) for p in self.providers) else "all_dead",
-            "version": "2.19.1",
+            "version": "1.0.0",
             "active_providers": sum(1 for p in self.providers if p.is_healthy(now)),
             "total_providers": len(self.providers),
             "supported_modes": sorted(list({p.mode for p in self.providers})),
@@ -662,7 +661,7 @@ def _combine_target_path(base_url: str, req_path: str) -> str:
 class RotatorHandler(http.server.BaseHTTPRequestHandler):
     """HTTP Request Handler dispatching across all provider modes."""
 
-    server_version = "MSE-Rotator/2.19.1"
+    server_version = "MSE-Rotator/1.0.0"
     sys_version = ""
 
     def log_message(self, format: str, *args: Any) -> None:
@@ -841,7 +840,7 @@ class RotatorHandler(http.server.BaseHTTPRequestHandler):
         out_payload: dict[str, Any] = payload
         headers: dict[str, str] = {
             "Content-Type": "application/json",
-            "User-Agent": "MSE-Rotator/2.19.1",
+            "User-Agent": "MSE-Rotator/1.0.0",
             "Accept": "text/event-stream" if stream else "application/json",
         }
 
@@ -1260,7 +1259,7 @@ def main() -> int:
     server = create_server(host, port, rotator)
 
     _log("=" * 65)
-    _log(f"  MSE Unified Router v2.19.1 listening on http://{host}:{port}")
+    _log(f"  MSE Unified Router v1.0.0 listening on http://{host}:{port}")
     _log(f"  Config: {cfg_path} ({len(rotator.providers)} providers configured)")
     _log(f"  Supported Modes: {', '.join(sorted(list({p.mode for p in rotator.providers})))}")
     _log(f"  Proxy Key: {'Enabled' if rotator.proxy_key else 'Public (no auth required)'}")

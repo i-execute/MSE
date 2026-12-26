@@ -36,7 +36,7 @@ if(positions.length!==4)throw Error('expected four page scripts');
 const css=read(path.join(src,'theme.css'));
 for(const [index,name] of [[3,'mse-ui'],[0,'mse-bridge']]) {
  let source=read(path.join(src,name+'.js'));
- if(name==='mse-ui')source=source.replace('  var CSS = [ /* @theme */ ];','  var CSS = '+JSON.stringify(':host,*{box-sizing:border-box}\n'+css)+';');
+ if(name==='mse-ui')source=require('./embed-theme').embedTheme(source,css);
  const clean=sanitize(source);verifySanitized(source,clean);
  const limit=index===3?script.indexOf('\ntry{ var __mseReady',positions[index]):positions[index+1];
  const close=script.lastIndexOf('\n})();\n',limit);
@@ -47,7 +47,7 @@ for(const [index,name] of [[3,'mse-ui'],[0,'mse-bridge']]) {
 }
 function monochromeVendorAssets(text) {
   let s = text
-    
+
     .replace(/--bs-blue:\s*#[0-9a-fA-F]+/g, '--bs-blue:#ffffff')
     .replace(/--bs-indigo:\s*#[0-9a-fA-F]+/g, '--bs-indigo:#c8c8c8')
     .replace(/--bs-purple:\s*#[0-9a-fA-F]+/g, '--bs-purple:#c8c8c8')
@@ -74,7 +74,7 @@ function monochromeVendorAssets(text) {
     .replace(/--bs-link-color-rgb:\s*[\d,\s]+/g, '--bs-link-color-rgb:255,255,255')
     .replace(/--bs-link-hover-color-rgb:\s*[\d,\s]+/g, '--bs-link-hover-color-rgb:200,200,200')
     .replace(/--bs-focus-ring-color:\s*rgba\([^)]+\)/g, '--bs-focus-ring-color:rgba(255,255,255,.25)')
-    
+
     .replace(/#2196[fF]3/g, '#ffffff')
     .replace(/#64[bB]5[fF]6/g, '#c8c8c8')
     .replace(/#0d6efd/g, '#ffffff')
@@ -108,7 +108,7 @@ function monochromeVendorAssets(text) {
     .replace(/#f2f4f8/g, '#ffffff')
     .replace(/#ffd479/g, '#eab308');
 
-  
+
   s = s.replace(/#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b/g, function (match, hex) {
     if (/^#eab308$/i.test(match) || /^#ef4444$/i.test(match) || /^#888888$/i.test(match)) return match;
     let full = hex;

@@ -15,14 +15,20 @@ test('dumps need active key, are redacted, rotated, limited, admin-only',async()
  assert.equal((await post('/mse/v1/dump',{type:'oops',dump:{}},auth)).status,400);
  assert.equal((await post('/mse/v1/dump',{type:'report',dump:{}},{authorization:'Bearer mse_wrong'})).status,401);
  const payload={page:{location:'https://school.example.edu/page?sesskey=secretvalue',inlineMoodleScripts:['session secret'],cookieNamesVisibleToJavaScript:['MoodleSession']},question:{html:'<input type="hidden" value="hidden_secret"><input type="password" value="pass_secret">'},key, authorization:'Bearer '+key, nested:{cookie:'secretcookie', text:'Bearer '+key+' token=secretword'}, inputs:[{name:'sesskey',value:'hidden_field_secret'},{type:'hidden',name:'custom',value:'arbitrary_hidden_secret'}]};
+ const v2={schema:'mse-diagnostic-2',schema_layer:1,is_known_layer:true,qtype:'match',counts:{questions:1,options:2,controls:1,images:0},
+   activity:{state:'ready',last_event:'agent',elapsed_ms:20,response_bytes:100,http_status:200}};
+ for(const envelope of [{type:'report',dump:{...v2,unknown:'private-extra'}},{type:'debug',dump:v2},{type:'report',dump:v2,unlisted:'private-extra'}]) {
+   const rejected=await post('/mse/v1/dump',envelope,auth);
+   assert.equal(rejected.status,400);assert.ok(!(await rejected.text()).includes('private-extra'));
+ }
  const r=await post('/mse/v1/dump',{type:'report',dump:payload},auth); assert.equal(r.status,201); const id=(await r.json()).id;
  assert.equal((await get('/admin/dumps')).status,401); assert.equal((await get('/admin/dumps/'+id)).status,401);
  const item=await (await get('/admin/dumps/'+id,admin)).json(); let raw=JSON.stringify(item);
  for(const secret of [key,'secretvalue','hidden_secret','pass_secret','secretcookie','secretword','session secret','hidden_field_secret','arbitrary_hidden_secret']) assert.ok(!raw.includes(secret),secret);
- assert.match(raw,/MoodleSession/); assert.equal(item.dump.moodleId,'44');
+ assert.doesNotMatch(raw,/MoodleSession/); assert.equal(item.dump.moodleId,'44');
  const file=path.join(data,'dumps',id+'.json'); assert.equal(fs.statSync(file).mode&0o777,0o600); assert.equal(fs.statSync(path.dirname(file)).mode&0o777,0o700);
  const big=await (await post('/mse/v1/dump',{type:'debug',dump:{text:'🙂'.repeat(140000)}},auth)).json();
- assert.equal(big.truncated,true); assert.ok(fs.statSync(path.join(data,'dumps',big.id+'.json')).size<=dumps.MAX_BYTES);
+ assert.equal(big.truncated,false); assert.ok(fs.statSync(path.join(data,'dumps',big.id+'.json')).size<2048);
  const list=await (await get('/admin/dumps',admin)).json(); assert.equal(list.dumps.length,2);
  assert.equal((await (await get('/admin/dump-notifications',admin)).json()).notifications.length,2);
  await post('/admin/dump-notifications/ack',{id},admin);

@@ -1,73 +1,73 @@
-"""TUI applies the chosen model through the running router; no live server required."""
-import importlib.util
+import io
 import json
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-from threading import Thread
-from unittest.mock import patch, MagicMock
-from contextlib import nullcontext
-
-path = Path(__file__).resolve().parents[1] / 'Server/stack/mse_setup.py'
-spec = importlib.util.spec_from_file_location('mse_setup', path)
-m = importlib.util.module_from_spec(spec)
 import sys
-sys.modules[spec.name] = m
-spec.loader.exec_module(m)
-seen = []
+from contextlib import ExitStack, nullcontext
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path != "/admin/models" or self.headers.get("x-admin-token") != "test-token":
-            self.send_error(403)
-            return
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(json.dumps({'models': ['live-one', 'live-two'], 'model':'live-two'}).encode())
-    def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers['content-length'])))
-        seen.append((self.path, body, self.headers.get('x-admin-token')))
-        self.send_response(400 if body.get('model') == 'unoffered' else 200)
-        self.end_headers()
-        self.wfile.write(b'{}')
-    def log_message(self, *args):
-        pass
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Server/stack'))
+import mse_setup as ui
 
-server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-thread = Thread(target=server.serve_forever, daemon=True)
-thread.start()
-try:
-    setup = m.Setup(env={'MSE_PORT':'1','MSE_MODEL':'retired','MSE_ADMIN_URL':f'http://127.0.0.1:{server.server_port}', 'MSE_ADMIN_TOKEN': 'test-token'})
-    captured = []
-    def capture(editor):
-        captured.extend(editor.fields)
-        return False
-    with patch.object(m.FieldEditor, 'ask', capture):
-        assert setup.ask_settings() is False
-    model_field = captured[0]
-    assert model_field.choices == ['live-one', 'live-two'], model_field.choices
-    assert model_field.value == 'live-two'
-    model_field.value = 'retired'
-    assert model_field.check()
-    model_field.value = ''
-    editor = m.FieldEditor('model', [model_field])
-    box = MagicMock()
-    with patch.object(m, 'tty_stream', return_value=sys.stdin), patch.object(m, 'has_tty', return_value=True), \
-         patch.object(m, 'fd_is_tty', return_value=True), patch.object(m, 'CbreakSession', return_value=nullcontext()), \
-         patch.object(m, 'LiveBox', return_value=box), patch.object(m, 'hide_cursor'), \
-         patch.object(m, 'next_interactive_key', side_effect=['space', 'tab', 'tab', 'enter', 'enter']):
-        assert editor.ask()
-    assert model_field.value == 'live-two', model_field.value
-    setup.settings.update({'MODEL': 'live-model', 'QUOTA': '12'})
-    with patch.object(m.subprocess, 'run'):
-        ok, message = setup.push_settings()
-    assert ok, message
-    assert seen == [('/admin/quota', {'quota': 12}, 'test-token'), ('/admin/dump-quota', {'dumpQuota': 0}, 'test-token'), ('/admin/model', {'model': 'live-model'}, 'test-token')], seen
-    setup.settings['MODEL'] = 'unoffered'
-    with patch.object(m.subprocess, 'run'):
-        ok, message = setup.push_settings()
-    assert not ok and 'model not accepted' in message, message
-    print('PASS: TUI loads live model choices, cycles them, applies and reports rejection')
-finally:
-    server.shutdown()
-    server.server_close()
-    thread.join()
+
+def test_model_form():
+    saved = {'MSE_MODEL': 'retired'}
+    calls = []
+    accepted = {'value': True}
+    def opener(req, timeout):
+        path = req.full_url.split('/')[-1]
+        assert req.get_header('X-admin-token') == 'fixture-only'
+        calls.append((req.get_method(), path))
+        if path == 'models':
+            assert req.get_method() == 'GET'
+            data = {'ok': True, 'models': ['one','two'], 'model':'one'}
+        else:
+            assert path == 'model' and req.get_method() == 'POST'
+            assert json.loads(req.data) == {'model':'two'}
+            data = {'ok': accepted['value'], 'model': 'two'}
+        return io.BytesIO(json.dumps(data).encode())
+    def save(path, values, expected):
+        assert values == {'MSE_MODEL':'two'}
+        assert expected == {'MSE_MODEL':saved['MSE_MODEL']}
+        saved.update(values)
+    with ExitStack() as st:
+        def mock(obj, name, **kwargs):
+            return st.enter_context(patch.object(obj,name,**kwargs))
+        mock(ui,'width',return_value=64)
+        mock(ui,'panel'); mock(ui,'write')
+        mock(ui.subprocess,'run',side_effect=AssertionError('unexpected command'))
+        mock(ui.Path,'is_file',return_value=True)
+        mock(ui,'env_read',side_effect=lambda path:dict(saved))
+        write = mock(ui,'env_write',side_effect=save)
+        mock(ui,'open_admin',side_effect=opener)
+        app = ui.Setup(env={'MSE_ADMIN_URL':'https://example.net','MSE_ADMIN_TOKEN':'fixture-only','MSE_ENV_FILE':'/fixture/mse.env','MSE_MODEL':'retired'})
+        _, _, fields, _ = app.config_form('model')
+        model = fields[0]
+        assert model.choices == ['one','two'] and model.value == 'one'
+        model.value = 'retired'
+        assert model.check()
+        model.value = ''
+        with ExitStack() as keyboard:
+            term=MagicMock(); term.fileno.return_value=0
+            keyboard.enter_context(patch.object(ui,"COLOR",True))
+            for name,value in [('has_tty',True),('tty_stream',term),('fd_is_tty',True),('CbreakSession',nullcontext()),('LiveBox',MagicMock())]:
+                keyboard.enter_context(patch.object(ui,name,return_value=value))
+            keyboard.enter_context(patch.object(ui,'read_key',return_value='never'))
+            keyboard.enter_context(patch.object(ui,'next_interactive_key',side_effect=['space','tab','tab','enter','enter']))
+            keyboard.enter_context(patch.object(ui,'hide_cursor'));keyboard.enter_context(patch.object(ui,'show_cursor'))
+            assert ui.FieldEditor('Model',fields).ask() and model.value=='two'
+        def choose(editor):
+            editor.fields[0].value='two'
+            return True
+        with patch.object(ui.FieldEditor,'ask',choose):
+            accepted['value']=False
+            assert not app.ask_settings('model') and saved['MSE_MODEL']=='retired'
+            write.assert_not_called()
+            accepted['value']=True
+            assert app.ask_settings('model') and saved['MSE_MODEL']=='two'
+            write.assert_called_once()
+        assert calls == [('GET','models'),('GET','models'),('POST','model'),('GET','models'),('POST','model')]
+
+
+if __name__=='__main__':
+    test_model_form()
+    print('PASS: offline model choices, keyboard, exact scoped POST and rejection')

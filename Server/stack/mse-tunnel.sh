@@ -87,33 +87,9 @@ print(name)
 }
 
 write_state() {
-  local mode="$1" port="$2" url="$3"
-  mkdir -p "$STATE_DIR" 2>/dev/null || true
-  python3 - "$TUNNEL_BACKEND_FILE" "$mode" "$port" "$url" <<'PY' 2>/dev/null || true
-import json,sys,datetime
-path,mode,port,url=sys.argv[1:5]
-rec={"backend":"tailscale","mode":mode,"port":int(port or 0),"url":url,
-     "at":datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00","Z")}
-try:
-    old=json.load(open(path))
-    if isinstance(old,dict): rec={**old,**rec}
-except Exception:
-    pass
-json.dump(rec,open(path,"w"),indent=1)
-PY
-  if [ -f "$ENV_FILE" ] && [ -n "$url" ]; then
-    python3 - "$ENV_FILE" "MSE_PUBLIC_URL" "$url" <<'PY' 2>/dev/null || true
-import sys,re
-path,key,value=sys.argv[1:4]
-try:
-    lines=open(path).read().splitlines()
-except Exception:
-    lines=[]
-out=[l for l in lines if not l.startswith(key+"=")]
-out.append(f'{key}={value}')
-open(path,"w").write("\n".join(out)+"\n")
-PY
-  fi
+  local helper
+  helper="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/write-tunnel-state.js"
+  mkdir -p "$STATE_DIR" && node "$helper" "$TUNNEL_BACKEND_FILE" "$ENV_FILE" "$1" "$2" "$3"
 }
 
 verify_funnel_external() {
@@ -636,9 +612,9 @@ if json_mode:
 else:
     print("Tunnel Doctor:")
     print(f"  Backend:      {backend}")
-    print(f"  Domain:       {domain or '—'}")
-    print(f"  DNS A (v4):   {', '.join(dns_v4) if dns_v4 else ('none' if domain else '—')}")
-    print(f"  DNS AAAA (v6):{', '.join(dns_v6) if dns_v6 else ('none' if domain else '—')}")
+    print(f"  Domain:       {domain or 'N/A'}")
+    print(f"  DNS A (v4):   {', '.join(dns_v4) if dns_v4 else ('none' if domain else 'N/A')}")
+    print(f"  DNS AAAA (v6):{', '.join(dns_v6) if dns_v6 else ('none' if domain else 'N/A')}")
     lat_str = f" ({latency:.3f}s)" if http_ok else ""
     http_stat = f"{http_code} OK{lat_str}" if http_ok else f"FAIL ({http_err or http_code or 'no response'})"
     print(f"  Edge 443:     {http_stat}")

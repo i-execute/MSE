@@ -57,3 +57,54 @@ test('agent preserves a model identifier actually reported by the streaming back
   assert.match(await response.text(),/"model":"reported-by-backend"/);
  } finally {reportedModel=null;}
 });
+
+test('only actual successful streamed output carries an output-start marker', async () => {
+  const prior = router.CFG.upstreamUrl;
+  let mode = '';
+  const fixture = http.createServer((req, res) => {
+    req.resume();
+    req.once('end', () => {
+      if (mode === 'buffered') {
+        res.writeHead(200, {'content-type':'application/json'});
+        return res.end(JSON.stringify({choices:[{message:{content:'{"answer":"Fixture"}'}}]}));
+      }
+      res.writeHead(mode === 'failure' ? 503 : 200, {'content-type':'text/event-stream'});
+      res.write(event({content:''}));
+      if (mode === 'streamed') res.write(event({reasoning_content:'fixture-phase'}));
+      res.write(event({content:'{"answer":'}));
+      res.end(event({content:'"Fixture"}'}) + 'data: [DONE]\n\n');
+    });
+  });
+  await new Promise(resolve => fixture.listen(0, '127.0.0.1', resolve));
+  try {
+    router.CFG.upstreamUrl = 'http://127.0.0.1:' + fixture.address().port;
+    for (mode of ['streamed', 'buffered', 'failure']) {
+      const response = await post('/mse/v1/agent', {question:'Status fixture ' + mode, options:['Fixture']},
+        {authorization:'Bearer ' + key, accept:'text/event-stream'});
+      const frames = (await response.text()).trim().split(/\r?\n\r?\n/)
+        .filter(frame => frame.startsWith('event: '))
+        .map(frame => {
+          const [eventLine, data] = frame.split(/\r?\n/);
+          return [eventLine.slice(7), JSON.parse(data.slice(6))];
+        });
+      const last = frames.pop();
+      assert.equal(last[0], 'result');
+      assert.equal(last[1].ok, mode !== 'failure');
+      const stages = frames.map(([type, value]) => { assert.equal(type, 'stage'); return value; });
+      const expected = [{stage:'receiving response'}];
+      if (mode === 'streamed') expected.push({stage:'reasoning'}, {stage:'writing answer', phaseSource:'content-delta'});
+      else expected.push({stage:'writing answer'});
+      assert.deepEqual(stages, expected, mode);
+    }
+    const cached = await post('/mse/v1/agent', {question:'Status fixture streamed', options:['Fixture']},
+      {authorization:'Bearer ' + key, accept:'text/event-stream'});
+    assert.match(cached.headers.get('content-type'), /application\/json/);
+    const value = await cached.json();
+    assert.equal(value.cached, true);
+    assert.ok(!('phaseSource' in value));
+  } finally {
+    router.CFG.upstreamUrl = prior;
+    fixture.closeAllConnections();
+    await new Promise(resolve => fixture.close(resolve));
+  }
+});

@@ -1,4 +1,4 @@
-import { h, icon, button } from './ui.js'
+import { h, icon, button, coreMark, pageHeading, loadingLine, loadingMark, statePanel, inlineFormError } from './ui.js'
 import { redactText } from './activity.js'
 
 const units = ['mse-router', 'mse-bot']
@@ -17,14 +17,11 @@ const routeNames = {
 }
 const format = (template,values) => Object.entries(values).reduce((s,[k,v])=>s.replace('{'+k+'}',String(v)),template)
 const local = (ctx, value) => redactText(value, ctx.t.redacted)
-function pageHeading(ctx, title, caption) {
-  return h('div', { class: 'page-heading' }, h('h1', {}, title), caption ? h('p', { class: 'muted' }, caption) : null)
-}
 function item(ctx, title, value) {
   return h('div', { class: 'row list-row' }, h('span', { class: 'muted' }, title), h('strong', { class: 'row-value' }, local(ctx, value ?? ctx.t.noData)))
 }
 function errorBox(ctx, e, retry) {
-  return h('div', { class: 'empty-state' }, icon('warning'), h('h3', {}, ctx.t.checkFailed), h('p', { class: 'muted' }, e?.message ? local(ctx,e.message) : ctx.t.systemUnavailable), retry ? button(ctx.t.retry, retry) : null)
+  return statePanel({symbol:'warning',tone:'problem',level:'h3',title:ctx.t.checkFailed,message:e?.message ? local(ctx,e.message) : ctx.t.systemUnavailable,actions:retry && button(ctx.t.retry,retry)})
 }
 function stateOf(ctx, value) {
   if (value === 'active') return ctx.t.serviceActive
@@ -47,8 +44,8 @@ function rowLink(ctx, view, meta) {
 function runButton(ctx, label, fn, options = {}) {
   const b = button(label, async () => {
     if(b.disabled)return
-    b.setAttribute('aria-busy','true')
-    try{await fn(b)}catch(e){if(!ctx.signal?.aborted)ctx.toast(local(ctx,e?.message||ctx.t.unavailable),'error')}
+    if(!options.deferBusy)b.setAttribute('aria-busy','true')
+    try{await fn(b)}catch(e){if(!ctx.signal?.aborted)ctx.feedback(local(ctx,e?.message||ctx.t.unavailable),'error',b)}
     finally{b.removeAttribute('aria-busy')}
   }, options)
   return b
@@ -65,7 +62,7 @@ async function systemInfo(ctx, refresh = false) {
   throw new DOMException('Aborted','AbortError')
 }
 async function home(ctx) {
-  const root = h('div', { class: 'page stack system-page' }, pageHeading(ctx,ctx.t.systemTitle,ctx.t.systemHint))
+  const root = h('div', { class: 'page stack system-page' }, pageHeading(ctx.t.systemTitle,ctx.t.systemHint))
   const service = h('div', { class:'surface stack' })
   const info = await systemInfo(ctx).catch(() => null)
   const count = info && units.every(id=>['active','inactive','failed'].includes(info.services[id])) ? units.filter(id=>info.services[id]==='active').length : null
@@ -76,10 +73,10 @@ async function home(ctx) {
   return root
 }
 async function services(ctx) {
-  const root = h('div',{class:'page stack system-page'},pageHeading(ctx,ctx.t.services,ctx.t.serviceHint))
+  const root = h('div',{class:'page stack system-page'},pageHeading(ctx.t.services,ctx.t.serviceHint))
   const list = h('section',{class:'stack'})
   async function load(refresh) {
-    list.replaceChildren(h('div',{class:'skeleton',role:'status'},ctx.t.loadingSection))
+    list.replaceChildren(loadingLine(ctx.t.loadingSection))
     try {
       const data = await systemInfo(ctx,refresh)
       if (ctx.signal?.aborted) return
@@ -90,15 +87,16 @@ async function services(ctx) {
         const controls = h('div',{class:'actions'})
         const actions = value === 'active' ? ['restart','stop'] : ['inactive','failed'].includes(value) ? ['start','restart'] : []
         for (const action of actions) {
-          controls.append(runButton(ctx,ctx.t[action],async () => {
+          controls.append(runButton(ctx,ctx.t[action],async control => {
             const desc=action==='start'?'startService':action==='stop'?(id==='mse-router'?'stopRouter':'stopBot'):(id==='mse-router'?'restartRouter':'restartBot')
             const accepted=await ctx.confirm({title:format(ctx.t.serviceConfirmTitle,{action:ctx.t[action],service:id}),message:ctx.t[desc],confirmLabel:ctx.t[action],danger:action==='stop'})
             if (!accepted || ctx.signal?.aborted) return
+            control.setAttribute('aria-busy','true')
             await ctx.action('service',{id,value:action},{refresh:false})
             if(ctx.signal?.aborted)return
             ctx.cache.delete('system-info')
-            ctx.toast(ctx.t.serviceQueued,'success')
-          }, {kind:action==='stop'?'danger':'secondary'}))
+            ctx.feedback(ctx.t.serviceQueued,'success',control,'line')
+          }, {kind:action==='stop'?'danger':'secondary',deferBusy:true}))
         }
         if(actions.length)panel.append(controls);else panel.append(h('p',{class:'muted',text:ctx.t.serviceStatusUnavailable}));list.append(panel)
       }
@@ -109,17 +107,17 @@ async function services(ctx) {
   return root
 }
 function diagnostics(ctx) {
-  const root=h('div',{class:'page stack system-page'},pageHeading(ctx,ctx.t.diagnostics,ctx.t.diagnosticsHint))
-  const results=h('section',{class:'stack'},h('div',{class:'empty-state'},icon('activity'),h('p',{},ctx.t.diagnosticsPending)))
+  const root=h('div',{class:'page stack system-page'},pageHeading(ctx.t.diagnostics,ctx.t.diagnosticsHint))
+  const results=h('section',{class:'stack'},statePanel({symbol:'activity',message:ctx.t.diagnosticsPending}))
   const run=runButton(ctx,ctx.t.runDiagnostics,async()=>{
     let report=null
-    const checks=[]
+    const checks=[], mark=loadingMark()
     function display(stage){
       if(ctx.signal?.aborted)return
       const passed=checks.filter(c=>c?.ok===true).length
       const unknown=checks.some(c=>c?.ok!==true&&c?.ok!==false)
-      const summary=stage?stage:report?.verdict==='CRITICAL'?ctx.t.diagnosticsCritical:checks.some(c=>c?.ok===false)?ctx.t.diagnosticsDegraded:unknown?ctx.t.diagnosticsPartial:report?.verdict==='HEALTHY'?ctx.t.diagnosticsHealthy:ctx.t.checksReported
-      const headline=h('div',{class:'surface stack'},h('span',{class:'eyebrow'},ctx.t.diagnosticsResult),h('h2',{role:stage?'status':null},summary),checks.length?h('div',{class:'metric'},format(ctx.t.checksCount,{passed,total:checks.length})):null)
+      const summary=stage?stage:report?.verdict==='CRITICAL'?ctx.t.diagnosticsCritical:checks.some(c=>c?.ok===false)?ctx.t.diagnosticsDegraded:unknown?ctx.t.diagnosticsPartial:report?.verdict==='DEGRADED'?ctx.t.diagnosticsDegraded:report?.verdict==='HEALTHY'?ctx.t.diagnosticsHealthy:ctx.t.checksReported
+      const headline=h('div',{class:'surface stack'},h('span',{class:'eyebrow'},ctx.t.diagnosticsResult),stage?h('div',{class:'diagnostic-loading'},mark,h('h2',{role:'status'},summary)):h('h2',{},summary),checks.length?h('div',{class:'metric'},format(ctx.t.checksCount,{passed,total:checks.length})):null)
       const list=h('div',{class:'list'})
       for(const c of checks){
         const known=c?.ok===true||c?.ok===false
@@ -128,10 +126,9 @@ function diagnostics(ctx) {
       }
       results.replaceChildren(headline)
       if(checks.length)results.append(list)
-      if(Number.isFinite(report?.gateway?.latency_ms))results.append(item(ctx,ctx.t.gatewayLatency,report.gateway.latency_ms+' ms'))
-      if(Number.isFinite(report?.router?.latency_ms))results.append(item(ctx,ctx.t.providerLatency,report.router.latency_ms+' ms'))
+      if(Number.isFinite(report?.gateway?.latency_ms)&&report.gateway.latency_ms>=0)results.append(item(ctx,ctx.t.gatewayLatency,report.gateway.latency_ms+' ms'))
+      if(Number.isFinite(report?.router?.latency_ms)&&report.router.latency_ms>=0)results.append(item(ctx,ctx.t.providerLatency,report.router.latency_ms+' ms'))
       if(report?.timestamp)results.append(item(ctx,ctx.t.timestamp,report.timestamp))
-      if(stage)results.append(h('div',{class:'skeleton','aria-hidden':'true'}))
     }
     display(ctx.t.diagnosticsGatewayStep)
     try{
@@ -144,7 +141,7 @@ function diagnostics(ctx) {
       const data=await systemInfo(ctx,true)
       if(ctx.signal?.aborted)return
       const value=data.services['mse-bot']
-      checks.push({name:ctx.t.telegramBot,ok:value==null?null:value==='active',detail:stateOf(ctx,value)})
+      checks.push({name:ctx.t.telegramBot,ok:value==='active'?true:['inactive','failed'].includes(value)?false:null,detail:stateOf(ctx,value)})
       checks.push({name:ctx.t.dashboardService,ok:true,detail:ctx.t.diagnosticsFromServer})
     }catch(e){if(ctx.signal?.aborted)return;checks.push({name:ctx.t.telegramBot,ok:null,detail:ctx.t.serviceStatusUnavailable},{name:ctx.t.dashboardService,ok:null,detail:ctx.t.serviceStatusUnavailable})}
     display(ctx.t.diagnosticsTunnelStep)
@@ -160,7 +157,7 @@ function diagnostics(ctx) {
   return root
 }
 function network(ctx) {
-  const root = h('div',{class:'page stack system-page'},pageHeading(ctx,ctx.t.network,ctx.t.networkHint))
+  const root = h('div',{class:'page stack system-page'},pageHeading(ctx.t.network,ctx.t.networkHint))
   const result = h('section',{class:'stack'})
   function present(data) {
     if (ctx.signal?.aborted) return
@@ -172,24 +169,25 @@ function network(ctx) {
     result.replaceChildren(h('section',{class:'surface stack'},h('h2',{class:'section-title'},ctx.t.status),...(rows.length?rows:[h('p',{class:'muted'},ctx.t.noData)])))
   }
   const check = runButton(ctx,ctx.t.status,async () => {
-    result.replaceChildren(h('div',{class:'skeleton',role:'status'},ctx.t.loadingSection))
+    result.replaceChildren(loadingLine(ctx.t.loadingSection))
     try { present(await ctx.request('tunnel',{value:''},{signal:ctx.signal})) }
     catch (e) { if(!ctx.signal?.aborted) result.replaceChildren(errorBox(ctx,e)) }
   },{kind:'primary'})
   const operations = h('section',{class:'surface stack'},h('h2',{class:'section-title'},ctx.t.network))
   for (const [value,name] of [['doctor','check'],['up','login'],['funnel','funnel'],['serve','serve'],['funnel-reset','reset'],['off','off']]) {
     const dangerous = value !== 'doctor'
-    operations.append(runButton(ctx,ctx.t[name],async () => {
+    operations.append(runButton(ctx,ctx.t[name],async control => {
       if (dangerous && !await ctx.confirm({title:ctx.t[name],message:ctx.t.networkWarning,confirmLabel:ctx.t[name],danger:true})) return
       if (ctx.signal?.aborted) return
+      control.setAttribute('aria-busy','true')
       present(await ctx.request('tunnel',{value},{signal:ctx.signal}))
-    },{kind:dangerous?'secondary':'quiet'}))
+    },{kind:dangerous?'secondary':'quiet',deferBusy:dangerous}))
   }
   root.append(check,result,operations)
   return root
 }
 async function telegram(ctx) {
-  const root=h('div',{class:'page stack system-page'},pageHeading(ctx,ctx.t.telegramSettings,ctx.t.telegramSettingsHint))
+  const root=h('div',{class:'page stack system-page'},pageHeading(ctx.t.telegramSettings,ctx.t.telegramSettingsHint))
   try {
     const data=await systemInfo(ctx)
     root.append(h('section',{class:'surface stack'},item(ctx,ctx.t.telegramBot,stateOf(ctx,data.services['mse-bot'])),item(ctx,ctx.t.ownerLabel,data.owner),h('p',{class:'muted'},ctx.t.ownerManaged)),h('section',{class:'list'},rowLink(ctx,'credentials'),rowLink(ctx,'notifications')))
@@ -197,28 +195,28 @@ async function telegram(ctx) {
   return root
 }
 async function notifications(ctx) {
-  const root = h('div',{class:'page stack system-page'},pageHeading(ctx,ctx.t.notifications,ctx.t.notificationHint))
+  const root = h('div',{class:'page stack system-page'},pageHeading(ctx.t.notifications,ctx.t.notificationHint))
   try {
     const data = await systemInfo(ctx)
     let baseline=data.interval??''
     const input = h('input',{type:'number',inputmode:'numeric',min:'0',max:'99999999',step:'1',required:true,name:'value',value:baseline})
     input.addEventListener('input',()=>ctx.setDirty?.(input.value!==baseline))
-    const error = h('p',{class:'field-error',role:'alert',hidden:true})
+    const error=inlineFormError(input)
     const save = h('button',{type:'submit',class:'btn btn-primary'},ctx.t.save)
-    const form = h('form',{class:'surface stack'},h('label',{class:'field'},ctx.t.interval,input,h('small',{class:'muted'},ctx.t.notificationZero)),error,save)
+    const form = h('form',{novalidate:true,class:'surface stack'},h('label',{class:'field'},ctx.t.interval,input,h('small',{class:'muted'},ctx.t.notificationZero)),error.node,save)
     form.addEventListener('submit',async e=>{
       e.preventDefault(); if(save.disabled)return
-      if(!/^[0-9]{1,8}$/.test(input.value)){error.hidden=false;error.textContent=ctx.t.invalidNumber;return}
-      save.disabled=true;error.hidden=true
-      try { await ctx.action('config',{id:'MSE_REQUEST_NOTIFY_EVERY',value:input.value},{refresh:false});if(ctx.signal?.aborted)return;baseline=input.value;ctx.setDirty?.(false);ctx.cache.delete('system-info');ctx.toast(ctx.t.saved,'success') }
-      catch(e){error.hidden=false;error.textContent=local(ctx,e?.message||ctx.t.unavailable)}finally{save.disabled=false}
+      if(!/^[0-9]{1,8}$/.test(input.value)){error.show(ctx.t.invalidNumber,input);return}
+      const submitted=input.value;save.disabled=true;save.setAttribute('aria-busy','true');error.clear()
+      try { await ctx.action('config',{id:'MSE_REQUEST_NOTIFY_EVERY',value:submitted},{refresh:false});if(ctx.signal?.aborted)return;baseline=submitted;const changed=input.value!==baseline;ctx.setDirty?.(changed);ctx.cache.delete('system-info');if(changed)ctx.feedback(ctx.t.previousSaved,'info',save);else ctx.feedback(ctx.t.saved,'success',save,'check') }
+      catch(e){error.show(local(ctx,e?.message||ctx.t.unavailable))}finally{save.disabled=false;save.removeAttribute('aria-busy')}
     })
     root.append(form)
   } catch(e){root.append(errorBox(ctx,e,()=>ctx.navigate('system','notifications')))}
   return root
 }
 async function credentials(ctx) {
-  const root = h('div',{class:'page stack system-page'},pageHeading(ctx,ctx.t.credentials,ctx.t.credentialHint))
+  const root = h('div',{class:'page stack system-page'},pageHeading(ctx.t.credentials,ctx.t.credentialHint))
   try {
     const data = await systemInfo(ctx)
     const list = h('section',{class:'list'})
@@ -226,19 +224,20 @@ async function credentials(ctx) {
       const b = h('button',{type:'button',class:'list-row setting-link'},h('span',{class:'row-icon'},icon('key')),h('span',{class:'row-main'},h('strong',{},ctx.t[name]),h('small',{class:'muted'},data.config[id]===true?ctx.t.configured:data.config[id]===false?ctx.t.notConfigured:ctx.t.statusUnknown)),icon('chevron'))
       b.addEventListener('click',()=>{
         const input = h('input',{name:'value',type:'password',required:true,autocomplete:'off',spellcheck:'false',autocapitalize:'none',placeholder:ctx.t.newSecret})
-        const err = h('p',{class:'field-error',role:'alert',hidden:true})
+        const err=inlineFormError(input)
         const replace = h('button',{type:'submit',class:'btn btn-primary'},ctx.t.replace)
-        const form = h('form',{class:'stack'},h('p',{class:'muted'},ctx.t.credentialHint),h('label',{class:'field'},ctx.t.newSecret,input),err,replace)
-        let closed=false
-        const close = ctx.showSheet({title:ctx.t[name],body:form,onClose:()=>{closed=true;input.value=''}})
+        const form = h('form',{novalidate:true,class:'stack'},h('p',{class:'muted'},ctx.t.credentialHint),h('label',{class:'field'},ctx.t.newSecret,input),err.node,replace)
+        let closed=false,saving=false
+        const close = ctx.openPage({title:ctx.t[name],body:form,onBeforeClose:()=>!saving,onClose:()=>{closed=true;input.value=''}})
         form.addEventListener('submit',async event=>{
           event.preventDefault();if(replace.disabled||closed)return
+          if(!input.value.trim()){err.show(ctx.t.invalid,input);return}
           const ok=await ctx.confirm({title:ctx.t.replace,message:ctx.t.credentialConfirm,confirmLabel:ctx.t.replace,danger:true})
           if(!ok||closed)return
           const raw=input.value.trim();if(!raw)return
-          input.value='';replace.disabled=true;err.hidden=true
-          try{await ctx.action('config',{id,value:raw},{refresh:false});if(closed||ctx.signal?.aborted)return;ctx.cache.delete('system-info');const tag=b.querySelector('small');if(tag)tag.textContent=ctx.t.configured;close();ctx.toast(ctx.t.credentialSaved,'success')}
-          catch(e){if(!closed){err.hidden=false;err.textContent=ctx.t.invalid}}finally{replace.disabled=false}
+          saving=true;input.disabled=true;input.value='';replace.disabled=true;err.clear()
+          try{await ctx.action('config',{id,value:raw},{refresh:false});if(closed||ctx.signal?.aborted)return;ctx.cache.delete('system-info');const tag=b.querySelector('small');if(tag)tag.textContent=ctx.t.configured;close();ctx.feedback(ctx.t.credentialSaved,'success',b,'check')}
+          catch(e){if(!closed&&!ctx.signal.aborted){err.show(e.code==='invalid'?ctx.t.invalid:ctx.t.credentialUnconfirmed)}}finally{saving=false;input.disabled=false;replace.disabled=false}
         })
       })
       list.append(b)
@@ -248,16 +247,17 @@ async function credentials(ctx) {
   return root
 }
 function maintenance(ctx) {
-  const root=h('div',{class:'page stack system-page'},pageHeading(ctx,ctx.t.maintenance,ctx.t.maintenanceHint))
-  root.append(h('section',{class:'surface stack'},h('h2',{},ctx.t.update),h('p',{class:'muted'},ctx.t.updatePrompt),runButton(ctx,ctx.t.updateMse,async()=>{
+  const root=h('div',{class:'page stack system-page'},pageHeading(ctx.t.maintenance,ctx.t.maintenanceHint))
+  root.append(h('section',{class:'surface stack'},h('h2',{},ctx.t.update),h('p',{class:'muted'},ctx.t.updatePrompt),runButton(ctx,ctx.t.updateMse,async control=>{
     if(!await ctx.confirm({title:ctx.t.updateMse,message:ctx.t.updatePrompt,confirmLabel:ctx.t.updateMse,danger:true}))return
     if(ctx.signal?.aborted)return
-    await ctx.action('update',{}, {refresh:false});if(ctx.signal?.aborted)return;ctx.toast(ctx.t.serviceQueued,'success')
-  },{kind:'danger'})))
+    control.setAttribute('aria-busy','true')
+    await ctx.action('update',{}, {refresh:false});if(ctx.signal?.aborted)return;ctx.feedback(ctx.t.serviceQueued,'success',control,'line')
+  },{kind:'danger',deferBusy:true})))
   return root
 }
 async function about(ctx) {
-  const root=h('div',{class:'page stack system-page'},pageHeading(ctx,ctx.t.about,ctx.t.aboutHint))
+  const root=h('div',{class:'page stack system-page'},h('div',{class:'about-heading'},h('span',{class:'about-slot'},coreMark('about-mark',72)),pageHeading(ctx.t.about,ctx.t.aboutHint)))
   const data=await systemInfo(ctx).catch(()=>null)
   root.append(h('section',{class:'list'},
     item(ctx,ctx.t.version,ctx.state?.version),item(ctx,ctx.t.publicEndpoint,ctx.state?.publicUrl),item(ctx,ctx.t.ownerLabel,data?.owner),item(ctx,ctx.t.gateway,ctx.state?.gatewayOffline?ctx.t.noGateway:Array.isArray(ctx.state?.devices)?ctx.t.gatewayResponding:ctx.t.gatewayUnverified)))

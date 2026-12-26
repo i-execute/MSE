@@ -19,7 +19,7 @@ const path = require('path');
 const UI_PATH = path.join(__dirname, '../Extensions/src/mse-ui.js');
 const ROUTER_PATH = path.join(__dirname, '../Server/mse-router.js');
 const BRIDGE_PATH = path.join(__dirname, '../Extensions/src/mse-bridge.js');
-const ARTIFACT_PATH = path.join(__dirname, '../Storage/artifacts/mse.user.js');
+const ARTIFACT_PATH = path.join(__dirname, '../Extensions/iOS/mse.user.js');
 
 
 
@@ -298,19 +298,19 @@ function createMockEnvironment() {
 test('BUG-01: textOf delimiter & word separation across sibling and child DOM nodes', () => {
   const uiCode = fs.readFileSync(UI_PATH, 'utf8');
 
-  
+
   assert.ok(uiCode.includes('function textOf(node, delimiter)'), 'textOf must accept delimiter parameter');
   assert.ok(uiCode.includes('var isBlock ='), 'textOf must detect block level elements');
 
-  
+
   const { doc, MockNode } = createMockEnvironment();
 
-  
+
   const fnMatch = uiCode.match(/function textOf\(node, delimiter\) \{[\s\S]*?\n    \}/);
   assert.ok(fnMatch, 'Extracted textOf implementation');
   const textOf = new Function('node', 'delimiter', fnMatch[0] + '\nreturn textOf(node, delimiter);');
 
-  
+
   const container = doc.createElement('div');
   const s1 = doc.createElement('span'); s1.textContent = 'skeleton';
   const s2 = doc.createElement('span'); s2.textContent = 'skeleti';
@@ -322,11 +322,11 @@ test('BUG-01: textOf delimiter & word separation across sibling and child DOM no
   const plainRes = textOf(container);
   assert.strictEqual(plainRes, 'skeleton skeleti membrum', 'textOf must insert space between adjacent spans');
 
-  
+
   const slashRes = textOf(container, ' / ');
   assert.strictEqual(slashRes, 'skeleton / skeleti / membrum', 'textOf must use custom delimiter without trailing separator');
 
-  
+
   const containerHidden = doc.createElement('div');
   const visible1 = doc.createElement('span'); visible1.textContent = 'Corpus';
   const hidden = doc.createElement('span'); hidden.textContent = 'a.'; hidden.classList.add('accesshide');
@@ -344,7 +344,7 @@ test('BUG-01: textOf delimiter & word separation across sibling and child DOM no
 test('BUG-02 & BUG-03: Multi-select checkbox filling is flicker-free and checks exact N checkboxes', () => {
   const uiCode = fs.readFileSync(UI_PATH, 'utf8');
 
-  
+
   assert.ok(uiCode.includes('shouldBeChecked = chosen.indexOf(a) >= 0'), 'applyAnswer must determine target selection');
   assert.ok(uiCode.includes('a.input.checked = shouldBeChecked'), 'applyAnswer must set input.checked directly');
   assert.ok(uiCode.includes("new win.Event('input', {bubbles:true})") || uiCode.includes("new win.Event('input'"), 'applyAnswer must dispatch input event');
@@ -352,7 +352,7 @@ test('BUG-02 & BUG-03: Multi-select checkbox filling is flicker-free and checks 
 
   const { doc, win, events } = createMockEnvironment();
 
-  
+
   const block = doc.createElement('div');
   block.className = 'que multichoice';
 
@@ -381,7 +381,7 @@ test('BUG-02 & BUG-03: Multi-select checkbox filling is flicker-free and checks 
     controls: []
   };
 
-  
+
   const agentSelection = [
     'Arteria carotis interna',
     'Arteria subclavia',
@@ -396,13 +396,13 @@ test('BUG-02 & BUG-03: Multi-select checkbox filling is flicker-free and checks 
     agentPick: true
   };
 
-  
+
   const normMatch = uiCode.match(/function norm\(s\) \{([\s\S]*?)\n    \}/);
   const cleanAnsValMatch = uiCode.match(/function cleanAnsVal\(val\) \{([\s\S]*?)\n    \}/);
   const norm = new Function('s', normMatch[0] + '\nreturn norm(s);');
   const cleanAnsVal = new Function('val', cleanAnsValMatch[0] + '\nreturn cleanAnsVal(val);');
 
-  
+
   const checks = q.answers.filter((a) => a.kind === 'choice' && a.input && a.input.type === 'checkbox');
   const faArr = fullAnswer.split('|').map((x) => x.trim()).filter(Boolean);
 
@@ -418,7 +418,7 @@ test('BUG-02 & BUG-03: Multi-select checkbox filling is flicker-free and checks 
 
   assert.strictEqual(chosen.length, 3, 'Must match all 3 target choices');
 
-  
+
   checks.forEach((a) => {
     const shouldBeChecked = chosen.indexOf(a) >= 0;
     if (a.input.checked !== shouldBeChecked) {
@@ -428,18 +428,18 @@ test('BUG-02 & BUG-03: Multi-select checkbox filling is flicker-free and checks 
     }
   });
 
-  
+
   const checkedBoxes = checks.filter((a) => a.input.checked);
   assert.strictEqual(checkedBoxes.length, 3, 'BUG-03: Exactly 3 checkboxes must be checked in the DOM');
   assert.strictEqual(checkedBoxes[0].text, 'Arteria carotis interna');
   assert.strictEqual(checkedBoxes[1].text, 'Arteria subclavia');
   assert.strictEqual(checkedBoxes[2].text, 'Arteria vertebralis');
 
-  
+
   assert.strictEqual(checks[1].input.checked, false, 'Unselected option 2 must remain unchecked');
   assert.strictEqual(checks[4].input.checked, false, 'Unselected option 5 must remain unchecked');
 
-  
+
   const inputEvents = events.filter((e) => e.type === 'input');
   const changeEvents = events.filter((e) => e.type === 'change');
   assert.strictEqual(inputEvents.length, 3, 'Must dispatch input events without flicker');
@@ -453,13 +453,13 @@ test('BUG-04: Dropdown matching preserves Russian/Latin declension ordinals (1-�
   const uiCode = fs.readFileSync(UI_PATH, 'utf8');
   const routerCode = fs.readFileSync(ROUTER_PATH, 'utf8');
 
-  
+
   const normMatch = uiCode.match(/function norm\(s\) \{([\s\S]*?)\n    \}/);
   const cleanAnsValMatch = uiCode.match(/function cleanAnsVal\(val\) \{([\s\S]*?)\n    \}/);
   const norm = new Function('s', normMatch[0] + '\nreturn norm(s);');
   const cleanAnsVal = new Function('val', cleanAnsValMatch[0] + '\nreturn cleanAnsVal(val);');
 
-  
+
   assert.strictEqual(cleanAnsVal('1-е'), '1-е', '1-е must not be stripped to "е"');
   assert.strictEqual(cleanAnsVal('2-е'), '2-е', '2-е must not be stripped to "е"');
   assert.strictEqual(cleanAnsVal('3-е'), '3-е', '3-е must not be stripped to "е"');
@@ -471,7 +471,7 @@ test('BUG-04: Dropdown matching preserves Russian/Latin declension ordinals (1-�
   assert.strictEqual(norm('1-е'), '1-е');
   assert.strictEqual(norm('3-е'), '3-е');
 
-  
+
   const { doc, win, events, MockOptionNode } = createMockEnvironment();
   const select = doc.createElement('select');
 
@@ -481,27 +481,27 @@ test('BUG-04: Dropdown matching preserves Russian/Latin declension ordinals (1-�
   const opt1 = new MockOptionNode('val1', '1-е');
 
   select.appendChild(optPlaceholder);
-  select.appendChild(opt3); 
+  select.appendChild(opt3);
   select.appendChild(opt2);
   select.appendChild(opt1);
 
-  
-  select.selectedIndex = 1; 
+
+  select.selectedIndex = 1;
   assert.strictEqual(select.value, 'val3', 'Initial default value is 3-е');
 
-  
+
   const targetVal = cleanAnsVal('1-е');
   const opts = select.options.filter((o) => norm(o.textContent) === norm(targetVal) || o.value === targetVal);
   assert.strictEqual(opts.length, 1, 'Must find exact match for 1-е');
   assert.strictEqual(opts[0].textContent, '1-е');
 
-  
+
   const applyFnMatch = uiCode.match(/function applySelectOption\(selectNode, optionNode\) \{([\s\S]*?)\n    \}/);
   const applySelectOption = new Function('selectNode', 'optionNode', 'win', applyFnMatch[0] + '\nreturn applySelectOption(selectNode, optionNode);');
 
   applySelectOption(select, opts[0], win);
 
-  
+
   assert.strictEqual(select.value, 'val1', 'Dropdown value must be overridden to 1-е');
   assert.strictEqual(select.selectedIndex, 3, 'SelectedIndex must point to 1-е');
   assert.strictEqual(opt1.selected, true, 'Option 1-е must be marked selected');
@@ -516,12 +516,12 @@ test('BUG-05: 90-second watchdog stage timeout triggers visible popup error stat
   const uiCode = fs.readFileSync(UI_PATH, 'utf8');
   const bridgeCode = fs.readFileSync(BRIDGE_PATH, 'utf8');
 
-  
+
   assert.ok(uiCode.includes('STAGE_HARD_TIMEOUT_MS = 90000') || uiCode.includes('90000'), 'UI must define 90s stage watchdog timeout');
   assert.ok(uiCode.includes('the agent did not answer in 90 s'), 'UI must produce visible 90s timeout message');
   assert.ok(bridgeCode.includes('agentTimeoutMs: 90000'), 'Bridge CONFIG must specify 90000ms');
 
-  
+
   const state = {
     agent: { state: 'running', stage: 'reasoning…', text: null },
     route: 'answers'
@@ -530,7 +530,7 @@ test('BUG-05: 90-second watchdog stage timeout triggers visible popup error stat
   const logs = [];
   function logAdd(kind, ok, text) { logs.push({ kind, ok, text }); }
 
-  
+
   if (state.agent && state.agent.state === 'running') {
     logAdd('stage', false, 'timeout: reasoning exceeded 90s');
     logAdd('agent', false, 'the agent did not answer in 90 s');
@@ -550,12 +550,12 @@ test('BUG-06: Dropdowns-only matching questions harvest options from <select><op
   const uiCode = fs.readFileSync(UI_PATH, 'utf8');
   const routerCode = fs.readFileSync(ROUTER_PATH, 'utf8');
 
-  
+
   assert.ok(uiCode.includes('selectControls.forEach'), 'readQuestion must harvest options from selectControls');
 
   const { doc, win, MockOptionNode } = createMockEnvironment();
 
-  
+
   const block = doc.createElement('div');
   block.className = 'que match';
 
@@ -592,7 +592,7 @@ test('BUG-06: Dropdowns-only matching questions harvest options from <select><op
   table.appendChild(tbody);
   block.appendChild(table);
 
-  
+
   const answers = [];
   const controls = [
     { kind: 'select', node: sel1, label: 'Masculinum' },
@@ -603,7 +603,7 @@ test('BUG-06: Dropdowns-only matching questions harvest options from <select><op
   const seenOpts = {};
   controls.forEach((ctrl, cIdx) => {
     ctrl.node.options.forEach((opt) => {
-      if (!opt.value) return; 
+      if (!opt.value) return;
       const txt = opt.textContent.trim();
       if (txt && !seenOpts[txt]) {
         seenOpts[txt] = true;
@@ -616,7 +616,7 @@ test('BUG-06: Dropdowns-only matching questions harvest options from <select><op
   assert.strictEqual(answers[0].text, 'acres');
   assert.strictEqual(answers[1].text, 'acria');
 
-  
+
   const router = require(ROUTER_PATH);
   const prompt = router.buildAgentPrompt({
     question: 'Образуйте форму Nominativus Pluralis для прилагательных: acer, acris, acre',
@@ -630,9 +630,11 @@ test('BUG-06: Dropdowns-only matching questions harvest options from <select><op
   });
 
   const promptUser = Array.isArray(prompt) ? prompt.find((m) => m.role === 'user').content : '';
-  assert.ok(promptUser.includes('Masculinum'), 'Prompt includes field labels');
-  assert.ok(promptUser.includes('acres / acria'), 'Prompt includes per-dropdown option choices');
-  assert.ok(!promptUser.includes('Invalid matching data'), 'Prompt does not trigger invalid matching data error');
+  const promptData = JSON.parse(promptUser);
+  assert.equal(promptData.type, 'match');
+  assert.ok(promptData.fields.some(field => field.label.includes('Masculinum')), 'User data includes field labels');
+  assert.ok(promptData.fields.every(field => field.options.join(' / ') === 'acres / acria'), 'User data includes per-dropdown option choices');
+  assert.ok(!prompt.find(m => m.role === 'system').content.includes('Masculinum'), 'User-controlled labels never enter system instruction');
 });
 
 
@@ -641,7 +643,7 @@ test('BUG-06: Dropdowns-only matching questions harvest options from <select><op
 test('BUG-07: Option sanitization filters strings <2 chars and corrupted sets fall back with diag log', () => {
   const uiCode = fs.readFileSync(UI_PATH, 'utf8');
 
-  
+
   const isCorruptedMatch = uiCode.match(/function isCorruptedOption\(opt\) \{([\s\S]*?)\n    \}/);
   const sanitizeMatch = uiCode.match(/function sanitizeOptions\(opts, questionText\) \{([\s\S]*?)\n    \}/);
 
@@ -652,7 +654,7 @@ test('BUG-07: Option sanitization filters strings <2 chars and corrupted sets fa
   const sanitizeOptions = new Function('opts', 'questionText', 'logAdd', 'isCorruptedOption',
     sanitizeMatch[0] + '\nreturn sanitizeOptions(opts, questionText);');
 
-  
+
   assert.strictEqual(isCorruptedOption('a'), true, 'Single char "a" is corrupted');
   assert.strictEqual(isCorruptedOption('  x  '), true, 'Single char "x" is corrupted');
   assert.strictEqual(isCorruptedOption(''), true, 'Empty string is corrupted');
@@ -660,13 +662,13 @@ test('BUG-07: Option sanitization filters strings <2 chars and corrupted sets fa
   assert.strictEqual(isCorruptedOption('iesiaais'), true, 'Known garbled string "iesiaais" is corrupted');
   assert.strictEqual(isCorruptedOption('iisesiaa'), true, 'Known garbled string "iisesiaa" is corrupted');
 
-  
+
   const validOpts = ['Skeleton', 'Membrum', 'Musculus'];
   const resValid = sanitizeOptions(validOpts, 'Question text', logAdd, isCorruptedOption);
   assert.deepStrictEqual(resValid, validOpts, 'Valid options are preserved');
   assert.strictEqual(logs.length, 0, 'No diag logged for valid options');
 
-  
+
   const corruptedOpts = ['iesiaais', 'iisesiaa', 'a', ''];
   const resCorrupted = sanitizeOptions(corruptedOpts, 'Question text', logAdd, isCorruptedOption);
   assert.deepStrictEqual(resCorrupted, [], 'Corrupted set must return empty array to fallback to raw text');

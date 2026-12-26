@@ -31,9 +31,15 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { URL } = require('url');
+const { buildInstruction } = require('./instruction-registry');
+const { agentType, nonAnswerableType, agentCacheMetadata, serializeAgentQuestionData, parseAgentEnvelope, publicAnswerConfidence, publicAnswerReason, normalizeAgentAnswer, ANSWER_INSTRUCTION_FORMAT } = require('./instruction-request');
 const { StringDecoder } = require('string_decoder');
 const { EventEmitter } = require('events');
 const dumps = require('./mse-dumps');
+const diagnostic = require('./diagnostic-summary');
+const safeLog = require('./private-log');
+const {readPrivate, replacePrivate, adminCredential} = require('./private-files');
+const observation = require('./request-observations');
 
 const here = __dirname;
 
@@ -43,9 +49,10 @@ const DATA_DIR = path.resolve(process.env.MSE_DATA_DIR || process.env.MSE_STATE_
 const { Provider, lookup } = require('./mse-provider');
 const provider = new Provider(path.join(DATA_DIR, 'provider.json'));
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
+const operations = observation.journal(DATA_DIR);
 const PORT = Number(process.env.MSE_PORT);
 const HOST = process.env.MSE_HOST || '127.0.0.1';
-const VERSION = '2.19.1';
+const VERSION = '1.0.0';
 const UPSTREAM_HOST = process.env.MSE_UPSTREAM_HOST || '127.0.0.1';
 const UPSTREAM_PORT = Number(process.env.MSE_UPSTREAM_PORT);
 const UPSTREAM_TLS = String(process.env.MSE_UPSTREAM_TLS || '') === '1';
@@ -55,45 +62,86 @@ const UPSTREAM_KEY = process.env.MSE_UPSTREAM_KEY || '';
 function createSocksConnection(proxyUrlStr, targetHost, targetPort, timeoutMs, onConnect) {
   let proxyUrl;
   try { proxyUrl = new URL(proxyUrlStr); } catch (e) { return onConnect(e); }
-  const s = net.connect({ host: proxyUrl.hostname, port: Number(proxyUrl.port) || 1080 });
+  const hostBuf = Buffer.from(String(targetHost), 'utf8');
+  if (!hostBuf.length || hostBuf.length > 255 || !Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) {
+    return onConnect(new Error('Invalid SOCKS5 destination'));
+  }
+  let s;
+  try { s = net.connect({ host: proxyUrl.hostname, port: Number(proxyUrl.port) || 1080 }); }
+  catch (e) { return onConnect(e); }
   let done = false;
-  function finish(err, sock) {
+  let stage = 'greeting';
+  let frame = Buffer.alloc(2);
+  let received = 0;
+  const deadline = setTimeout(() => finish(new Error('SOCKS5 proxy connection timeout')), Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 15000);
+  function expect(next, bytes) {
+    stage = next;
+    frame = Buffer.alloc(bytes);
+    received = 0;
+  }
+  function failClosed() { finish(new Error('SOCKS5 proxy disconnected during handshake')); }
+  function failSocket(err) { finish(err); }
+  function connected() { s.write(Buffer.from([0x05, 0x01, 0x00])); }
+  function finish(err, trailing) {
     if (done) return;
     done = true;
-    s.removeAllListeners('error');
-    s.removeAllListeners('timeout');
-    if (err) { try { s.destroy(); } catch (_) {} onConnect(err); }
-    else onConnect(null, sock);
-  }
-  s.setTimeout(timeoutMs || 15000, () => finish(new Error('SOCKS5 proxy connection timeout')));
-  s.on('error', (e) => finish(e));
-  s.once('connect', () => {
-    
-    s.write(Buffer.from([0x05, 0x01, 0x00]));
-    s.once('data', (greetingResp) => {
-      if (greetingResp[0] !== 0x05 || greetingResp[1] !== 0x00) {
-        return finish(new Error('SOCKS5 proxy authentication rejected: ' + greetingResp[1]));
-      }
-      
-      const hostBuf = Buffer.from(targetHost, 'utf8');
-      const reqBuf = Buffer.alloc(4 + 1 + hostBuf.length + 2);
-      reqBuf[0] = 0x05;
-      reqBuf[1] = 0x01;
-      reqBuf[2] = 0x00;
-      reqBuf[3] = 0x03; 
-      reqBuf[4] = hostBuf.length;
-      hostBuf.copy(reqBuf, 5);
-      reqBuf.writeUInt16BE(targetPort, 5 + hostBuf.length);
-      s.write(reqBuf);
-      s.once('data', (connectResp) => {
-        if (connectResp[0] !== 0x05 || connectResp[1] !== 0x00) {
-          return finish(new Error('SOCKS5 connection failed, status: ' + connectResp[1]));
-        }
-        s.setTimeout(0);
-        finish(null, s);
-      });
+    clearTimeout(deadline);
+    s.removeListener('connect', connected);
+    s.removeListener('data', readHandshake);
+    s.removeListener('error', failSocket);
+    s.removeListener('end', failClosed);
+    s.removeListener('close', failClosed);
+    if (err) {
+      s.destroy();
+      onConnect(err);
+      return;
+    }
+    s.pause();
+    if (trailing && trailing.length) s.unshift(trailing);
+    onConnect(null, s);
+    process.nextTick(() => {
+      if (!s.destroyed && s.listenerCount('data') > 0 && s.listenerCount('readable') === 0) s.resume();
     });
-  });
+  }
+  function readHandshake(chunk) {
+    let offset = 0;
+    while (!done && offset < chunk.length) {
+      const take = Math.min(frame.length - received, chunk.length - offset);
+      chunk.copy(frame, received, offset, offset + take);
+      received += take;
+      offset += take;
+      if (received !== frame.length) continue;
+      if (stage === 'greeting') {
+        if (frame[0] !== 0x05 || frame[1] !== 0x00) {
+          return finish(new Error('SOCKS5 proxy authentication rejected: ' + frame[1]));
+        }
+        const reqBuf = Buffer.alloc(7 + hostBuf.length);
+        reqBuf.set([0x05, 0x01, 0x00, 0x03, hostBuf.length]);
+        hostBuf.copy(reqBuf, 5);
+        reqBuf.writeUInt16BE(targetPort, 5 + hostBuf.length);
+        expect('reply header', 4);
+        s.write(reqBuf);
+      } else if (stage === 'reply header') {
+        if (frame[0] !== 0x05 || frame[1] !== 0x00 || frame[2] !== 0x00) {
+          return finish(new Error('SOCKS5 connection failed, status: ' + frame[1]));
+        }
+        if (frame[3] === 0x01) expect('reply address', 6);
+        else if (frame[3] === 0x04) expect('reply address', 18);
+        else if (frame[3] === 0x03) expect('reply domain length', 1);
+        else return finish(new Error('Invalid SOCKS5 address type'));
+      } else if (stage === 'reply domain length') {
+        if (!frame[0]) return finish(new Error('Invalid SOCKS5 domain length'));
+        expect('reply address', frame[0] + 2);
+      } else {
+        return finish(null, chunk.subarray(offset));
+      }
+    }
+  }
+  s.on('error', failSocket);
+  s.once('end', failClosed);
+  s.once('close', failClosed);
+  s.on('data', readHandshake);
+  s.once('connect', connected);
 }
 
 
@@ -102,8 +150,8 @@ const CFG = {
   upstreamUrl: (UPSTREAM_TLS ? 'https://' : 'http://') + UPSTREAM_HOST + ':' + UPSTREAM_PORT,
   publicUrl: String(process.env.MSE_PUBLIC_URL || '').replace(/\/+$/, ''),
   model: String(process.env.MSE_MODEL || '').trim(),
-  models: [],                       
-  modelsSource: 'unknown',          
+  models: [],
+  modelsSource: 'unknown',
   modelsAt: 0,
   dailyQuota: Number(process.env.MSE_DAILY_QUOTA || 200),
   dumpQuota: Number(process.env.DUMP_QUOTA !== undefined ? process.env.DUMP_QUOTA : (process.env.MSE_DUMP_QUOTA !== undefined ? process.env.MSE_DUMP_QUOTA : 0)),
@@ -149,47 +197,61 @@ ensureDataDir();
 
 
 let state = { devices: {}, allow: [], log: [], applications: [], dumpNotifications: [], settings: {}, answers: {} };
+function pendingDumpIds(rows) {
+  if(!Array.isArray(rows)) return [];
+  const seen=new Set(), output=[];
+  for(const entry of rows.slice(-100)) {
+    const id=entry?.id;
+    if(typeof id==='string' && /^[a-f0-9]{32}$/.test(id) && !seen.has(id)) {
+      seen.add(id); output.push({id});
+    }
+  }
+  return output;
+}
 function loadState() {
   try {
-    const raw = fs.readFileSync(STATE_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') {
-      state = {
-        devices: parsed.devices || {},
-        accessGeneration: parsed.accessGeneration === undefined ? 0 : Number.isSafeInteger(parsed.accessGeneration) && parsed.accessGeneration >= 0 ? parsed.accessGeneration : Number.MAX_SAFE_INTEGER,
-        allow: Array.isArray(parsed.allow) ? parsed.allow : [],
-        log: Array.isArray(parsed.log) ? parsed.log : [],
-        applications: Array.isArray(parsed.applications) ? parsed.applications : [],
-        dumpNotifications: Array.isArray(parsed.dumpNotifications) ? parsed.dumpNotifications : [],
-        settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {},
-        answers: parsed.answers && typeof parsed.answers === 'object' ? parsed.answers : {}
-      };
-      for (const rec of Object.values(state.devices)) {
-        if (rec && rec.accessShadow === 2) {
-          if (!rec.accessHold && !rec.accessLimit && !mixedAccess({...rec,status:rec.ownerStatus})) rec.accessHold = true;
-          rec.banned = rec.ownerBanned !== false;
-          rec.status = ['active', 'pending', 'revoked'].includes(rec.ownerStatus) ? rec.ownerStatus : 'revoked';
-          delete rec.accessShadow; delete rec.ownerBanned; delete rec.ownerStatus;
-        }
+    const parsed = JSON.parse(readPrivate(STATE_FILE));
+    const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+    if (!record(parsed) || ['devices','settings','answers'].some(k=>k in parsed && !record(parsed[k])) ||
+        ['allow','log','applications','dumpNotifications'].some(k=>k in parsed && !Array.isArray(parsed[k])) ||
+        Object.values(parsed.devices || {}).some(v=>!record(v))) throw Error('Invalid state');
+    state = {
+      devices: parsed.devices || {},
+      accessGeneration: parsed.accessGeneration === undefined ? 0 : Number.isSafeInteger(parsed.accessGeneration) && parsed.accessGeneration >= 0 ? parsed.accessGeneration : Number.MAX_SAFE_INTEGER,
+      allow: Array.isArray(parsed.allow) ? parsed.allow : [],
+      log: Array.isArray(parsed.log) ? parsed.log : [],
+      applications: Array.isArray(parsed.applications) ? parsed.applications : [],
+      dumpNotifications: pendingDumpIds(parsed.dumpNotifications),
+      settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {},
+      answers: parsed.answers && typeof parsed.answers === 'object' ? parsed.answers : {}
+    };
+    for (const rec of Object.values(state.devices)) {
+      if (rec && rec.accessShadow === 2) {
+        if (!rec.accessHold && !rec.accessLimit && !mixedAccess({...rec,status:rec.ownerStatus})) rec.accessHold = true;
+        rec.banned = rec.ownerBanned !== false;
+        rec.status = ['active', 'pending', 'revoked'].includes(rec.ownerStatus) ? rec.ownerStatus : 'revoked';
+        delete rec.accessShadow; delete rec.ownerBanned; delete rec.ownerStatus;
       }
-      if (Number.isFinite(PORT) && PORT > 0) state.settings.msePort = PORT;
-      if (Number.isFinite(UPSTREAM_PORT) && UPSTREAM_PORT > 0) state.settings.upstreamPort = UPSTREAM_PORT;
-      const q = Number(state.settings.dailyQuota);
-      if (Number.isFinite(q) && q >= 0) CFG.dailyQuota = Math.floor(q);
-      const dq = process.env.DUMP_QUOTA !== undefined ? Number(process.env.DUMP_QUOTA) : (process.env.MSE_DUMP_QUOTA !== undefined ? Number(process.env.MSE_DUMP_QUOTA) : (state.settings && state.settings.dumpQuota !== undefined ? Number(state.settings.dumpQuota) : 0));
-      if (Number.isFinite(dq) && dq >= 0) CFG.dumpQuota = Math.floor(dq);
-      else CFG.dumpQuota = 0;
-      const envModel = String(process.env.MSE_MODEL || '').trim();
-      if (envModel) {
-        CFG.model = envModel;
-      } else {
-        const m = String(state.settings.model || '').trim();
-        if (m) CFG.model = m;
-      }
-      const cached = Array.isArray(state.settings.models) ? state.settings.models.filter((x) => typeof x === 'string' && x.trim()) : [];
-      if (cached.length) { CFG.models = cached; CFG.modelsSource = 'state'; }
     }
-  } catch (e) {  }
+    if (Number.isFinite(PORT) && PORT > 0) state.settings.msePort = PORT;
+    if (Number.isFinite(UPSTREAM_PORT) && UPSTREAM_PORT > 0) state.settings.upstreamPort = UPSTREAM_PORT;
+    const q = Number(state.settings.dailyQuota);
+    if (Number.isFinite(q) && q >= 0) CFG.dailyQuota = Math.floor(q);
+    const dq = process.env.DUMP_QUOTA !== undefined ? Number(process.env.DUMP_QUOTA) : (process.env.MSE_DUMP_QUOTA !== undefined ? Number(process.env.MSE_DUMP_QUOTA) : (state.settings && state.settings.dumpQuota !== undefined ? Number(state.settings.dumpQuota) : 0));
+    if (Number.isFinite(dq) && dq >= 0) CFG.dumpQuota = Math.floor(dq);
+    else CFG.dumpQuota = 0;
+    const envModel = String(process.env.MSE_MODEL || '').trim();
+    if (envModel) {
+      CFG.model = envModel;
+    } else {
+      const m = String(state.settings.model || '').trim();
+      if (m) CFG.model = m;
+    }
+    const cached = Array.isArray(state.settings.models) ? state.settings.models.filter((x) => typeof x === 'string' && x.trim()) : [];
+    if (cached.length) { CFG.models = cached; CFG.modelsSource = 'state'; }
+  } catch (e) {
+    if (e.code!=='ENOENT') throw Error('Stored router state is unreadable or invalid; original file was not changed');
+  }
 }
 function storedState() {
   const devices = {};
@@ -201,7 +263,7 @@ function storedState() {
 }
 function accessChange(ids) {
   const prior = new Map(Array.from(ids,id => [id, state.devices[id] ? structuredClone(state.devices[id]) : null]));
-  const retryPending = !!saveTimer;
+  const retryPending = !!saveTimer || stateDirty;
   const before = {allow: state.allow.slice(), log: state.log.slice(), applications: state.applications.slice(), accessGeneration: state.accessGeneration || 0};
   return () => {
     try { saveStateNow(); }
@@ -226,35 +288,42 @@ function generationMatches(value) {
   const n = typeof value === 'number' || typeof value === 'string' && /^(?:0|[1-9]\d{0,15})$/.test(value) ? Number(value) : NaN;
   return Number.isSafeInteger(n) && n >= 0 && n === (state.accessGeneration || 0);
 }
-let saveTimer = null;
+let saveTimer = null, stateDirty = false;
 function saveState() {
+  stateDirty = true;
   if (saveTimer) return;
   saveTimer = setTimeout(() => {
     saveTimer = null;
     try {
       ensureDataDir();
-      const tmp = STATE_FILE + '.tmp';
-      fs.writeFileSync(tmp, storedState(), {mode:0o600});
-      fs.renameSync(tmp, STATE_FILE);
+      replacePrivate(STATE_FILE, storedState(), false);
+      stateDirty = false;
     } catch (e) { console.error('state not saved:', e.message); }
   }, 120);
 }
 function saveStateNow() {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   ensureDataDir();
-  const tmp = STATE_FILE + '.tmp';
-  fs.writeFileSync(tmp, storedState(), {mode:0o600});
-  fs.renameSync(tmp, STATE_FILE);
+  replacePrivate(STATE_FILE, storedState());
+  stateDirty = false;
 }
-const ADMIN_TOKEN = (() => {
-  if (process.env.MSE_ADMIN_TOKEN) return String(process.env.MSE_ADMIN_TOKEN);
-  const f = path.join(DATA_DIR, 'admin-token.txt');
-  try { const t = fs.readFileSync(f, 'utf8').trim(); if (t) return t; } catch (e) {}
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const t = 'adm_' + crypto.randomBytes(24).toString('base64url');
-  fs.writeFileSync(f, t + '\n', { mode: 0o600 });
-  return t;
-})();
+function saveQuotaSetting(field,value,label) {
+  const prior={value:CFG[field],settings:state.settings,log:state.log,dirty:stateDirty};
+  CFG[field]=value;
+  state.settings={...state.settings,[field]:value};
+  state.log=state.log.slice();
+  accessNote(label+' '+value);
+  try {saveStateNow();}
+  catch {
+    CFG[field]=prior.value;state.settings=prior.settings;state.log=prior.log;
+    if(prior.dirty) saveState();
+    return false;
+  }
+  serverLog('info','event',label+' '+value,{});
+  return true;
+}
+
+const ADMIN_TOKEN = adminCredential(DATA_DIR, process.env.MSE_ADMIN_TOKEN);
 
 const now = () => Date.now();
 const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
@@ -283,8 +352,10 @@ function oaiError(req, res, status, message, code) {
 function readBody(req, limit = 8 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0; const chunks = [];
+    observation.bytes(req,0);
     req.on('data', (c) => {
       size += c.length;
+      observation.bytes(req,size);
       if (size > limit) { reject(new Error('body too large')); req.destroy(); return; }
       chunks.push(c);
     });
@@ -337,8 +408,8 @@ const MAX_LOG_SIZE = 5 * 1024 * 1024;
 function rotateLogIfNeeded() {
   try {
     if (fs.existsSync(LOG_FILE)) {
-      const stats = fs.statSync(LOG_FILE);
-      if (stats.size > MAX_LOG_SIZE) {
+      const stats = fs.lstatSync(LOG_FILE);
+      if (stats.isFile() && stats.size > MAX_LOG_SIZE) {
         const log2 = LOG_FILE + '.2';
         const log1 = LOG_FILE + '.1';
         if (fs.existsSync(log1)) {
@@ -350,26 +421,17 @@ function rotateLogIfNeeded() {
   } catch (_) {}
 }
 
+const logSecrets = () => [ADMIN_TOKEN, CFG.upstreamKey, provider.active?.key];
 function serverLog(level, event, message, meta) {
-  const at = new Date().toISOString();
-  const lvl = String(level || 'info').toUpperCase();
-  const metaObj = meta && typeof meta === 'object' ? meta : {};
-  const metaParts = Object.entries(metaObj)
-    .filter(([_, v]) => v !== undefined && v !== null)
-    .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`)
-    .join(' ');
-  const line = `[${at}] [${lvl}] [${event}] ${message}${metaParts ? ' ' + metaParts : ''}\n`;
+  const lvl=String(level || 'info').toUpperCase();
+  const line=safeLog.line(lvl,event,message,meta,logSecrets());
   rotateLogIfNeeded();
-  try {
-    fs.appendFileSync(LOG_FILE, line, { encoding: 'utf8', mode: 0o640 });
-  } catch (_) {}
-  if (lvl === 'WARN' || lvl === 'ERROR') {
-    process.stderr.write(line);
-  }
+  try {safeLog.append(LOG_FILE,line);} catch {}
+  if(lvl==='WARN' || lvl==='ERROR') process.stderr.write(line);
 }
 
 function note(text, rec) {
-  const line = { at: new Date().toISOString(), text };
+  const line = { at:new Date().toISOString(), text:safeLog.safeLine(text,logSecrets()) };
   if (rec) { line.deviceId = rec.deviceId; line.moodleId = rec.moodleId; }
   state.log.push(line);
   if (state.log.length > 500) state.log = state.log.slice(-400);
@@ -532,6 +594,14 @@ function registerDevice(body) {
   return { device: rec, account: acc };
 }
 
+function configuredModelLabel() {
+  const value = CFG.model || CFG.models?.[0];
+  if (typeof value !== 'string' || value.length > 180 || !/^[a-z0-9][a-z0-9_.+:-]*(?:\/[a-z0-9][a-z0-9_.+:-]*)*$/i.test(value)) return null;
+  if (value.includes('..') || /^(?:(?:https?|file):|sk-|mse_|adm_|tskey-|ghp_|github_pat_|[0-9]+:[a-z0-9_-]{20,}$|admin\/|mse\/v[0-9]+\/|v[0-9]+\/(?:chat|models|responses)(?:\/|$))/i.test(value)) return null;
+  if ([UPSTREAM_KEY,provider.active?.key,ADMIN_TOKEN].includes(value)) return null;
+  return value;
+}
+
 function getCandidateModels(requestedModel) {
   const primary = requestedModel || CFG.model || (CFG.models && CFG.models[0]) || '';
   const candidates = [];
@@ -615,11 +685,11 @@ function proxyStream(req, res, bodyText, rec) {
   trySend();
   rec.requests = (rec.requests || 0) + 1;
   rec.seen = now();
-  
+
   quotaOf(rec);
   rec.quotaUsed = (rec.quotaUsed || 0) + 1;
   saveState();
-  note('proxy ' + req.method + ' ' + req.url.slice(0, 80), rec);
+  note('proxy ' + req.method + ' ' + req.url.split(/[?#]/,1)[0].slice(0,80), rec);
 }
 
 
@@ -703,11 +773,6 @@ function refreshModels() {
 
 
 
-function extractJson(text) {
-  const m = /\{[\s\S]*\}/.exec(String(text || ''));
-  if (!m) return null;
-  try { return JSON.parse(m[0]); } catch (e) { return null; }
-}
 const RU_LETTERS = 'абвгдежзийклмнопрстуфхцчшщэюя';
 const TRUE_VALS = ['true', 'верно', 'правда', 'да', 't'];
 const FALSE_VALS = ['false', 'неверно', 'ложь', 'нет', 'f'];
@@ -811,20 +876,21 @@ function matchOption(part, options) {
   const pRaw = String(part || '').trim();
   let m = options.filter((o) => o.trim().toLowerCase() === pRaw.toLowerCase());
   if (m.length === 1) return makeMatch(m[0], 'exact', 1.0);
+  if (m.length > 1) return null;
   const np = normOpt(pRaw);
   if (np) {
     m = options.filter((o) => normOpt(o) === np);
     if (m.length === 1) return makeMatch(m[0], 'exact', 1.0);
+    if (m.length > 1) return null;
   }
   const pClean = pRaw.toLowerCase().replace(/[\.\)\:]$/, '');
   const isTrue = TRUE_SET.has(pClean) || TRUE_SET.has(homoglyphNorm(pClean));
   const isFalse = FALSE_SET.has(pClean) || FALSE_SET.has(homoglyphNorm(pClean));
   if (isTrue || isFalse) {
-    const truthyOpt = options.find((o) => TRUE_SET.has(normOpt(o)) || TRUE_SET.has(stripFormatting(o).toLowerCase()));
-    const falsyOpt = options.find((o) => FALSE_SET.has(normOpt(o)) || FALSE_SET.has(stripFormatting(o).toLowerCase()));
-    if (truthyOpt && falsyOpt) {
-      return makeMatch(isTrue ? truthyOpt : falsyOpt, 'exact', 1.0);
-    }
+    const truthy = options.filter((o) => TRUE_SET.has(normOpt(o)) || TRUE_SET.has(stripFormatting(o).toLowerCase()));
+    const falsy = options.filter((o) => FALSE_SET.has(normOpt(o)) || FALSE_SET.has(stripFormatting(o).toLowerCase()));
+    if (truthy.length > 1 || falsy.length > 1) return null;
+    if (truthy.length === 1 && falsy.length === 1) return makeMatch(isTrue ? truthy[0] : falsy[0], 'exact', 1.0);
   }
   if (/^\d+$/.test(pRaw)) {
     const idx = parseInt(pRaw, 10);
@@ -841,9 +907,9 @@ function matchOption(part, options) {
     if (ruCode >= 0 && ruCode < options.length) return makeMatch(options[ruCode], 'exact', 1.0);
   }
 
-  
+
   if (np && np.length >= 3) {
-    
+
     const subMatches = options.filter((o) => {
       const no = normOpt(o);
       return no && (no.includes(np) || np.includes(no));
@@ -854,7 +920,7 @@ function matchOption(part, options) {
       return makeMatch(subMatches[0], 'fuzzy', score);
     }
 
-    
+
     let bestDist = Infinity;
     let candidates = [];
     for (const o of options) {
@@ -879,124 +945,24 @@ function matchOption(part, options) {
   return null;
 }
 
+function validAgentImages(body) {
+  if (body.image == null) return [];
+  if (!Array.isArray(body.image) || body.image.length > 5) throw new TypeError('image format or size unsupported');
+  let total = 0;
+  for (const image of body.image) {
+    if (!image || typeof image.data !== 'string' || !/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(image.data)) throw new TypeError('image format or size unsupported');
+    total += image.data.length;
+    if (total > 1500000) throw new TypeError('image format or size unsupported');
+  }
+  return body.image;
+}
+
 function buildAgentPrompt(body) {
-  const options = Array.isArray(body.options) ? body.options.map((o, i) => (i + 1) + '. ' + o).join('\n') : '';
-  const type = String(body.type || '').toLowerCase();
-  const isNumeric = /^(numerical|calculated|calculatedsimple)$/.test(type);
-  const isDdwtos = type === 'ddwtos' || Number(body.placesCount) > 0;
-  const isCoderunner = type === 'coderunner';
-  const hasDropdownFields = Array.isArray(body.fields) && body.fields.length > 1 && body.fields.every((f) => f.kind === 'select');
-  const isMatch = (type === 'match' || type === 'matching') &&
-    (Array.isArray(body.fields) && body.fields.length > 1 && body.fields.some((f) => f.label && !/^(item|dropdown|input|blank)\s*\d+$/i.test(f.label)));
-
-  let system = 'You are solving a Moodle quiz. Answer with ONE JSON object only, no explanations: ' +
-    '{"answer": "<verbatim option text or exact answer value>", "confidence": <0..1>, "reason": "<up to 120 characters>"}. ' +
-    'Add nothing outside the JSON.';
-  if (options && !isDdwtos && !isMatch && !hasDropdownFields) {
-    system += ' MANDATORY: For choice questions, return the EXACT VERBATIM text of the chosen option as listed. Do NOT prefix with option numbers or index numbers.';
-  }
-
-  let contextLine = '';
-  if (body.context && typeof body.context === 'object') {
-    const parts = [];
-    if (body.context.course && String(body.context.course).trim()) {
-      parts.push('Course: ' + String(body.context.course).trim().slice(0, 150));
-    }
-    if (body.context.quiz && String(body.context.quiz).trim()) {
-      parts.push('Quiz: ' + String(body.context.quiz).trim().slice(0, 150));
-    }
-    if (Array.isArray(body.context.headings) && body.context.headings.length) {
-      const validHeadings = body.context.headings
-        .map((h) => String(h || '').trim())
-        .filter((h) => h && h !== body.context.course && h !== body.context.quiz)
-        .slice(0, 2);
-      if (validHeadings.length) {
-        parts.push(validHeadings.join(' · ').slice(0, 200));
-      }
-    }
-    if (parts.length) {
-      contextLine = parts.join(' · ') + '\n';
-    }
-  }
-
-  let user = (contextLine ? contextLine : '') + 'Question: ' + String(body.question || '').slice(0, 3000) + '\n';
-  if (Array.isArray(body.fields) && body.fields.length > 1) {
-    if (isMatch) {
-      user += 'This is a MATCHING question with ' + body.fields.length + ' items to match:\n';
-      body.fields.forEach((f, i) => {
-        const lbl = f.label ? f.label : ('Item ' + (i + 1));
-        const opts = Array.isArray(f.options) ? f.options.filter(Boolean).join(' / ') : '';
-        user += (i + 1) + '. "' + lbl + '" -> choose matching option from: [' + opts + ']\n';
-      });
-      user += '\nMATCHING INSTRUCTIONS:\n' +
-        'Match each numbered item (1 to ' + body.fields.length + ') to its correct option from the list.\n' +
-        'Return ONLY the chosen verbatim options in exact order 1 to ' + body.fields.length + ', separated by " | ".\n' +
-        'Do NOT prefix options with item names, numbers, or letters.\n' +
-        'Example answer format: {"answer": "OptionFor1 | OptionFor2 | OptionFor3 | ...", "confidence": 1.0, "reason": "..."}\n';
-    } else if (hasDropdownFields) {
-      user += 'This question has ' + body.fields.length + ' dropdown selections to fill based on the question text and rules:\n';
-      body.fields.forEach((f, i) => {
-        const lbl = f.label ? f.label : ('Dropdown ' + (i + 1));
-        const opts = Array.isArray(f.options) ? f.options.filter(Boolean).join(' / ') : '';
-        user += (i + 1) + '. ' + lbl + ' -> choose correct option from: [' + opts + ']\n';
-      });
-      user += '\nINSTRUCTIONS:\n' +
-        'Select the correct option for each dropdown in exact order 1 to ' + body.fields.length + ', separated by " | ".\n' +
-        'Do NOT return an error. Reason through the grammar rules or context and pick the best option for each dropdown.\n' +
-        'Example answer format: {"answer": "OptionFor1 | OptionFor2 | OptionFor3", "confidence": 1.0, "reason": "..."}\n';
-    } else {
-      user += 'This question has ' + body.fields.length + ' inputs in order from left to right, joined by |:\n';
-      body.fields.forEach((f, i) => {
-        const lbl = f.label ? ' [' + f.label + ']' : '';
-        if (f.kind === 'select') {
-          user += (i + 1) + '.' + lbl + ' [Dropdown] Options: ' + (Array.isArray(f.options) ? f.options.join(' / ') : '') + '\n';
-        } else if (f.kind === 'place') {
-          user += (i + 1) + '.' + lbl + ' [Blank] Choose matching option from the options list below\n';
-        } else {
-          user += (i + 1) + '.' + lbl + ' [Text field] Enter value\n';
-        }
-      });
-      if (options) user += 'Available options:\n' + options + '\n';
-      user += 'Provide the answer for all ' + body.fields.length + ' inputs in exact order, joined by |.\n';
-    }
-  } else if (isDdwtos) {
-    const places = Number(body.placesCount) || 1;
-    user += 'This is a drag-and-drop into text question with ' + places + ' blank(s) marked [[1]]' + (places > 1 ? ', [[2]], etc.' : '') + '.\n';
-    if (options) user += 'Available options:\n' + options + '\n';
-    user += 'Choose one option for each blank in order, joined by | (exact verbatim option text only).\n';
-  } else if (options) {
-    user += (body.multiple ? 'Options (pick all that apply):\n' : 'Options (pick exactly one):\n') + options + '\n';
-    user += 'Return the exact verbatim text of the chosen option as listed. Do not include option numbers or letters.\n';
-  }
-  if (body.multiple && !isDdwtos && (!body.fields || body.fields.length <= 1)) user += 'Return selected option captions joined by |, exactly as listed.\n';
-  if (!body.fields && Array.isArray(body.selects) && body.selects.length) {
-    user += 'For each numbered dropdown choose one option, in order, joined by | (exact verbatim option text):\n';
-    body.selects.forEach((values, i) => { user += (i + 1) + ': ' + (Array.isArray(values) ? values.join(' / ') : '') + '\n'; });
-  }
-  if (!body.fields && Number(body.textCount) > 1) {
-    user += 'Give one value for each of the ' + Math.min(20, Number(body.textCount)) + ' text fields, in order, joined by |.\n';
-  } else if (isNumeric) {
-    user += 'Give the exact numerical answer as a number (e.g. 42 or 3.14). Do not include units unless explicitly asked.\n';
-  } else if (isCoderunner) {
-    user += 'Provide only the exact working code to solve the task. Do not wrap in markdown fences or explanations.\n';
-  } else if (!options && !Array.isArray(body.selects) && (!body.fields || body.fields.length <= 1)) {
-    user += 'Give the exact answer to fill in the field.\n';
-  }
-
-  const images = Array.isArray(body.image) ? body.image : [];
-  if (images.length) {
-    const content = [];
-    images.forEach((image) => {
-      content.push({ type: 'image_url', image_url: { url: image.data } });
-    });
-    content.push({
-      type: 'text',
-      text: 'Attached image(s) for this question are provided above.\n' + user
-    });
-    const imageSystem = system + ' Attached image(s) are provided in the user message. You MUST inspect the image(s) to determine the answer.';
-    return [{ role: 'system', content: imageSystem }, { role: 'user', content }];
-  }
-  return [{ role: 'system', content: system }, { role: 'user', content: user }];
+  const images = validAgentImages(body);
+  const type = agentType(body);
+  const text = serializeAgentQuestionData(body, images.length > 0);
+  const content = images.length ? images.map((image) => ({ type: 'image_url', image_url: { url: image.data } })).concat([{ type: 'text', text }]) : text;
+  return [{ role: 'system', content: buildInstruction(type) }, { role: 'user', content }];
 }
 
 function upstreamJson(method, pathname, payload, onContent, abortEmitter) {
@@ -1023,7 +989,7 @@ function upstreamJson(method, pathname, payload, onContent, abortEmitter) {
     const req = lib.request(reqOpts, (up) => {
       const streaming = onContent && /text\/event-stream/i.test(String(up.headers['content-type'] || ''));
       const decoder = new StringDecoder('utf8');
-      let raw = '', pending = '', content = '', reasoningContent = '', backendModel = null;
+      let raw = '', pending = '', content = '', backendModel = null;
       function lines(chunk) {
         pending += chunk;
         const split = pending.split(/\r?\n/);
@@ -1037,14 +1003,11 @@ function upstreamJson(method, pathname, payload, onContent, abortEmitter) {
           const delta = item && item.choices && item.choices[0] && item.choices[0].delta;
           if (delta) {
             const reasonChunk = delta.reasoning_content || delta.thought || '';
-            if (reasonChunk) {
-              reasoningContent += reasonChunk;
-              onContent('reasoning', reasonChunk);
-            }
+            if (typeof reasonChunk === 'string' && reasonChunk) onContent('reasoning');
             if (typeof delta.content === 'string' && delta.content) {
               content += delta.content;
               if (content.length > 1024 * 1024) { req.destroy(new Error('upstream answer too large')); return; }
-              onContent('writing answer', delta.content);
+              onContent('writing answer', up.statusCode >= 200 && up.statusCode < 300);
             }
           }
         }
@@ -1058,10 +1021,10 @@ function upstreamJson(method, pathname, payload, onContent, abortEmitter) {
         const tail = decoder.end();
         if (streaming) {
           lines(tail + '\n');
-          raw = JSON.stringify({ model: backendModel, choices: [{ message: { content, reasoning_content: reasoningContent } }] });
+          raw = JSON.stringify({ model: backendModel, choices: [{ message: { content } }] });
         } else {
           raw += tail;
-          if (onContent && up.statusCode >= 200 && up.statusCode < 300) onContent('writing answer', '');
+          if (onContent && up.statusCode >= 200 && up.statusCode < 300) onContent('writing answer');
         }
         finish({ status: up.statusCode || 502, text: raw, model: backendModel });
       });
@@ -1135,14 +1098,26 @@ async function handleAgent(req, res, rec) {
     return send(req, res, 429, { ok: false, code: 'rate_limited', retry_after: 60, message: 'the daily quota is used up' });
   }
   const body = parseJson(await readBody(req, 4 * 1024 * 1024));
-  if (!body || !body.question) {
-    serverLog('warn', 'agent_bad_request', 'question is required', { deviceId: rec.deviceId });
-    return oaiError(req, res, 400, 'question is required', 'bad_request');
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return oaiError(req, res, 400, 'question is required', 'bad_request');
+  const unsupported = nonAnswerableType(agentType(body));
+  if (unsupported) return send(req, res, 200, { ok: false, code: 'agent_error', ms: 0, message: unsupported });
+  let messages;
+  try { validAgentImages(body); }
+  catch (error) {
+    serverLog('warn', 'agent_bad_image', 'invalid image format or size', { deviceId: rec.deviceId });
+    return oaiError(req, res, 400, 'image format or size unsupported', 'bad_image');
+  }
+  try { messages = buildAgentPrompt(body); }
+  catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    serverLog('warn', 'agent_bad_request', error.message, { deviceId: rec.deviceId });
+    return oaiError(req, res, 400, error.message, 'bad_request');
   }
 
   const qtype = String(body.type || 'multichoice').toLowerCase();
-  const site = String(body.site || body.host || rec.site || 'default').toLowerCase();
-  const identity = (body.identity != null && Number.isFinite(Number(body.identity))) ? Math.abs(Number(body.identity) | 0) : computeQuestionIdentity(body, body.options, body.image);
+  const cacheMetadata = agentCacheMetadata(body);
+  const site = (cacheMetadata.site || (typeof rec.site === 'string' && rec.site) || 'default').toLowerCase();
+  const identity = cacheMetadata.identity ?? computeQuestionIdentity({ question: body.question, options: body.options, fields: body.fields, selects: body.selects, image: Array.isArray(body.image) ? body.image.map((entry) => ({ data: entry.data })) : [] });
   const cacheKey = [qtype, site, identity].join(':');
 
   if (state.answers && state.answers[cacheKey]) {
@@ -1161,39 +1136,19 @@ async function handleAgent(req, res, rec) {
         code: 'ok',
         ms: 1,
         answer: cached.answer,
-        confidence: cached.confidence != null ? cached.confidence : 1.0,
-        reasoning: cached.reasoning || null,
+        confidence: publicAnswerConfidence(cached.confidence),
+        reasoning: cached.instructionFormat === ANSWER_INSTRUCTION_FORMAT ? publicAnswerReason(cached.reasoning) : null,
         model: cached.model || 'cached',
         cached: true
       });
     }
   }
 
-  if (body.image) {
-    const totalBytes = Array.isArray(body.image) ? body.image.reduce((n, x) => n + (x && x.data ? Number(x.data.length) || 0 : 0), 0) : 0;
-    if (!Array.isArray(body.image)) {
-      serverLog('warn', 'agent_bad_image', 'image payload is not an array', { deviceId: rec.deviceId, size: totalBytes, reason: 'not_an_array' });
-      return oaiError(req, res, 400, 'image format or size unsupported', 'bad_image');
-    }
-    if (body.image.length > 5) {
-      serverLog('warn', 'agent_bad_image', 'too many images: ' + body.image.length, { deviceId: rec.deviceId, size: totalBytes, reason: 'too_many_images', count: body.image.length });
-      return oaiError(req, res, 400, 'image format or size unsupported', 'bad_image');
-    }
-    if (totalBytes > 1500000) {
-      serverLog('warn', 'agent_bad_image', 'images total size exceeds 1.5MB: ' + totalBytes + ' bytes', { deviceId: rec.deviceId, size: totalBytes, reason: 'size_exceeded' });
-      return oaiError(req, res, 400, 'image format or size unsupported', 'bad_image');
-    }
-    const invalidItem = body.image.find((x) => !x || !/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(String(x.data || '')));
-    if (invalidItem) {
-      serverLog('warn', 'agent_bad_image', 'invalid base64 image data format', { deviceId: rec.deviceId, size: totalBytes, reason: 'invalid_format' });
-      return oaiError(req, res, 400, 'image format or size unsupported', 'bad_image');
-    }
-  }
   const candidateModels = getCandidateModels(CFG.model);
   if (!candidateModels.length) return send(req, res, 503, { ok: false, code: 'no_model', retry_after: 5, message: 'the backend offered no model yet' });
 
   const streaming = /text\/event-stream/i.test(String(req.headers.accept || ''));
-  const payload = { model: candidateModels[0], temperature: 0, messages: buildAgentPrompt(body) };
+  const payload = { model: candidateModels[0], temperature: 0, messages };
   const abortEmitter = new EventEmitter();
   let pingTimer = null;
   if (streaming) {
@@ -1229,10 +1184,10 @@ async function handleAgent(req, res, rec) {
   const initialStage = body.image && body.image.length ? 'looking at image' : 'receiving response';
   if (streaming) event('stage', { stage: initialStage });
   let currentStage = initialStage;
-  const onContent = streaming ? (stage) => {
+  const onContent = streaming ? (stage, streamedOutput = false) => {
     if (stage !== currentStage && !(currentStage === 'writing answer' && stage === 'reasoning')) {
       currentStage = stage;
-      event('stage', { stage });
+      event('stage', streamedOutput === true && stage === 'writing answer' ? { stage, phaseSource: 'content-delta' } : { stage });
     }
   } : null;
 
@@ -1268,11 +1223,12 @@ async function handleAgent(req, res, rec) {
     }
     if (up && up.status >= 200 && up.status < 300) {
       parsed = parseJson(up.text);
-      if (parsed && parsed.choices && parsed.choices[0]) {
-        prose = String((parsed.choices[0].message || {}).content || '');
-        answerObj = extractJson(prose);
-        const noImageMsg = (answerObj && answerObj.error && /no image|cannot see (the )?image|no figure/i.test(answerObj.error)) ||
-          (answerObj && answerObj.answer && /no image provided|cannot see (the )?image|no image was provided|no figure provided/i.test(answerObj.answer)) ||
+      const message = parsed && Array.isArray(parsed.choices) && parsed.choices[0] && parsed.choices[0].message;
+      if (message && typeof message.content === 'string') {
+        prose = message.content;
+        answerObj = parseAgentEnvelope(prose);
+        const noImageMsg = (answerObj && typeof answerObj.error === 'string' && /no image|cannot see (the )?image|no figure/i.test(answerObj.error)) ||
+          (answerObj && typeof answerObj.answer === 'string' && /no image provided|cannot see (the )?image|no image was provided|no figure provided/i.test(answerObj.answer)) ||
           (!answerObj && /no image provided|cannot see (the )?image|no image was provided|no figure provided/i.test(prose));
         if (noImageMsg && body.image && body.image.length) {
           serverLog('warn', 'agent_no_image', 'model ' + chosenModel + ' missed image', { deviceId: rec.deviceId });
@@ -1312,186 +1268,36 @@ async function handleAgent(req, res, rec) {
     return reply(502, { ok: false, code: 'upstream_error', message: 'AI backend rejected the request (HTTP ' + up.status + ')' });
   }
   if (!parsed) parsed = parseJson(up.text);
-  if (!parsed || !parsed.choices || !parsed.choices[0]) {
+  const message = parsed && Array.isArray(parsed.choices) && parsed.choices[0] && parsed.choices[0].message;
+  if (!message || typeof message.content !== 'string') {
     serverLog('error', 'upstream_bad', 'unexpected format', { deviceId: rec.deviceId, model: chosenModel });
     return reply(502, { ok: false, code: 'upstream_bad', retry_after: 5, message: 'the model answered in an unexpected format' });
   }
-  if (!prose) prose = String((parsed.choices[0].message || {}).content || '');
-  if (!answerObj) answerObj = extractJson(prose);
+  prose = message.content;
+  if (!answerObj) answerObj = parseAgentEnvelope(prose);
   const options = Array.isArray(body.options) ? body.options : [];
   if (!answerObj) {
-    serverLog('warn', 'agent_parse_error', 'could not parse JSON', { deviceId: rec.deviceId, raw: prose.slice(0, 100) });
-    return reply(200, { ok: false, code: 'agent_error', ms, message: 'the agent could not parse the task', raw: prose.slice(0, 200) });
+    serverLog('warn', 'agent_parse_error', 'could not parse JSON', { deviceId: rec.deviceId });
+    return reply(200, { ok: false, code: 'agent_error', ms, message: 'the agent could not parse the task' });
   }
-  if (answerObj.error) {
-    if (Array.isArray(body.fields) && body.fields.length > 1 && body.fields.every((f) => Array.isArray(f.options) && f.options.length)) {
-      serverLog('warn', 'agent_error_fallback', 'model returned error on dropdowns, degrading to first valid options', { error: answerObj.error });
-      rawAns = body.fields.map((f) => f.options[0]).join(' | ');
-    } else {
-      serverLog('warn', 'agent_error', String(answerObj.error).slice(0, 100), { deviceId: rec.deviceId });
-      return reply(200, { ok: false, code: 'agent_error', ms, message: String(answerObj.error).slice(0, 160) });
-    }
+  const result = normalizeAgentAnswer(answerObj, body, { matchOption, normOpt });
+  if (!result.ok) {
+    serverLog('warn', 'agent_error', result.message.slice(0, 100), { deviceId: rec.deviceId });
+    return reply(200, { code: 'agent_error', ms, ...result });
   }
-  let rawAns = answerObj.answer;
-  if (Array.isArray(rawAns)) {
-    rawAns = rawAns.map((x) => String(x == null ? '' : x)).join(' | ');
-  } else if (rawAns && typeof rawAns === 'object') {
-    if (Array.isArray(body.fields) && body.fields.length > 1) {
-      const mappedParts = [];
-      body.fields.forEach((f, i) => {
-        let v = null;
-        if (f.label && rawAns[f.label] !== undefined) v = rawAns[f.label];
-        else if (rawAns[String(i + 1)] !== undefined) v = rawAns[String(i + 1)];
-        else if (rawAns[String(i)] !== undefined) v = rawAns[String(i)];
-        else {
-          const fNorm = normOpt(f.label);
-          for (const k of Object.keys(rawAns)) {
-            if (normOpt(k) === fNorm) { v = rawAns[k]; break; }
-          }
-        }
-        if (v == null && Object.values(rawAns)[i] !== undefined) v = Object.values(rawAns)[i];
-        mappedParts.push(String(v == null ? '' : v));
-      });
-      rawAns = mappedParts.join(' | ');
-    } else {
-      rawAns = Object.values(rawAns).map((x) => String(x == null ? '' : x)).join(' | ');
-    }
-  } else if (rawAns != null) {
-    rawAns = String(rawAns);
-  } else {
-    rawAns = '';
-  }
-  const answer = stripFormatting(rawAns).trim();
-  if (answer === '') {
-    serverLog('warn', 'agent_error', 'no option picked', { deviceId: rec.deviceId });
-    return reply(200, { ok: false, code: 'agent_error', ms, message: 'the agent did not pick an option' });
-  }
-  const noImageMsg = (answer && /no image provided|cannot see (the )?image|no image was provided|no figure provided/i.test(answer));
-  if (noImageMsg && body.image && body.image.length) {
+  if (/no image provided|cannot see (the )?image|no image was provided|no figure provided/i.test(result.answer) && body.image && body.image.length) {
     serverLog('warn', 'agent_no_image_refusal', 'model claimed no image was provided', { deviceId: rec.deviceId, model: chosenModel });
     return reply(200, { ok: false, code: 'agent_error', ms, message: 'the model reported no image was provided' });
   }
-  let cleanAnswer = answer.replace(/^```[a-z]*\s*\n?/i, '').replace(/\n?```\s*$/i, '');
-  let parts = cleanAnswer.split('|').map((x) => x.trim()).filter(Boolean);
-  let picked = cleanAnswer;
-  let isFuzzyMatched = false;
-
-  if (options.length && body.multiple && parts.length === 1 && !options.some((o) => normOpt(o) === normOpt(parts[0]))) {
-    const commaParts = cleanAnswer.split(/\s*,\s*|\s*;\s*|\n+/).map((x) => x.trim()).filter(Boolean);
-    if (commaParts.length > 1 && commaParts.every((cp) => matchOption(cp, options) !== null)) {
-      parts = commaParts;
-    }
-  }
-
-  if (Array.isArray(body.fields) && body.fields.length > 1) {
-    if (parts.length !== body.fields.length) {
-      serverLog('warn', 'agent_error', 'wrong number of field answers', { deviceId: rec.deviceId });
-      return reply(200, { ok: false, code: 'agent_error', ms, message: 'wrong number of answers: expected ' + body.fields.length + ', got ' + parts.length });
-    }
-    let hasFieldFuzzy = false;
-    let fieldFailMatch = null;
-    const matched = parts.map((part, i) => {
-      let cleanPart = String(part || '').trim();
-      cleanPart = cleanPart.replace(/^\d+[\.\)\:]\s+/, '').trim();
-      if (cleanPart.indexOf(':') >= 0) {
-        cleanPart = cleanPart.split(':').pop().trim();
-      }
-      if (cleanPart.indexOf('->') >= 0 || cleanPart.indexOf('→') >= 0) {
-        cleanPart = cleanPart.split(/->|→/).pop().trim();
-      }
-      const f = body.fields[i];
-      if (f && f.kind === 'select' && Array.isArray(f.options)) {
-        const m = matchOption(cleanPart, f.options);
-        if (!m) fieldFailMatch = findBestMatch(cleanPart, f.options);
-        else if (m.matched === 'fuzzy') hasFieldFuzzy = true;
-        return m ? String(m) : null;
-      }
-      if (f && f.kind === 'place' && options.length) {
-        const m = matchOption(cleanPart, options);
-        if (!m) fieldFailMatch = findBestMatch(cleanPart, options);
-        else if (m.matched === 'fuzzy') hasFieldFuzzy = true;
-        return m ? String(m) : null;
-      }
-      return cleanPart;
-    });
-    if (matched.some((x) => x === null)) {
-      serverLog('warn', 'agent_error', 'field option not in task: ' + answer, { deviceId: rec.deviceId });
-      return reply(200, { ok: false, code: 'agent_error', ms, message: 'the agent named an option that is not in the task', answer, bestMatch: fieldFailMatch });
-    }
-    picked = matched.join(' | ');
-    if (hasFieldFuzzy) isFuzzyMatched = true;
-  } else if (Array.isArray(body.selects) && body.selects.length) {
-    if (parts.length !== body.selects.length) {
-      serverLog('warn', 'agent_error', 'wrong number of dropdown answers', { deviceId: rec.deviceId });
-      return reply(200, { ok: false, code: 'agent_error', ms, message: 'wrong number of dropdown answers' });
-    }
-    let hasSelectFuzzy = false;
-    let selectFailMatch = null;
-    const matches = body.selects.map((group, i) => {
-      const m = matchOption(parts[i], group);
-      if (!m) selectFailMatch = findBestMatch(parts[i], group);
-      else if (m.matched === 'fuzzy') hasSelectFuzzy = true;
-      return m ? String(m) : null;
-    });
-    if (matches.some((xs) => xs === null)) {
-      serverLog('warn', 'agent_error', 'dropdown answer not in the task', { deviceId: rec.deviceId });
-      return reply(200, { ok: false, code: 'agent_error', ms, message: 'dropdown answer not in the task', answer, bestMatch: selectFailMatch });
-    }
-    picked = matches.join(' | ');
-    if (hasSelectFuzzy) isFuzzyMatched = true;
-  } else if (String(body.type || '').toLowerCase() === 'ddwtos' || (Number(body.placesCount) > 0 && options.length)) {
-    const expected = Number(body.placesCount) || 1;
-    if (parts.length !== expected) {
-      serverLog('warn', 'agent_error', 'wrong number of ddwtos answers', { deviceId: rec.deviceId });
-      return reply(200, { ok: false, code: 'agent_error', ms, message: 'wrong number of drag answers' });
-    }
-    let hasDdwtosFuzzy = false;
-    let ddwtosFailMatch = null;
-    const matches = parts.map((part) => {
-      const m = matchOption(part, options);
-      if (!m) ddwtosFailMatch = findBestMatch(part, options);
-      else if (m.matched === 'fuzzy') hasDdwtosFuzzy = true;
-      return m ? String(m) : null;
-    });
-    if (matches.some((xs) => xs === null)) {
-      serverLog('warn', 'agent_error', 'ddwtos option not in task: ' + answer, { deviceId: rec.deviceId });
-      return reply(200, { ok: false, code: 'agent_error', ms, message: 'the agent named an option that is not in the task', answer, bestMatch: ddwtosFailMatch });
-    }
-    picked = matches.join(' | ');
-    if (hasDdwtosFuzzy) isFuzzyMatched = true;
-  } else if (options.length) {
-    if (!body.multiple && parts.length !== 1) {
-      serverLog('warn', 'agent_error', 'agent picked multiple options', { deviceId: rec.deviceId });
-      return reply(200, { ok: false, code: 'agent_error', ms, message: 'agent picked multiple options' });
-    }
-    let hasOptFuzzy = false;
-    let optFailMatch = null;
-    const matches = parts.map((part) => {
-      const m = matchOption(part, options);
-      if (!m) optFailMatch = findBestMatch(part, options);
-      else if (m.matched === 'fuzzy') hasOptFuzzy = true;
-      return m ? String(m) : null;
-    });
-    if (matches.some((xs) => xs === null)) {
-      serverLog('warn', 'agent_error', 'option not in task: ' + answer, { deviceId: rec.deviceId });
-      return reply(200, { ok: false, code: 'agent_error', ms, message: 'the agent named an option that is not in the task', answer, bestMatch: optFailMatch });
-    }
-    picked = matches.join(' | ');
-    if (hasOptFuzzy) isFuzzyMatched = true;
-  } else if (Number(body.textCount) > 1 && parts.length !== Number(body.textCount)) {
-    serverLog('warn', 'agent_error', 'wrong number of text answers', { deviceId: rec.deviceId });
-    return reply(200, { ok: false, code: 'agent_error', ms, message: 'wrong number of text answers' });
-  }
   serverLog('info', 'agent_ok', 'agent answered', { deviceId: rec.deviceId, model: chosenModel, ms });
   const upstreamModel = (up && up.model) || (parsed && typeof parsed.model === 'string' && parsed.model) || chosenModel;
-  const reasoningText = (parsed && parsed.choices && parsed.choices[0] && parsed.choices[0].message && (parsed.choices[0].message.reasoning_content || parsed.choices[0].message.thought)) || answerObj.reason || '';
   const resPayload = {
-    ok: true, code: 'ok', ms, answer: picked || answer,
-    confidence: typeof answerObj.confidence === 'number' ? answerObj.confidence : null,
-    reasoning: reasoningText ? String(reasoningText).slice(0, 400) : null,
+    ok: true, code: 'ok', ms, answer: result.answer,
+    confidence: result.confidence,
+    reasoning: result.reasoning,
     model: upstreamModel
   };
-  if (isFuzzyMatched) {
+  if (result.isFuzzyMatched) {
     resPayload.matched = 'fuzzy';
   }
 
@@ -1506,9 +1312,10 @@ async function handleAgent(req, res, rec) {
     answer: resPayload.answer,
     confidence: resPayload.confidence,
     reasoning: resPayload.reasoning,
+    instructionFormat: ANSWER_INSTRUCTION_FORMAT,
     model: resPayload.model,
-    course: (body.context && body.context.course) ? String(body.context.course).slice(0, 200) : null,
-    quiz: (body.context && body.context.quiz) ? String(body.context.quiz).slice(0, 200) : null,
+    course: cacheMetadata.context.course || null,
+    quiz: cacheMetadata.context.quiz || null,
     timestamp: new Date().toISOString(),
     moodleId: rec.moodleId || null,
     deviceId: rec.deviceId || null
@@ -1527,7 +1334,7 @@ async function handleAgent(req, res, rec) {
 
 async function handleAdmin(req, res, url) {
   if (!isAdmin(req)) return oaiError(req, res, 401, 'admin token required', 'admin_denied');
-  
+
   if (url.pathname === '/admin/test-model' && req.method === 'POST') {
     const result = await upstreamJson('POST', '/v1/chat/completions', {
       model: CFG.model || CFG.models[0], messages: [{ role: 'user', content: 'Ping' }], max_tokens: 10
@@ -1555,8 +1362,29 @@ async function handleAdmin(req, res, url) {
     if (changed) persist();
     return send(req, res, 200, { ok: true, applications: items, pending: Object.values(state.devices).filter((d) => d.status === 'pending').length });
   }
+  if (url.pathname === '/admin/requests' || req.method === 'GET' && (url.pathname === '/admin/state' ||
+      url.pathname === '/admin/dumps' || /^\/admin\/dumps\/[a-f0-9]{32}$/.test(url.pathname))) {
+    res.setHeader('cache-control','no-store');
+  }
+  if (url.pathname === '/admin/requests' && (req.method === 'GET' || req.method === 'POST')) {
+    const invalid = () => oaiError(req,res,400,'invalid request log parameters','bad_request');
+    let args;
+    if (req.method === 'GET') {
+      if (Array.from(url.searchParams.keys()).some(k => !['limit','cursor'].includes(k) || url.searchParams.getAll(k).length !== 1)) return invalid();
+      args = Object.fromEntries(url.searchParams);
+    } else {
+      if (url.search) return invalid();
+      args = parseJson(await readBody(req,2048));
+      if (!args || typeof args !== 'object' || Array.isArray(args) ||
+          Object.keys(args).some(k => !['limit','cursor','q'].includes(k))) return invalid();
+    }
+    const {limit='25',cursor='',q=''} = args;
+    if (typeof limit !== 'string' || !/^(?:[1-9]\d?|100)$/.test(limit) ||
+        typeof cursor !== 'string' || (cursor && !observation.idOk(cursor)) || !observation.searchOk(q)) return invalid();
+    return send(req,res,200,operations.page(Number(limit),cursor,q));
+  }
   if (url.pathname === '/admin/dumps' && req.method === 'GET') {
-    return send(req, res, 200, { ok: true, dumps: dumps.list(DATA_DIR) });
+    return send(req, res, 200, { ok: true, dumps: dumps.list(DATA_DIR).map(row=>({...row,...operations.forDump(row.id)})) });
   }
   if (url.pathname === '/admin/dump-notifications' && req.method === 'GET') {
     const items = state.dumpNotifications.slice();
@@ -1564,14 +1392,11 @@ async function handleAdmin(req, res, url) {
   }
   if (/^\/admin\/dumps\/[a-f0-9]{32}$/.test(url.pathname) && req.method === 'GET') {
     const item = dumps.get(DATA_DIR, url.pathname.split('/').pop());
-    return item ? send(req, res, 200, { ok: true, dump: item }) : oaiError(req, res, 404, 'dump not found', 'not_found');
+    return item ? send(req, res, 200, { ok: true, dump: {...item,...operations.forDump(item.id)} }) : oaiError(req, res, 404, 'dump not found', 'not_found');
   }
   if (url.pathname === '/admin/log' && req.method === 'GET') {
-    let logContent = '';
-    try {
-      if (fs.existsSync(LOG_FILE)) logContent = fs.readFileSync(LOG_FILE, 'utf8');
-    } catch (_) {}
-    return send(req, res, 200, { ok: true, journal: state.log, log: logContent });
+    const log=safeLog.read(LOG_FILE,MAX_LOG_SIZE+safeLog.MAX_LINE*4+1,logSecrets());
+    return send(req,res,200,{ok:true,journal:safeLog.journal(state.log.slice(-500),logSecrets()),log});
   }
   if (url.pathname === '/admin/state' && req.method === 'GET') {
     return send(req, res, 200, {
@@ -1585,18 +1410,25 @@ async function handleAdmin(req, res, url) {
       models: CFG.models, modelsCount: CFG.models.length, modelsSource: CFG.modelsSource,
       quota: CFG.dailyQuota,
       dumpQuota: CFG.dumpQuota,
+      requestTelemetryVersion: 1, requestTelemetrySearchVersion: 1, requestActivitySummary: operations.overview(),
       accessPolicyVersion: 2, accessGeneration: state.accessGeneration || 0,
       allow: state.allow,
       devices: Object.values(state.devices).map(publicDevice),
-      log: state.log.slice(-50)
+      log: safeLog.journal(state.log.slice(-50),logSecrets())
     });
   }
   const body = parseJson(await readBody(req)) || {};
   if (url.pathname === '/admin/dump-notifications/ack') {
-    const id = String(body.id || '');
-    state.dumpNotifications = state.dumpNotifications.filter((n) => n.id !== id);
-    saveStateNow();
-    return send(req, res, 200, {ok:true});
+    if(req.method!=='POST') return send(req,res,405,{ok:false});
+    if(Object.keys(body).length!==1 || typeof body.id!=='string' || !/^[a-f0-9]{32}$/.test(body.id)) {
+      return oaiError(req,res,400,'invalid notification id','bad_notification');
+    }
+    const before=state.dumpNotifications, remaining=before.filter(item=>item.id!==body.id);
+    if(remaining.length!==before.length) {
+      state.dumpNotifications=remaining;
+      try {saveStateNow();} catch(e) {state.dumpNotifications=before;throw e;}
+    }
+    return send(req,res,200,{ok:true});
   }
   const versionedAccess = url.pathname.startsWith('/admin/access/');
   const route = versionedAccess ? '/admin/' + url.pathname.slice('/admin/access/'.length) : url.pathname;
@@ -1700,7 +1532,7 @@ async function handleAdmin(req, res, url) {
     return send(req, res, 200, { ok: true, model: CFG.model, providerBase: CFG.upstreamUrl });
   }
   if (url.pathname === '/admin/models') {
-    
+
     const r = req.method === 'POST' ? await refreshModels() : { ok: CFG.models.length > 0, models: CFG.models, reason: null };
     return send(req, res, 200, { ok: r.ok, models: CFG.models, count: CFG.models.length, providerBase: provider.active?.base || null, source: CFG.modelsSource, model: CFG.model, reason: r.reason });
   }
@@ -1720,19 +1552,15 @@ async function handleAdmin(req, res, url) {
   if (url.pathname === '/admin/quota') {
     const n = Number(body.quota);
     if (!Number.isFinite(n) || n < 0) return oaiError(req, res, 400, 'quota must be a number >= 0', 'bad_quota');
-    CFG.dailyQuota = Math.floor(n);
-    state.settings = Object.assign({}, state.settings, { dailyQuota: CFG.dailyQuota });
-    saveState();
-    note('quota ' + CFG.dailyQuota);
+    if(!saveQuotaSetting('dailyQuota',Math.floor(n),'quota'))
+      return oaiError(req,res,503,'Settings could not be saved','state_unavailable');
     return send(req, res, 200, { ok: true, quota: CFG.dailyQuota });
   }
   if (url.pathname === '/admin/dump-quota') {
     const n = Number(body.dumpQuota !== undefined ? body.dumpQuota : body.quota);
     if (!Number.isFinite(n) || n < 0) return oaiError(req, res, 400, 'dumpQuota must be a number >= 0', 'bad_quota');
-    CFG.dumpQuota = Math.floor(n);
-    state.settings = Object.assign({}, state.settings, { dumpQuota: CFG.dumpQuota });
-    saveState();
-    note('dumpQuota ' + CFG.dumpQuota);
+    if(!saveQuotaSetting('dumpQuota',Math.floor(n),'dumpQuota'))
+      return oaiError(req,res,503,'Settings could not be saved','state_unavailable');
     return send(req, res, 200, { ok: true, dumpQuota: CFG.dumpQuota });
   }
   return oaiError(req, res, 404, 'no such admin endpoint', 'not_found');
@@ -1817,6 +1645,7 @@ const handler = async (req, res) => {
         state: effStatus,
         device: publicDevice(rec),
         model: effModel,
+        configuredModel: allowed ? configuredModelLabel() : null,
         models: effModels,
         modelsCount: effModels.length,
         quota: left,
@@ -1864,7 +1693,7 @@ const handler = async (req, res) => {
       const ids = CFG.models.length ? CFG.models : (CFG.model ? [CFG.model] : []);
       return send(req, res, 200, { object: 'list', data: ids.map((id) => ({ id, object: 'model', created: 1700000000, owned_by: 'backend' })) });
     }
-    
+
 
     if (url.pathname === '/mse/v1/dump' && req.method === 'POST') {
       const key = keyOf(req), rec = deviceByKey(key);
@@ -1876,32 +1705,52 @@ const handler = async (req, res) => {
         serverLog('warn', 'device_forbidden', 'dump rejected: device is ' + rec.status, { deviceId: rec.deviceId, status: rec.status });
         return oaiError(req, res, 403, 'device is ' + rec.status, 'device_' + rec.status);
       }
-      const body = parseJson(await readBody(req, 4 * 1024 * 1024));
-      if (!body || !['report', 'debug'].includes(body.type) || !body.dump || typeof body.dump !== 'object')
-        return oaiError(req, res, 400, 'type and dump required', 'bad_dump');
-      if (rec.dumpDay !== day()) { rec.dumpDay = day(); rec.dumpUsed = 0; }
+      operations.observe(req,res,'dump');
+      const maxDumpBody=4*1024*1024;
+      if(Number(req.headers['content-length'])>maxDumpBody) {
+        req.resume();
+        return oaiError(req,res,413,'diagnostic request is too large','bad_dump');
+      }
+      let body;
+      try {body=parseJson(await diagnostic.readBody(req,maxDumpBody,n=>observation.bytes(req,n)));}
+      catch(e) {
+        if(e.code==='ERR_DIAGNOSTIC_LIMIT') return oaiError(req,res,413,'diagnostic request is too large','bad_dump');
+        throw e;
+      }
+      if(!body || !['report','debug'].includes(body.type) || !dumps.project(body.dump,body.type) ||
+         (body.dump.schema==='mse-diagnostic-2' && Object.keys(body).some(k=>k!=='type'&&k!=='dump'))) {
+        return oaiError(req,res,400,'invalid diagnostic summary','bad_dump');
+      }
+      const stamp=day(), used=rec.dumpDay===stamp ? rec.dumpUsed || 0 : 0;
       const isPending = rec.status === 'pending';
       const quotaLimit = isPending ? 50 : CFG.dumpQuota;
-      if (quotaLimit > 0 && (rec.dumpUsed || 0) >= quotaLimit) {
-        serverLog('warn', 'dump_quota', 'dump quota reached for ' + rec.status, { deviceId: rec.deviceId, status: rec.status, used: rec.dumpUsed, limit: quotaLimit });
+      if (quotaLimit > 0 && used >= quotaLimit) {
+        serverLog('warn', 'dump_quota', 'dump quota reached for ' + rec.status, { deviceId: rec.deviceId, status: rec.status, used, limit: quotaLimit });
         return oaiError(req, res, 429, 'dump quota reached', 'dump_quota');
       }
-      const meta = dumps.store(DATA_DIR, rec, body.type, body.dump, key);
-      rec.dumpUsed = (rec.dumpUsed || 0) + 1;
-      rec.seen = now();
-      state.dumpNotifications.push(meta);
-      if (state.dumpNotifications.length > 100) state.dumpNotifications.splice(0, state.dumpNotifications.length - 100);
-      saveStateNow();
-      const d = body.dump || {};
-      const proto = d.protocol || {};
-      const qtype = String(proto.qtype || (d.question && d.question.type) || 'none').toLowerCase();
-      const isKnown = typeof d.is_known_layer === 'boolean' ? d.is_known_layer : LAYER_1_TYPES.has(qtype);
+      const meta = dumps.store(DATA_DIR, rec, body.type, body.dump, {commit(saved) {
+        const previous=state.dumpNotifications, pending=Boolean(saveTimer)||stateDirty;
+        const snapshot=Object.fromEntries(['dumpDay','dumpUsed','seen'].filter(k=>Object.hasOwn(rec,k)).map(k=>[k,rec[k]]));
+        rec.dumpDay=stamp; rec.dumpUsed=used+1; rec.seen=now();
+        state.dumpNotifications=[...previous.slice(-99),{id:saved.id}];
+        try { saveStateNow(); }
+        catch(e) {
+          for(const k of ['dumpDay','dumpUsed','seen']) {
+            if(Object.hasOwn(snapshot,k)) rec[k]=snapshot[k]; else delete rec[k];
+          }
+          state.dumpNotifications=previous;
+          if(pending) saveState();
+          throw e;
+        }
+      }});
+      observation.linkDump(req,meta.id);
+      const qtype=meta.qtype;
+      const isKnown=typeof meta.is_known_layer==='boolean' ? meta.is_known_layer : qtype ? LAYER_1_TYPES.has(qtype) : null;
       serverLog('info', 'dump_received', 'dump stored', {
         deviceId: rec.deviceId,
         moodleId: rec.moodleId,
         type: body.type,
         dumpId: meta.id,
-        identity: meta.identity,
         qtype,
         is_known_layer: isKnown
       });
@@ -1917,9 +1766,10 @@ const handler = async (req, res) => {
         serverLog('warn', 'device_forbidden', 'agent rejected: device is ' + rec.status, { deviceId: rec.deviceId, status: rec.status });
         return oaiError(req, res, 403, 'device is ' + rec.status, 'device_' + rec.status);
       }
+      operations.observe(req,res,'agent');
       return await handleAgent(req, res, rec);
     }
-    
+
     const key = keyOf(req);
     const rec = deviceByKey(key);
     if (!rec) {
@@ -1930,6 +1780,7 @@ const handler = async (req, res) => {
       serverLog('warn', 'device_forbidden', 'chat rejected: device is ' + rec.status, { deviceId: rec.deviceId, status: rec.status });
       return oaiError(req, res, 403, 'device is ' + rec.status, 'device_' + rec.status);
     }
+    if (req.method==='POST' && url.pathname==='/v1/chat/completions') operations.observe(req,res,'chat');
     const left = quotaOf(rec);
     res.setHeader('x-quota-left', String(left));
     if (left <= 0) {
@@ -1976,12 +1827,20 @@ if (require.main === module) {
     console.error('MSE_PORT and MSE_UPSTREAM_PORT must be distinct valid ports');
     process.exit(1);
   }
+  const listeners=[server];
   if (adminPort) {
     if (!Number.isInteger(adminPort) || adminPort < 1 || adminPort > 65535 || [PORT, UPSTREAM_PORT].includes(adminPort)) {
       throw new Error('Invalid local administration port');
     }
-    http.createServer(handler).listen(adminPort, '127.0.0.1');
+    const local=http.createServer(handler);
+    listeners.push(local);local.listen(adminPort,'127.0.0.1');
   }
+  require('./service-lifecycle').onServiceStop(listeners,()=>{
+    operations.interruptPending();
+    let saved=operations.flushPending();
+    if(saveTimer || stateDirty) {try {saveStateNow();} catch {saved=false;}}
+    return saved;
+  });
   askModelsAtStart();
   server.listen(PORT, HOST, () => {
     console.log('MSE router ' + VERSION + ' on http://' + HOST + ':' + PORT + '  (public: ' + (CFG.publicUrl || 'not set yet') + ')');
@@ -1991,4 +1850,4 @@ if (require.main === module) {
   console.log('  state     :', STATE_FILE);
   });
 }
-module.exports = { VERSION, server, CFG, state: () => state, deviceIdOf, registerDevice, deviceByKey, ADMIN_TOKEN, handler, refreshModels, get modelsReady() { return modelsReady; }, handleAgent, buildAgentPrompt, matchOption, findBestMatch, normOpt, levenshteinDist, computeQuestionIdentity, stripFormatting };
+module.exports = { VERSION, server, CFG, createSocksConnection, state: () => state, deviceIdOf, registerDevice, deviceByKey, ADMIN_TOKEN, handler, refreshModels, get modelsReady() { return modelsReady; }, handleAgent, buildAgentPrompt, matchOption, findBestMatch, normOpt, levenshteinDist, computeQuestionIdentity, stripFormatting };

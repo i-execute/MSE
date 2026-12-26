@@ -22,7 +22,7 @@ test.before(async () => {
   await new Promise((r) => router.server.listen(0, '127.0.0.1', r));
   base = 'http://127.0.0.1:' + router.server.address().port;
 
-  
+
   const registration = await fetch(base + '/mse/v1/register', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -73,4 +73,27 @@ test('C: extension source code does not call /v1/models', () => {
   const uiSrc = fs.readFileSync(path.join(__dirname, '../Extensions/src/mse-ui.js'), 'utf8');
   assert.equal(bridgeSrc.includes('/v1/models'), false, 'bridge does not call /v1/models');
   assert.equal(uiSrc.includes('/v1/models'), false, 'ui does not call /v1/models');
+});
+
+test('composite device check distinguishes configured model from legacy fallback without changing public health',async()=>{
+  const saved={model:router.CFG.model,models:router.CFG.models};
+  const get=key=>fetch(base+'/mse/v1/me',{headers:{authorization:'Bearer '+key}});
+  try {
+    router.CFG.model='';router.CFG.models=[];
+    const none=await(await get(KEY)).json();assert.equal(none.configuredModel,null);
+    assert.equal(none.model,'qwen-2.5-coder-32b');
+    router.CFG.models=['vendor/available:preview'];assert.equal((await(await get(KEY)).json()).configuredModel,'vendor/available:preview');
+    router.CFG.model='vendor/selected-v2';assert.equal((await(await get(KEY)).json()).configuredModel,'vendor/selected-v2');
+    for (const invalid of ['https://example.net/v1','v1/chat/completions','adm_models_token','sk-'+'a'.repeat(32),'x'.repeat(181)]) {
+      router.CFG.model=invalid;assert.equal((await(await get(KEY)).json()).configuredModel,null);
+    }
+    router.CFG.model='vendor/qwen';
+    const pendingKey='mse_'+'a'.repeat(48);
+    const reg=await fetch(base+'/mse/v1/register',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({key:pendingKey,moodleId:'8888',site:'https://example.net'})});
+    assert.equal(reg.status,202);
+    const denied=await get(pendingKey);assert.equal(denied.status,403);assert.equal((await denied.json()).configuredModel,null);
+    const unknown=await get('fixture-unknown');assert.equal(unknown.status,401);assert.equal((await unknown.json()).configuredModel,undefined);
+    const publicHealth=await(await fetch(base+'/health')).json();
+    assert.deepEqual(Object.keys(publicHealth).sort(),['layer','name','version']);
+  } finally {router.CFG.model=saved.model;router.CFG.models=saved.models;}
 });

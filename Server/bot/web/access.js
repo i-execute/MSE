@@ -1,5 +1,5 @@
-import { h, icon, button } from './ui.js'
-import { haptic } from './telegram.js'
+import { h, icon, button, pageHeading, statePanel, inlineState, inlineFormError } from './ui.js'
+import { haptic, surfaceVisible } from './telegram.js'
 import { accountOrigin } from './api.js'
 import { accessStatus, deviceStatus, deviceName, accountList, validDevices, pendingList, queueTitle, sectionTitle, setText, unavailablePanel, phrase, numberText, orderNodes, setHidden, setAttr } from './overview.js'
 
@@ -54,7 +54,7 @@ function listRows(parent,fallback) {
 function stateLayout(ctx,title,content,updateContent) {
   const header=h('h1',{text:title})
   const unavailable=unavailablePanel(ctx,ctx.t.accessOfflineHint)
-  const node=h('div',{class:'page access-page'},header,content,unavailable)
+  const node=h('div',{class:'page access-page'},pageHeading(header),content,unavailable)
   let deadlineTimer
   function update(state) {
     clearTimeout(deadlineTimer)
@@ -72,7 +72,7 @@ function stateLayout(ctx,title,content,updateContent) {
       if(Number.isFinite(nearest)&&nearest-now<=2147483645)deadlineTimer=setTimeout(()=>{
         if(ctx.signal.aborted)return
         update(ctx.state)
-        if(navigator.onLine&&!document.hidden)void ctx.refresh().catch(()=>{})
+        if(navigator.onLine&&surfaceVisible())void ctx.refresh().catch(()=>{})
       },nearest-now+1)
     }
     else updateContent([],{},header,true)
@@ -127,13 +127,13 @@ function eligibleTime(d,a) {
 }
 async function mutate(ctx,action,args,matches) {
   if(ctx.signal.aborted)return false
-  if(!policy(ctx.state)||!validDevices(ctx.state)){ctx.toast(ctx.state?.gatewayOffline?ctx.t.accessOfflineHint:ctx.t.accessPolicyOld,'error');return false}
-  if(!matches(ctx.state)){ctx.toast(ctx.t.accessChanged,'info');return false}
+  if(!policy(ctx.state)||!validDevices(ctx.state)){ctx.feedback(ctx.state?.gatewayOffline?ctx.t.accessOfflineHint:ctx.t.accessPolicyOld,'error');return false}
+  if(!matches(ctx.state)){ctx.feedback(ctx.t.accessChanged,'info');return false}
   try {await ctx.action(action,{...args,generation:String(ctx.state.accessGeneration)});return !ctx.signal.aborted}
   catch(e) {
     if(e.code!=='conflict')throw e
     try{await ctx.refresh()}catch{}
-    if(!ctx.signal.aborted)ctx.toast(ctx.t.accessPermissionChanged,'info')
+    if(!ctx.signal.aborted)ctx.feedback(ctx.t.accessPermissionChanged,'info')
     return false
   }
 }
@@ -147,32 +147,32 @@ function searchState(devices,allowed,mode,t) {
   }
   return devices.map(d=>({key:d.deviceId,d,query:query([deviceName(d,t),d.deviceId,d.name,d.moodleId,host(d.site),...accountList(d).flatMap(a=>[a.name,a.moodleId,host(a.site)])])}))
 }
-function openTimeSheet(ctx,d,a,commit) {
+function openTimeEditor(ctx,d,a,commit) {
   const {t}=ctx,subject=scopeTarget(d,a,t),maximum=remainingLimit(a),label=a.expiresAt?t.accessShortenTime:t.accessTimeLimit
   const input=h('input',{type:'number',name:'hours',min:1,max:maximum,step:1,value:'1',required:true,inputmode:'numeric',autocomplete:'off'})
-  const problem=h('p',{class:'field-error',role:'alert',hidden:true})
+  const problem=inlineFormError(input)
   const save=h('button',{class:'btn btn-primary',type:'submit',text:t.accessReviewTime})
-  const form=h('form',{class:'form-grid'},h('p',{class:'grant-scope',text:subject}),h('p',{class:'muted',text:t.accessTimeHelp}),h('label',{class:'field grant-duration'},h('span',{class:'field-label',text:t.accessDurationHours}),input,h('span',{class:'row-meta',text:maximum===24?t.accessHoursHint:phrase(t.accessShorterHours,{max:maximum})})),a.expiresAt&&h('p',{class:'access-grant-summary',text:t.accessEnds+': '+expiryText(a,t)}),h('p',{class:'row-meta',text:t.accessLocalExpiry}),problem,save)
+  const form=h('form',{novalidate:true,class:'form-grid'},h('p',{class:'grant-scope',text:subject}),h('p',{class:'muted',text:t.accessTimeHelp}),h('label',{class:'field grant-duration'},h('span',{class:'field-label',text:t.accessDurationHours}),input,h('span',{class:'row-meta',text:maximum===24?t.accessHoursHint:phrase(t.accessShorterHours,{max:maximum})})),a.expiresAt&&h('p',{class:'access-grant-summary',text:t.accessEnds+': '+expiryText(a,t)}),h('p',{class:'row-meta',text:t.accessLocalExpiry}),problem.node,save)
   let busy=false
-  const close=ctx.showSheet({title:t.accessTimeTitle,body:form,onBeforeClose:()=>!busy})
+  const close=ctx.openPage({title:t.accessTimeTitle,body:form,onBeforeClose:()=>!busy})
   form.addEventListener('submit',async event=>{
     event.preventDefault()
     if(busy||ctx.signal.aborted)return
     const hours=Number(input.value)
-    if(!input.validity.valid||!Number.isInteger(hours)||hours<1||hours>remainingLimit(a)){setText(problem,a.expiresAt?t.accessTimeNoExtend:t.accessHoursHint);setHidden(problem,false);return}
-    busy=true;save.disabled=true;setHidden(problem,true)
+    if(!input.validity.valid||!Number.isInteger(hours)||hours<1||hours>remainingLimit(a)){problem.show(a.expiresAt?t.accessTimeNoExtend:t.accessHoursHint,input);return}
+    busy=true;save.disabled=true;problem.clear()
     try{
       const message=phrase(hours===1?t.accessTimeConfirmOne:t.accessTimeConfirm,{target:subject,hours})
       if(!await ctx.confirm({title:label,message,confirmLabel:label,danger:false})||ctx.signal.aborted)return
-      if(await commit(hours)){close();ctx.toast(t.accessTimeResult,'success')}
-      else {setText(problem,t.accessPolicyDenied);setHidden(problem,false)}
-    }catch(e){if(!ctx.signal.aborted){setText(problem,e.message||t.accessActionError);setHidden(problem,false)}}
+      if(await commit(hours)){close();ctx.feedback(t.accessTimeResult,'success')}
+      else problem.show(t.accessPolicyDenied)
+    }catch(e){if(!ctx.signal.aborted)problem.show(e.message||t.accessActionError)}
     finally{busy=false;save.disabled=false}
   })
 }
-async function copy(ctx,value) {
-  try { await navigator.clipboard.writeText(value); if(!ctx.signal.aborted) ctx.toast(ctx.t.accessCopied,'success') }
-  catch { if(!ctx.signal.aborted) ctx.toast(ctx.t.accessCopyFail,'error') }
+async function copy(ctx,value,control) {
+  try { await navigator.clipboard.writeText(value); if(!ctx.signal.aborted) ctx.feedback(ctx.t.accessCopied,'success',control,'check') }
+  catch { if(!ctx.signal.aborted) ctx.feedback(ctx.t.accessCopyFail,'error',control) }
 }
 function confirmAction(ctx,title,message,danger,kind,action) {
   return button(title,async()=>{
@@ -183,26 +183,26 @@ function openAllowSheet(ctx) {
   const t=ctx.t
   const field=h('input',{type:'text',name:'id',required:true,autocomplete:'off',autocapitalize:'none',inputmode:'numeric',pattern:'[0-9]{1,12}',maxlength:12,placeholder:t.accessAllowIdHint})
   const name=h('input',{type:'text',name:'name',autocomplete:'off',maxlength:120})
-  const error=h('p',{class:'field-error',role:'alert',hidden:true})
+  const error=inlineFormError(field)
   const save=h('button',{type:'submit',class:'btn btn-primary',text:t.accessSaveId})
-  const form=h('form',{class:'form-grid'},h('label',{class:'field'},h('span',{class:'field-label',text:t.accessAccountId}),field,h('span',{class:'row-meta',text:t.accessAllowIdHint})),h('label',{class:'field'},h('span',{class:'field-label',text:t.accessOptionalName}),name),error,save)
+  const form=h('form',{novalidate:true,class:'form-grid'},h('label',{class:'field'},h('span',{class:'field-label',text:t.accessAccountId}),field,h('span',{class:'row-meta',text:t.accessAllowIdHint})),h('label',{class:'field'},h('span',{class:'field-label',text:t.accessOptionalName}),name),error.node,save)
   let busy=false
-  const close=ctx.showSheet({title:t.accessSaveId,body:form,onBeforeClose:()=>!busy})
+  const close=ctx.openPage({title:t.accessSaveId,body:form,onBeforeClose:()=>!busy})
   form.addEventListener('submit',async e=>{
     e.preventDefault()
-    if(busy || ctx.signal.aborted || !field.validity.valid)return
+    if(busy || ctx.signal.aborted)return
     const id=field.value.trim(), label=name.value.trim()
-    error.hidden=true
-    if(!validDevices(ctx.state)){error.textContent=t.accessOfflineHint;error.hidden=false;return}
-    if(!/^\d{1,12}$/.test(id)) {error.textContent=t.accessAllowIdHint;error.hidden=false;field.focus();return}
+    error.clear()
+    if(!validDevices(ctx.state)){error.show(t.accessOfflineHint);return}
+    if(!field.validity.valid||!/^\d{1,12}$/.test(id)) {error.show(t.accessAllowIdHint,field);return}
     busy=true;save.disabled=true
     try {
       const generation=ctx.state?.accessGeneration
       if(!await ctx.confirm({title:t.accessSaveId,message:phrase(t.accessSaveIdConfirm,{target:id}),confirmLabel:t.accessSaveId,danger:false}) || ctx.signal.aborted || !form.isConnected) return
-      if(!validDevices(ctx.state)){error.textContent=t.accessOfflineHint;error.hidden=false;return}
-      if(await mutate(ctx,'allow',{id,name:label},state=>state.accessGeneration===generation&&Array.isArray(state.allow)&&!state.allow.some(item=>asText(item?.moodleId)===id))){close();ctx.toast(t.accessSaved,'success')}
+      if(!validDevices(ctx.state)){error.show(t.accessOfflineHint);return}
+      if(await mutate(ctx,'allow',{id,name:label},state=>state.accessGeneration===generation&&Array.isArray(state.allow)&&!state.allow.some(item=>asText(item?.moodleId)===id))){close();ctx.feedback(t.accessSaved,'success')}
     } catch (e) {
-      if(e.name!=='AbortError' && form.isConnected){error.textContent=t.accessActionError;error.hidden=false}
+      if(e.name!=='AbortError' && form.isConnected){error.show(t.accessActionError)}
     } finally {busy=false;save.disabled=false}
   })
 }
@@ -233,16 +233,20 @@ function directory(ctx,mode) {
     filter='all';if(home)ctx.route.params.filter='all';input.value=query='';limit=pageSize
     ctx.cache.set(baseKey+'-query','');ctx.cache.set(baseKey+'-filter','all');ctx.cache.set(baseKey+'-limit',limit);draw();input.focus()
   },{kind:'quiet'})
-  const empty=h('div',{class:'empty-state'},icon(home?'device':pending?'clock':'shield',24),note,emptyCopy,reset)
+  const empty=statePanel({symbol:home?'device':pending?'clock':'shield',title:note,message:emptyCopy,actions:reset})
   const range=h('span',{class:'row-meta',role:'status','aria-live':'polite'})
-  const next=button(t.accessMore,()=>{limit+=pageSize;ctx.cache.set(baseKey+'-limit',limit);draw()},{kind:'quiet'})
+  const next=button(t.accessMore,()=>{
+    const start=rows.children.length
+    limit+=pageSize;ctx.cache.set(baseKey+'-limit',limit);draw()
+    rows.children[start]?.focus()
+  },{kind:'quiet'})
   const pagination=h('div',{class:'directory-pagination'},range,next)
   const revokeAll=button(t.accessGlobal,async()=>{
     const initial=ctx.state, devices=validDevices(initial), generation=initial?.accessGeneration
     if(!policy(initial)||!devices||!Number.isSafeInteger(generation)||generation<0)return
     const accounts=devices.reduce((sum,d)=>sum+accountList(d).length,0)
     if(!await ctx.confirm({title:t.accessGlobal,message:phrase(t.accessGlobalConfirm,{devices:numberText(devices.length),accounts:numberText(accounts)}),confirmLabel:t.accessGlobal,danger:true})||ctx.signal.aborted)return
-    if(await mutate(ctx,'revokeAll',{generation:String(generation)},state=>state.accessGeneration===generation)){ctx.toast(t.accessGlobalDone,'success')}
+    if(await mutate(ctx,'revokeAll',{generation:String(generation)},state=>state.accessGeneration===generation)){ctx.feedback(t.accessGlobalDone,'success')}
   },{kind:'danger',icon:'ban'})
   const management=h('section',{class:'section permission-maintenance'},sectionTitle(t.accessManaging),h('div',{class:'list'},savedIds.node),h('p',{class:'row-meta',text:t.accessGlobalDetails}),h('div',{class:'actions'},revokeAll))
   const intro=pending?t.accessPendingHelp:saved?t.accessSavedHint:grants?t.accessPermissionsHelp:choose?t.accessChooseHint:''
@@ -303,15 +307,15 @@ function directory(ctx,mode) {
 function permissionDetail(ctx) {
   const {t}=ctx, id=asText(ctx.route.params?.account)
   const title=h('h2',{class:'section-title'}), facts=h('div')
-  const idCopy=button(t.accessCopyId,()=>copy(ctx,id),{kind:'quiet',icon:'copy'})
+  const idCopy=button(t.accessCopyId,e=>copy(ctx,id,e.currentTarget),{kind:'quiet',icon:'copy'})
   const remove=button(t.accessRemoveSaved,async()=>{
     const generation=ctx.state?.accessGeneration
     const confirmed=await ctx.confirm({title:t.accessRemoveSaved,message:phrase(t.accessRemoveSavedMessage,{target:id}),confirmLabel:t.accessRemoveSaved,danger:true})
     if(!confirmed || ctx.signal.aborted || !validDevices(ctx.state) || !Array.isArray(ctx.state.allow) || !ctx.state.allow.some(a=>a && asText(a.moodleId)===id)) return
-    if(await mutate(ctx,'disallow',{id},state=>state.accessGeneration===generation&&Array.isArray(state.allow)&&state.allow.some(item=>asText(item?.moodleId)===id))){ctx.toast(t.accessSavedRemoved,'success');ctx.back()}
+    if(await mutate(ctx,'disallow',{id},state=>state.accessGeneration===generation&&Array.isArray(state.allow)&&state.allow.some(item=>asText(item?.moodleId)===id))){ctx.back(t.accessSavedRemoved)}
   },{kind:'danger',icon:'remove'})
   const full=h('section',{class:'section'},title,facts,h('div',{class:'actions'},idCopy,remove))
-  const goneLabel=h('p'),gone=h('div',{class:'empty-state'},goneLabel,button(t.accessSavedIds,()=>ctx.navigate('access','allowlist'),{kind:'quiet'}))
+  const goneLabel=h('p'),gone=statePanel({symbol:'shield',message:goneLabel,actions:button(t.accessSavedIds,()=>ctx.navigate('access','allowlist'),{kind:'quiet'})})
   let stamp=''
   return stateLayout(ctx,t.accessSavedIds,h('div',{},full,gone),(devices,state)=>{
     setHidden(remove,!policy(state))
@@ -329,13 +333,13 @@ function entityDetail(ctx,accountView) {
   const heading=h('h2',{class:'section-title',dir:'auto'}),badge=statusPill(),context=h('p',{class:'row-meta'})
   const factBox=h('div'),actionBox=h('div',{class:'actions'}),policyNote=h('p',{class:'row-meta'})
   const accounts=h('div',{class:'list'}),patchAccounts=listRows(accounts)
-  const emptyAccounts=h('p',{class:'empty-state',text:t.accessNoLinked})
+  const emptyAccounts=inlineState(t.accessNoLinked)
   const linked=h('section',{class:'section'},sectionTitle(t.accessLinked),accounts,emptyAccounts)
-  const copyButton=button(t.accessCopyId,()=>copy(ctx,accountView?accountId:deviceId),{kind:'quiet',icon:'copy'})
+  const copyButton=button(t.accessCopyId,e=>copy(ctx,accountView?accountId:deviceId,e.currentTarget),{kind:'quiet',icon:'copy'})
   const viewDevice=accountView&&button(t.accessViewDevice,()=>ctx.navigate('access','device',{id:deviceId}),{kind:'quiet',icon:'device'})
   const actionsSection=h('section',{class:'section'},sectionTitle(accountView?t.access:t.accessDeviceRule),policyNote,actionBox)
   const detail=h('div',{class:'stack'},h('section',{class:'section'},h('div',{class:'section-heading'},heading,badge.node),context,factBox,h('div',{class:'actions'},copyButton,viewDevice)),!accountView&&linked,actionsSection)
-  const missing=h('div',{class:'empty-state'},h('p',{text:accountView?t.accessMissingAccount:t.accessMissing}),button(t.accessReturn,()=>ctx.navigate('access','home'),{kind:'quiet'}))
+  const missing=statePanel({symbol:'device',message:accountView?t.accessMissingAccount:t.accessMissing,actions:button(t.accessReturn,()=>ctx.navigate('access','home'),{kind:'quiet'})})
   let factsKey='',actionKey='',busy=false
   function resolve(state) {
     const d=validDevices(state)?.find(item=>item.deviceId===deviceId)
@@ -352,7 +356,7 @@ function entityDetail(ctx,accountView) {
         const {d,a,exists}=resolve(state)
         return exists&&deviceStamp(d,state.accessGeneration)===expected&&(!accountView||(site&&asText(a.moodleId)===accountId))&&(action!=='temporary'||eligibleTime(d,a))
       })
-      if(ok&&action!=='temporary'){ctx.toast(t.accessActionDone,'success');if(action==='disassociate')ctx.back()}
+      if(ok&&action!=='temporary'){if(action==='disassociate')ctx.back(t.accessActionDone);else ctx.feedback(t.accessActionDone,'success')}
       return ok
     }finally{busy=false;for(const btn of actionBox.children)btn.disabled=false}
   }
@@ -385,7 +389,7 @@ function entityDetail(ctx,accountView) {
     function add(label,message,action,danger,kind){buttons.push(confirmAction(ctx,label,message,danger,kind,()=>perform(action,stamp)))}
     if(v2&&accountView&&site&&uniqueScope(d,a)){
       if(['pending','revoked'].includes(a.status)&&d.accessMode==='single'&&!d.banned&&!a.expiresAt)add(t.accessApproveAccount,phrase(t.accessPairApproval,{target}),'approve',false,'primary')
-      if(eligibleTime(d,a))buttons.push(button(a.expiresAt?t.accessShortenTime:t.accessTimeLimit,()=>openTimeSheet(ctx,d,a,hours=>perform('temporary',stamp,hours)),{kind:'secondary',icon:'clock'}))
+      if(eligibleTime(d,a))buttons.push(button(a.expiresAt?t.accessShortenTime:t.accessTimeLimit,()=>openTimeEditor(ctx,d,a,hours=>perform('temporary',stamp,hours)),{kind:'secondary',icon:'clock'}))
       if(!['revoked','expired'].includes(a.status))add(t.accessRevokeAccount,phrase(entries.length>1?t.accessSharedRevoke:t.accessPairRevoke,{target}),'revoke',true,'danger')
       add(t.unlink,phrase(t.accessPairUnlink,{target}),'disassociate',true,'quiet')
     }else if(v2&&!accountView){

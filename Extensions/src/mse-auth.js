@@ -27,7 +27,7 @@
   'use strict';
 
   var CONFIG = Object.assign({
-    apiUrl: '',            
+    apiUrl: '',
     inviteKey: 'mse.invite',
     deviceKey: 'mse.device',
     tokenKey: 'mse.token',
@@ -36,7 +36,7 @@
     nonceLen: 16
   }, (typeof __MSE_CONFIG__ === 'object' && __MSE_CONFIG__) || {});
 
-  
+
   function toHex(buf) {
     var b = new Uint8Array(buf), s = '';
     for (var i = 0; i < b.length; i++) s += (b[i] < 16 ? '0' : '') + b[i].toString(16);
@@ -54,37 +54,37 @@
     crypto.getRandomValues(b);
     return toHex(b);
   }
-  
+
 
   function deriveKey(secret, handler) {
     return hmacHex(utf8('MSE-Auth'), String(secret) + '|' + String(handler))
       .then(function (hex) { return utf8(hex); });
   }
-  
+
   function secretFor(deviceKeyHex, handler) {
     return hmacHex(utf8('MSE-Auth'), String(deviceKeyHex) + '|' + String(handler))
       .then(function (hex) { return utf8(hex); });
   }
 
-  
+
   function checkString(fields) {
     return Object.keys(fields).sort().map(function (k) { return k + '=' + fields[k]; }).join('\n');
   }
 
-  
+
   function storageGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function storageSet(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } }
 
   var MSEAuth = {
     configured: function () { return !!CONFIG.apiUrl; },
 
-    
+
     acceptInvite: function (invite, reply) {
-      
+
 
       storageSet(CONFIG.inviteKey, String(invite));
       if (!reply || !reply.id || !reply.secret) return Promise.reject(new Error('invite not confirmed by the gateway'));
-      
+
 
       return deriveKey(reply.secret, 'device').then(function (key) {
         return hmacHex(utf8('MSE-Auth'), String(reply.secret) + '|device').then(function (deviceKey) {
@@ -107,7 +107,7 @@
       });
     },
 
-    
+
     sign: function (handler, bodyObj) {
       var dev = MSEAuth.device();
       if (!dev) return Promise.reject(new Error('no device key: enter an invite first'));
@@ -139,7 +139,7 @@
       });
     },
 
-    
+
     verify: function (req, lookupSecret, seen) {
       var h = req.headers || {};
       var id = h['x-mse-id'], nonce = h['x-mse-nonce'], ts = Number(h['x-mse-ts']), sig = h['x-mse-signature'];
@@ -161,7 +161,7 @@
       });
     },
 
-    
+
     token: function () {
       try {
         var t = JSON.parse(storageGet(CONFIG.tokenKey) || 'null');
@@ -176,7 +176,7 @@
       return t;
     },
 
-    
+
     status: function () {
       var dev = MSEAuth.device();
       var tok = MSEAuth.token();
@@ -188,7 +188,7 @@
       };
     },
 
-    
+
     request: function (handler, bodyObj) {
       if (!MSEAuth.configured()) return Promise.reject(new Error('gateway is not configured'));
       var tok = MSEAuth.token();
@@ -215,7 +215,7 @@
     }
   };
 
-  
+
   (typeof window !== 'undefined' ? window : globalThis).MSEAuth = MSEAuth;
   if (typeof module !== 'undefined' && module.exports) module.exports = { MSEAuth: MSEAuth, checkString: checkString, deriveKey: deriveKey };
 })();

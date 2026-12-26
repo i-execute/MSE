@@ -1,85 +1,78 @@
-name: ci
+name: CI
 
 on:
   push:
-    branches: ['**']
   pull_request:
 
 jobs:
-  audit:
-    name: audit (zero fingerprints)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: '3.12' }
-      - name: audit --strict
-        run: python3 scripts/audit.py --strict
-
   server:
-    name: router + gateway + install
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: '20' }
-      - name: router (R1–R9)
-        run: node --test --test-concurrency=1 tests/router.test.js
-      - name: scoped access management
-        run: node --test --test-concurrency=1 tests/admin_access_scopes.test.js
-      - name: gateway (G1–G14)
-        run: node --test --test-concurrency=1 tests/gateway.test.js
-      - name: agent models and random ports
-        run: node --test --test-concurrency=1 tests/agent_models.test.js tests/random_ports.test.js tests/multi_device.test.js tests/dumps.test.js tests/agent_types.test.js tests/agent_stream.test.js
-      - name: TUI live model
-        run: python3 tests/tui_live_model.py
-      - name: state persistence
-        run: python3 tests/state_persistence.py
-      - name: install --dry-run
-        run: bash Server/stack/install.sh --dry-run --no-tunnel --yes
-      - name: install --dry-run (update mode)
-        run: bash Server/stack/install.sh --dry-run --update --no-tunnel
-      - name: get.sh finds the local tree
-        run: bash Storage/get.sh --dry-run --no-tunnel --yes
-      - name: panel (no tty → status)
-        run: python3 Server/stack/mse_setup.py || true
-      - name: panel renders with a pty
-        run: python3 tests/tui_smoke.py
-      - name: installer dialogue and port persistence (pty)
-        run: python3 tests/install_dialog.py
-
-  bot:
-    name: telegram panel
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: '20' }
+        with:
+          node-version: '22'
       - uses: actions/setup-python@v5
-        with: { python-version: '3.12' }
-      - name: Telethon
-        run: pip install -r Server/bot/requirements.txt playwright pytest
-      - run: python -m playwright install --with-deps chromium
-      - name: self-test
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: python3 -m pip install -r Server/bot/requirements.txt pytest Pillow
+      - run: python3 scripts/audit.py --strict
+      - run: node tests/run-node.cjs server
+      - run: python3 -m pytest -q tests Routers/tests --ignore=tests/test_core_extension_pages.py --ignore=tests/test_core_extension_lifecycle.py
+      - run: python3 tests/bot_selftest.py
+      - run: python3 tests/core_brand_qa.py
+      - run: python3 Storage/branding/verify.py
+      - run: python3 Extensions/tools/sync-core-shell.py --check
+      - run: python3 Extensions/tools/sync-question-controls.py --check
+      - name: Installation and maintenance
         run: |
-          python3 tests/bot_selftest.py
-          python3 tests/bot_browser.py
-          python3 -m pytest -q tests/test_tui_diagnostics.py tests/test_panel_security.py
+          bash Server/stack/install.sh --dry-run --no-tunnel --yes
+          bash Server/stack/install.sh --dry-run --update --no-tunnel
+          bash Storage/get.sh --dry-run --no-tunnel --yes
+          python3 tests/install_dialog.py
+          python3 tests/state_persistence.py
+          python3 tests/tui_audit.py
+          python3 tests/tui_live_model.py
+          python3 tests/tui_smoke.py
+          bash tests/tunnel_test.sh
 
-  extension:
-    name: extension (WebKit, iPhone)
+  browser:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    env:
+      SS_BROWSER: ${{ matrix.browser }}
+      MSE_CORE_BROWSER: ${{ matrix.browser }}
+      MSE_TEST_BROWSER: ${{ matrix.browser }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: '20' }
-      - name: deps
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: python3 -m pip install -r Server/bot/requirements.txt playwright pytest Pillow
+      - run: python3 -m playwright install --with-deps ${{ matrix.browser }}
+      - name: Extension interface
         run: |
-          npm i
-          npx playwright install --with-deps webkit
-      - name: M1–M13
-        env: { SS_BROWSER: webkit }
-        run: node --test --test-concurrency=1 tests/mse.test.js
-      - name: Image guard, checkbox payload, one-file, and model chip
-        env: { SS_BROWSER: webkit }
-        run: node --test --test-concurrency=1 tests/image_guard.test.js tests/checkbox_payload.test.js tests/onefile.test.js tests/agent_stream_webkit.test.js tests/question_types.test.js tests/parallel_silence.test.js tests/model_chip.test.js tests/address_race.test.js
+          node tests/run-node.cjs ui
+          python3 -m pytest -q tests/test_core_extension_pages.py tests/test_core_extension_lifecycle.py
+          python3 tests/core_motion_qa.py --engines "$SS_BROWSER"
+          python3 tests/core_shell_qa.py --engines "$SS_BROWSER"
+      - name: Telegram Mini App and diagnostics
+        run: |
+          python3 tests/bot_browser.py
+          python3 tests/panel_request_browser.py
+          for file in tests/dashboard_*_qa.py tests/dashboard_shell_edges.py tests/bot_handset_entry_qa.py tests/panel_launch_expiry_browser.py tests/panel_native_resume_browser.py; do
+            python3 "$file"
+          done
+          browser_path="$(python3 -c 'import os; from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(getattr(p,os.environ["MSE_TEST_BROWSER"]).executable_path); p.stop()')"
+          for name in panel_dump_pipeline panel_restart_browser extension_diagnostic_pipeline panel_log_delivery_pipeline; do
+            python3 "tests/$name.py" --engine "$MSE_TEST_BROWSER" --browser "$browser_path" --out "$RUNNER_TEMP/$name"
+          done

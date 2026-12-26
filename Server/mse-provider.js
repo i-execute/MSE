@@ -1,7 +1,7 @@
 'use strict'
 
 const dns = require('node:dns')
-const fs = require('node:fs')
+const { readPrivate, replacePrivate } = require('./private-files')
 const https = require('node:https')
 const net = require('node:net')
 const crypto = require('node:crypto')
@@ -67,7 +67,16 @@ function discover(base, key) {
 class Provider {
   constructor(file) {
     this.file = file
-    this.active = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null
+    this.active = null
+    try {
+      const saved = JSON.parse(readPrivate(file, 64 * 1024))
+      if (!saved || typeof saved.base !== 'string' || typeof saved.key !== 'string' ||
+          !/^[!-~]{1,2048}$/.test(saved.key) || typeof saved.model !== 'string' ||
+          !/^[a-zA-Z0-9_.:/@+-]{1,180}$/.test(saved.model)) throw Error()
+      this.active = { base: normalize(saved.base), key: saved.key, model: saved.model }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw Error('Stored provider configuration is unreadable or invalid')
+    }
   }
 
   models() {
@@ -96,9 +105,7 @@ class Provider {
   }
 
   persist(config) {
-    const tmp = this.file + '.' + crypto.randomUUID()
-    fs.writeFileSync(tmp, JSON.stringify(config), { flag: 'wx', mode: 0o600 })
-    fs.renameSync(tmp, this.file)
+    replacePrivate(this.file, JSON.stringify(config))
     this.active = config
   }
 

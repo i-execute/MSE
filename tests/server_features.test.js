@@ -72,7 +72,7 @@ test('Approving an account does not edit the saved-ID list', async () => {
   const r = await startRouter(up.port);
   try {
     const devKey = genKey();
-    
+
     const reg = await request(r.port, 'POST', '/mse/v1/register', {}, {
       key: devKey, moodleId: '8128929', site: 'https://example.edu', name: 'Ivan'
     });
@@ -80,16 +80,16 @@ test('Approving an account does not edit the saved-ID list', async () => {
     const deviceId = reg.json.device.deviceId;
     assert.ok(deviceId);
 
-    
+
     let st = await request(r.port, 'GET', '/admin/state', { 'x-admin-token': r.adminToken });
     assert.equal(st.json.allow.some(a => String(a.moodleId) === '8128929'), false);
 
-    
+
     const app = await request(r.port, 'POST', '/admin/approve', { 'x-admin-token': r.adminToken }, { deviceId, moodleId: '8128929', site: 'https://example.edu' });
     assert.equal(app.status, 200);
     assert.equal(app.json.device.status, 'active');
 
-    
+
     st = await request(r.port, 'GET', '/admin/state', { 'x-admin-token': r.adminToken });
     assert.equal(st.json.allow.some(a => String(a.moodleId) === '8128929'), false, 'approval does not modify reference-only Moodle IDs');
   } finally {
@@ -110,7 +110,7 @@ test('Bug 4: dump quota is completely removed (no 429 quota reached)', async () 
     assert.equal(reg.status, 202);
     await request(r.port, 'POST', '/admin/approve', { 'x-admin-token': r.adminToken }, { deviceId: reg.json.device.deviceId, moodleId: '99999', site: 'https://example.edu' });
 
-    
+
     let rejected = false;
     for (let i = 0; i < 55; i++) {
       const res = await request(r.port, 'POST', '/mse/v1/dump', { authorization: 'Bearer ' + devKey }, {
@@ -137,26 +137,26 @@ test('Bug 7: structured server error logging to mse-router.log with levels and e
   });
   const r = await startRouter(up.port);
   try {
-    
+
     await request(r.port, 'POST', '/mse/v1/agent', { authorization: 'Bearer mse_invalidkey12345678901234567890' }, { question: 'test' });
 
-    
+
     const devKey = genKey();
     const reg = await request(r.port, 'POST', '/mse/v1/register', {}, { key: devKey, moodleId: '77777', site: 'https://example.edu', name: 'user' });
     assert.equal(reg.status, 202);
     await request(r.port, 'POST', '/admin/approve', { 'x-admin-token': r.adminToken }, { deviceId: reg.json.device.deviceId, moodleId: '77777', site: 'https://example.edu' });
 
-    
+
     await request(r.port, 'POST', '/mse/v1/agent', { authorization: 'Bearer ' + devKey }, {});
 
-    
+
     const logPath = path.join(r.tmpDir, 'mse-router.log');
     assert.ok(fs.existsSync(logPath), 'Bug 7: mse-router.log exists on disk');
     const logContent = fs.readFileSync(logPath, 'utf8');
     assert.match(logContent, /\[WARN\]\s+\[invalid_key\]/, 'Bug 7: invalid_key logged at WARN level');
     assert.match(logContent, /\[WARN\]\s+\[agent_bad_request\]/, 'Bug 7: agent_bad_request logged at WARN level');
 
-    
+
     const adminLog = await request(r.port, 'GET', '/admin/log', { 'x-admin-token': r.adminToken });
     assert.equal(adminLog.status, 200);
     assert.ok(adminLog.json.log.includes('invalid_key'), '/admin/log returns file log content');
@@ -184,13 +184,13 @@ test('Images in agent: image arrives as image_url part, model missing image fall
         receivedBodies.push(parsed);
         res.writeHead(200, { 'content-type': 'application/json' });
         if (parsed.model === 'model-flaky') {
-          
+
           return res.end(JSON.stringify({
             id: 'chatcmpl-1',
             choices: [{ message: { content: '{"error": "No image provided to analyze the query type"}' } }]
           }));
         }
-        
+
         return res.end(JSON.stringify({
           id: 'chatcmpl-2',
           choices: [{ message: { content: '{"answer": "1:М", "confidence": 0.8, "reason": "visible relation"}' } }]
@@ -216,12 +216,12 @@ test('Images in agent: image arrives as image_url part, model missing image fall
     assert.equal(agentRes.json.ok, true);
     assert.equal(agentRes.json.answer, '1:М');
 
-    
+
     assert.equal(callCount, 2, 'Router tried first model then fell back to second model');
     assert.equal(receivedBodies[0].model, 'model-flaky');
     assert.equal(receivedBodies[1].model, 'model-good');
 
-    
+
     const userMsg = receivedBodies[1].messages.find(m => m.role === 'user');
     assert.ok(Array.isArray(userMsg.content), 'user message content is array with multi-modal parts');
     assert.equal(userMsg.content[0].type, 'image_url', 'image_url is placed first in content array');

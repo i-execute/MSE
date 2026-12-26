@@ -2,32 +2,41 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png">
   <title>MSE Settings</title>
   <link rel="stylesheet" href="options.css">
 </head>
 <body>
-  <div class="container">
+  <main class="container">
     <div class="card">
       <div class="card-header">
-        <h1>MSE Settings & Preferences</h1>
-        <span class="version-tag">Version 2.19.1</span>
+        <div class="brand">
+          <picture class="core-brand">
+            <source id="coreMotion" media="(prefers-reduced-motion: no-preference)" srcset="icons/core-idle.svg">
+            <img src="icons/core-static.svg" width="64" height="64" alt="MSE">
+          </picture>
+          <h1>Settings &amp; Preferences</h1>
+        </div>
+        <span class="version-tag">Version 1.0.0</span>
       </div>
 
       <div class="card-body">
         <div class="form-group">
           <label for="optGatewayUrl">Gateway URL</label>
-          <div class="desc">The HTTPS address of your MSE Gateway or Router (e.g. from Tailscale Funnel).</div>
+          <div class="desc">Address saved for the extension popup connection check. Configure the page panel separately in its settings.</div>
           <input type="text" id="optGatewayUrl" placeholder="https://<host>.<tailnet>.ts.net" spellcheck="false" />
         </div>
 
         <div class="form-group">
           <label for="optDeviceKey">Device Key (Optional)</label>
-          <div class="desc">Unique bearer key generated for this client. Normally managed automatically.</div>
-          <input type="text" id="optDeviceKey" placeholder="mse_..." spellcheck="false" />
+          <div class="desc">Optional local saved key. The page panel manages its own device identity.</div>
+          <input type="password" id="optDeviceKey" placeholder="mse_..." spellcheck="false" autocomplete="off" autocapitalize="none" />
         </div>
 
         <div class="form-group">
-          <label for="optTheme">Display Theme</label>
+          <label for="optTheme">Saved theme preference</label>
+          <div class="desc">The current monochrome interface does not apply this legacy preference.</div>
           <select id="optTheme">
             <option value="dark">Monochrome Dark Glass (Default)</option>
             <option value="light">Crisp Light</option>
@@ -38,8 +47,9 @@
         <div class="form-group">
           <label class="checkbox-label">
             <input type="checkbox" id="optAutoSolve" />
-            <span>Enable quick-solve keyboard shortcut (<kbd>Ctrl+Shift+U</kbd>)</span>
+            <span>Legacy local preference (the shortcut only opens or closes the panel)</span>
           </label>
+          <div class="desc">Panel shortcut: <kbd>Ctrl+Shift+U</kbd> (see browser shortcut settings for other platforms).</div>
         </div>
 
         <div class="actions">
@@ -47,10 +57,11 @@
           <button id="btnTest" class="btn btn-secondary">Test Connection</button>
         </div>
 
-        <div id="noticeBox" class="notice-box hidden"></div>
+        <div id="noticeBox" class="notice-box" role="status" aria-atomic="true"></div>
       </div>
     </div>
-  </div>
+  </main>
+  <script src="core-ui.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

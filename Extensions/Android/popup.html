@@ -2,46 +2,57 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png">
   <title>MSE Android</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <div class="card">
+  <main class="card">
     <div class="header">
       <div class="brand">
-        <span class="badge">MSE</span>
-        <span class="version">v2.19.1</span>
+        <picture class="core-brand">
+          <source id="coreMotion" media="(prefers-reduced-motion: no-preference)" srcset="icons/core-idle.svg">
+          <img src="icons/core-static.svg" width="56" height="56" alt="MSE">
+        </picture>
+        <div class="brand-name">
+          <h1 class="title">Gateway check</h1>
+          <span class="version">Firefox for Android · v1.0.0</span>
+        </div>
       </div>
-      <div id="statusDot" class="status-dot"></div>
+      <div id="statusDot" class="status-dot" aria-hidden="true"></div>
     </div>
 
-    <div class="section">
+    <form class="section" novalidate>
       <label for="gatewayUrl">Gateway URL</label>
-      <input type="text" id="gatewayUrl" placeholder="https://<host>.ts.net" spellcheck="false" autocomplete="off" />
-      <button id="btnCheck" class="btn btn-primary">Check Connection</button>
-    </div>
+      <input type="text" id="gatewayUrl" placeholder="https://gateway.example.com" inputmode="url" enterkeyhint="go" dir="ltr" spellcheck="false" autocomplete="off" autocapitalize="none" autocorrect="off" aria-describedby="checkScope" aria-errormessage="modelText" />
+      <button type="submit" id="btnCheck" class="btn btn-primary">Check connection</button>
+      <p class="scope" id="checkScope">This checks the address only. To connect a quiz, open Settings in its MSE panel.</p>
+    </form>
+
+    <p id="statusFeedback" class="visually-hidden" role="status" aria-atomic="true"></p>
 
     <div id="statusBox" class="status-box hidden">
       <div class="stat-row">
-        <span>Status</span>
+        <span>Connection check</span>
         <strong id="statusText">-</strong>
       </div>
       <div class="stat-row">
-        <span>Model</span>
+        <span id="modelLabel">Gateway-reported model</span>
         <strong id="modelText">-</strong>
       </div>
-      <div class="stat-row">
-        <span>Device ID</span>
-        <code id="deviceIdText">-</code>
+      <div id="deviceIdRow" class="stat-row" hidden>
+        <span>Saved device ID</span>
+        <code id="deviceIdText">Unknown</code>
       </div>
     </div>
 
     <div class="footer">
-      <span>MSE for Android Firefox</span>
-      <a href="https://github.com/mse" target="_blank" rel="noreferrer">Help</a>
+      <span>MSE diagnostics</span>
+      <a href="https://github.com/i-execute/MSE#readme" target="_blank" rel="noopener noreferrer">Help</a>
     </div>
-  </div>
+  </main>
+  <script src="core-ui.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

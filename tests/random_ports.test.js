@@ -32,6 +32,9 @@ function parse(file) {
 test('installer selects distinct random ports, persists them and preserves them on update', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mse-ports-'));
   try {
+    fs.mkdirSync(path.join(dir, 'stack'));
+    fs.copyFileSync(path.join(__dirname, '../Server/stack/edit-env.js'), path.join(dir, 'stack/edit-env.js'));
+    fs.copyFileSync(path.join(__dirname, '../Server/private-files.js'), path.join(dir, 'private-files.js'));
     const vars = { MSE_ENV_DIR: dir, MSE_UNIT_DIR: dir };
     let result = run('choose_ports; write_env; merge_env_from_environment; write_units', vars);
     assert.equal(result.status, 0, result.stderr);

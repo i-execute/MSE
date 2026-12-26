@@ -26,7 +26,7 @@ test.after(() => {
 });
 
 test('2.10-B: multi-account device registration stores accounts list', async () => {
-  
+
   const r1 = await (await fetch(base + '/mse/v1/register', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -39,7 +39,7 @@ test('2.10-B: multi-account device registration stores accounts list', async () 
   assert.equal(r1.device.accounts.length, 1);
   assert.equal(r1.device.accounts[0].moodleId, '1001');
 
-  
+
   const devId = r1.device.deviceId;
 
 
@@ -66,14 +66,14 @@ test('2.10-B: multi-account device registration stores accounts list', async () 
   assert.equal(acc1001.status, 'active');
   assert.equal(acc1002.status, 'pending');
 
-  
+
   const me1 = await fetch(base + '/mse/v1/me', {
     headers: { authorization: 'Bearer ' + KEY, 'x-moodle-id': '1001' }
   });
   assert.equal(me1.status, 403);
   assert.equal(r2.device.accessMode, 'restricted');
 
-  
+
   const rev1 = await (await fetch(base + '/admin/revoke', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-admin-token': 'adm_multi_token' },
@@ -83,7 +83,7 @@ test('2.10-B: multi-account device registration stores accounts list', async () 
   assert.equal(rev1.ok, true);
   assert.equal(rev1.device.accounts.find((a) => a.moodleId === '1001').status, 'revoked');
 
-  
+
   const dis = await (await fetch(base + '/admin/disassociate', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-admin-token': 'adm_multi_token' },

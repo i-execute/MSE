@@ -1,0 +1,1363 @@
+{
+  "version": 1,
+  "scope": "Local synthetic response-format fixtures. Responses are predetermined UI/JSON examples, not model predictions, grading outcomes, or real Moodle questions. envelopeValid concerns shape only; representationValid concerns exact format/cardinality or valid error/handoff; route is descriptive, not an HTTP endpoint instruction. The note records the intended structural invariant.",
+  "cases": [
+    {
+      "id": "calculated-negative-decimal",
+      "request": {
+        "type": "calculated",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "fields": [
+          {
+            "kind": "text",
+            "label": "Quantity"
+          }
+        ],
+        "textCount": 1
+      },
+      "response": {
+        "answer": "-12.60",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "Retain the sign, decimal point and trailing zero exactly."
+      }
+    },
+    {
+      "id": "calculatedmulti-exact-caption",
+      "request": {
+        "type": "calculatedmulti",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "Rendered value 8.00 units",
+          "Rendered value 12.60 units"
+        ],
+        "multiple": false
+      },
+      "response": {
+        "answer": "Rendered value 12.60 units",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "Single exact full caption, not an extracted digit or position."
+      }
+    },
+    {
+      "id": "calculatedsimple-decimal-exponent",
+      "request": {
+        "type": "calculatedsimple",
+        "question": "Synthetic local numeric field accepts exponent notation.",
+        "fields": [
+          {
+            "kind": "text",
+            "label": "Quantity"
+          }
+        ],
+        "textCount": 1
+      },
+      "response": {
+        "answer": "1.25e-3",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "Preserve the supported exponent spelling without coercion."
+      }
+    },
+    {
+      "id": "ddwtos-ordered-gaps",
+      "request": {
+        "type": "ddwtos",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "Tile Blue",
+          "Tile Red"
+        ],
+        "fields": [
+          {
+            "kind": "place",
+            "label": "Blank 1"
+          },
+          {
+            "kind": "place",
+            "label": "Blank 2"
+          }
+        ],
+        "placesCount": 2
+      },
+      "response": {
+        "answer": "Tile Red | Tile Blue",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "Exactly one visible caption per declared gap; order is structural only."
+      }
+    },
+    {
+      "id": "ddmarker-native-handoff",
+      "request": {
+        "type": "ddmarker",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "Marker A",
+          "Marker B"
+        ]
+      },
+      "response": {
+        "error": "Marker placement requires the original Moodle question."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "native-handoff",
+        "note": "No validated placement representation; error envelope only."
+      }
+    },
+    {
+      "id": "ddimageortext-native-handoff",
+      "request": {
+        "type": "ddimageortext",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "Image tile",
+          "Text tile"
+        ]
+      },
+      "response": {
+        "error": "Image drag-and-drop requires the original Moodle question."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "native-handoff",
+        "note": "No validated item/zone placement representation; error envelope only."
+      }
+    },
+    {
+      "id": "description-information-only",
+      "request": {
+        "type": "description",
+        "question": "Synthetic informational block with no response field."
+      },
+      "response": {
+        "error": "Information only. No answer field."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "information-only",
+        "note": "Defensive envelope for an unnecessary request; no success or grade."
+      }
+    },
+    {
+      "id": "essay-literal-multiline",
+      "request": {
+        "type": "essay",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "fields": [
+          {
+            "kind": "text",
+            "label": "Plain-text preview"
+          }
+        ],
+        "textCount": 1
+      },
+      "response": {
+        "answer": "First line.\nSecond line: \"sample\".",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "Preserve literal escaped newline, quotation marks, colon and final punctuation in a single text field."
+      }
+    },
+    {
+      "id": "match-independent-repeat",
+      "request": {
+        "type": "match",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "fields": [
+          {
+            "kind": "select",
+            "label": "Sample row 1",
+            "options": [
+              "Red",
+              "Green"
+            ]
+          },
+          {
+            "kind": "select",
+            "label": "Sample row 2",
+            "options": [
+              "Red",
+              "Blue"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "answer": "Red | Red",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "A repeated caption across distinct fields is not a duplicate choice."
+      }
+    },
+    {
+      "id": "multianswer-mixed",
+      "request": {
+        "type": "multianswer",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "fields": [
+          {
+            "kind": "select",
+            "label": "Size",
+            "options": [
+              "Small",
+              "Large"
+            ]
+          },
+          {
+            "kind": "text",
+            "label": "Text preview"
+          }
+        ],
+        "textCount": 1
+      },
+      "response": {
+        "answer": "Large | Blue",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "One exact caption and one literal text value in supplied field order."
+      }
+    },
+    {
+      "id": "multichoice-multiple-captions",
+      "request": {
+        "type": "multichoice",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "Matte",
+          "Gloss",
+          "Satin"
+        ],
+        "multiple": true
+      },
+      "response": {
+        "answer": "Matte | Satin",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "Distinct exact captions, displayed order, pipe-delimited string."
+      }
+    },
+    {
+      "id": "ordering-native-handoff",
+      "request": {
+        "type": "ordering",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "Tile 2",
+          "Tile 1",
+          "Tile 3"
+        ]
+      },
+      "response": {
+        "error": "Ordering requires the original Moodle question."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "native-handoff",
+        "note": "A permutation is not a validated Layer 1 format; error envelope only."
+      }
+    },
+    {
+      "id": "shortanswer-literal-text",
+      "request": {
+        "type": "shortanswer",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "fields": [
+          {
+            "kind": "text",
+            "label": "Text preview"
+          }
+        ],
+        "textCount": 1
+      },
+      "response": {
+        "answer": "Café Noël!",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "Preserve UTF-8 accents, case, space and terminal punctuation."
+      }
+    },
+    {
+      "id": "numerical-localized-decimal",
+      "request": {
+        "type": "numerical",
+        "question": "Synthetic local numeric input explicitly uses a decimal comma.",
+        "fields": [
+          {
+            "kind": "text",
+            "label": "Quantity"
+          }
+        ],
+        "textCount": 1
+      },
+      "response": {
+        "answer": "-2,50",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "A supported locale decimal string remains the supplied string, including sign."
+      }
+    },
+    {
+      "id": "randomsamatch-matching-shape",
+      "request": {
+        "type": "randomsamatch",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "fields": [
+          {
+            "kind": "select",
+            "label": "Sample row 1",
+            "options": [
+              "Square",
+              "Circle"
+            ]
+          },
+          {
+            "kind": "select",
+            "label": "Sample row 2",
+            "options": [
+              "Circle",
+              "Square"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "answer": "Square | Circle",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "Structural matching representation only; does not establish integration or grading support."
+      }
+    },
+    {
+      "id": "gapselect-local-sets",
+      "request": {
+        "type": "gapselect",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "fields": [
+          {
+            "kind": "select",
+            "label": "Gap A",
+            "options": [
+              "Paper",
+              "Glass"
+            ]
+          },
+          {
+            "kind": "select",
+            "label": "Gap B",
+            "options": [
+              "Paper",
+              "Ink"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "answer": "Glass | Ink",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "Exactly one caption from each independent option set."
+      }
+    },
+    {
+      "id": "truefalse-localized-caption",
+      "request": {
+        "type": "truefalse",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "Верно",
+          "Неверно"
+        ],
+        "multiple": false
+      },
+      "response": {
+        "answer": "Неверно",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "Return the exact supplied localized caption; no Boolean/index."
+      }
+    },
+    {
+      "id": "numeric-value-and-explicit-unit",
+      "request": {
+        "type": "numerical",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "fields": [
+          {
+            "kind": "text",
+            "label": "Quantity"
+          },
+          {
+            "kind": "select",
+            "label": "Unit",
+            "options": [
+              "m",
+              "cm"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "answer": "-3.40 | cm",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "Retain sign and explicit separate unit field in declared order."
+      }
+    },
+    {
+      "id": "match-legacy-alias",
+      "request": {
+        "type": "matching",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "fields": [
+          {
+            "kind": "select",
+            "label": "Row 1",
+            "options": [
+              "A",
+              "B"
+            ]
+          },
+          {
+            "kind": "select",
+            "label": "Row 2",
+            "options": [
+              "A",
+              "B"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "answer": "A | B",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "Alias must resolve to matching representation only."
+      }
+    },
+    {
+      "id": "choice-compound-caption",
+      "request": {
+        "type": "multichoice",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "A and B",
+          "C",
+          "D"
+        ],
+        "multiple": false
+      },
+      "response": {
+        "answer": "A and B",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "A literal compound caption is not two answers."
+      }
+    },
+    {
+      "id": "choice-one-selection",
+      "request": {
+        "type": "multichoice",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "A",
+          "B",
+          "C"
+        ],
+        "multiple": true
+      },
+      "response": {
+        "answer": "B",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "Multiple mode can contain one selected caption; no assumed count."
+      }
+    },
+    {
+      "id": "known-type-error-envelope",
+      "request": {
+        "type": "calculated",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "fields": [
+          {
+            "kind": "text",
+            "label": "Missing amount"
+          }
+        ],
+        "textCount": 1
+      },
+      "response": {
+        "error": "Missing calculation data"
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "response",
+        "note": "A valid error must not be rewritten into guessed values."
+      }
+    },
+    {
+      "id": "unknown-type-error",
+      "request": {
+        "type": "fixture_unknown",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": {
+        "error": "Unsupported question type"
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": true,
+        "route": "unsupported",
+        "note": "Unknown names produce an error, not a guessed type."
+      }
+    },
+    {
+      "id": "unknown-type-success-invalid",
+      "request": {
+        "type": "fixture_unknown",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": {
+        "answer": "Synthetic",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "unsupported",
+        "note": "A well-formed success envelope does not establish a supported response type."
+      }
+    },
+    {
+      "id": "native-marker-invalid-coordinates",
+      "request": {
+        "type": "ddmarker",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "Marker A",
+          "Marker B"
+        ]
+      },
+      "response": {
+        "answer": "20,30 | 40,50",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "native-handoff",
+        "note": "Coordinates are unsupported, even in a structurally valid success envelope."
+      }
+    },
+    {
+      "id": "native-ordering-invalid-permutation",
+      "request": {
+        "type": "ordering",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      "response": {
+        "answer": "A | C | B",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "native-handoff",
+        "note": "Legacy wire has no validated ordering response."
+      }
+    },
+    {
+      "id": "description-invalid-success",
+      "request": {
+        "type": "description",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": {
+        "answer": "Sample",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "information-only",
+        "note": "Informational item cannot have a success answer."
+      }
+    },
+    {
+      "id": "single-choice-extra-caption",
+      "request": {
+        "type": "calculatedmulti",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "8 units",
+          "12 units"
+        ],
+        "multiple": false
+      },
+      "response": {
+        "answer": "8 units | 12 units",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "response",
+        "note": "Single-choice cardinality violated."
+      }
+    },
+    {
+      "id": "choice-invented-caption",
+      "request": {
+        "type": "multichoice",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "Blue",
+          "Red"
+        ],
+        "multiple": false
+      },
+      "response": {
+        "answer": "Bluish",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "response",
+        "note": "No fuzzy matching or replacement."
+      }
+    },
+    {
+      "id": "choice-index-instead-of-caption",
+      "request": {
+        "type": "multichoice",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "Blue",
+          "Red"
+        ],
+        "multiple": false
+      },
+      "response": {
+        "answer": "1",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "response",
+        "note": "Display position is not the exact caption."
+      }
+    },
+    {
+      "id": "choice-duplicate-answer",
+      "request": {
+        "type": "multichoice",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "Blue",
+          "Red"
+        ],
+        "multiple": true
+      },
+      "response": {
+        "answer": "Blue | Blue",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "response",
+        "note": "Do not duplicate a selection within one choice group."
+      }
+    },
+    {
+      "id": "choice-duplicate-caption-ambiguity",
+      "request": {
+        "type": "multichoice",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "Same",
+          "Same"
+        ],
+        "multiple": false
+      },
+      "response": {
+        "answer": "Same",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "response",
+        "note": "Two identical labels cannot identify one distinct option."
+      }
+    },
+    {
+      "id": "choice-delimiter-ambiguity",
+      "request": {
+        "type": "multichoice",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "Blue | Red",
+          "Green"
+        ],
+        "multiple": false
+      },
+      "response": {
+        "answer": "Blue | Red",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "response",
+        "note": "A literal delimiter-bearing caption cannot be represented in the existing split format."
+      }
+    },
+    {
+      "id": "choice-case-not-verbatim",
+      "request": {
+        "type": "multichoice",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "Café"
+        ],
+        "multiple": false
+      },
+      "response": {
+        "answer": "café",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "response",
+        "note": "Case variation is not the exact supplied caption."
+      }
+    },
+    {
+      "id": "gapselect-wrong-local-option-set",
+      "request": {
+        "type": "gapselect",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "fields": [
+          {
+            "kind": "select",
+            "label": "Gap A",
+            "options": [
+              "Paper",
+              "Glass"
+            ]
+          },
+          {
+            "kind": "select",
+            "label": "Gap B",
+            "options": [
+              "Paper",
+              "Ink"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "answer": "Ink | Glass",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "response",
+        "note": "Captions exist globally but not within the respective slot."
+      }
+    },
+    {
+      "id": "gapselect-missing-answer-slot",
+      "request": {
+        "type": "gapselect",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "selects": [
+          [
+            "Paper",
+            "Glass"
+          ],
+          [
+            "Paper",
+            "Ink"
+          ]
+        ]
+      },
+      "response": {
+        "answer": "Glass",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "response",
+        "note": "Preserve all declared slot cardinality; no partial answer."
+      }
+    },
+    {
+      "id": "multianswer-empty-slot",
+      "request": {
+        "type": "multianswer",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "fields": [
+          {
+            "kind": "select",
+            "label": "Size",
+            "options": [
+              "Small",
+              "Large"
+            ]
+          },
+          {
+            "kind": "text",
+            "label": "Text preview"
+          }
+        ]
+      },
+      "response": {
+        "answer": "Large | ",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "response",
+        "note": "Empty trailing slot is not a valid complete response."
+      }
+    },
+    {
+      "id": "multianswer-ambiguous-pipe-in-text-slot",
+      "request": {
+        "type": "multianswer",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "fields": [
+          {
+            "kind": "text",
+            "label": "Slot A"
+          },
+          {
+            "kind": "text",
+            "label": "Slot B"
+          }
+        ],
+        "textCount": 2
+      },
+      "response": {
+        "answer": "A | B | C",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "response",
+        "note": "A third pipe-delimited component cannot fit two slots."
+      }
+    },
+    {
+      "id": "ddwtos-wrong-cardinality",
+      "request": {
+        "type": "ddwtos",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "Tile Red",
+          "Tile Blue"
+        ],
+        "placesCount": 2
+      },
+      "response": {
+        "answer": "Tile Red",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "response",
+        "note": "Every gap requires a separate represented value."
+      }
+    },
+    {
+      "id": "truefalse-boolean-not-string",
+      "request": {
+        "type": "truefalse",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "True",
+          "False"
+        ],
+        "multiple": false
+      },
+      "response": {
+        "answer": false,
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": false,
+        "representationValid": false,
+        "route": "response",
+        "note": "JSON Boolean violates the string response contract."
+      }
+    },
+    {
+      "id": "truefalse-both-values",
+      "request": {
+        "type": "truefalse",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "options": [
+          "True",
+          "False"
+        ],
+        "multiple": true
+      },
+      "response": {
+        "answer": "True | False",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "response",
+        "note": "True/False always permits only one truth-value alternative."
+      }
+    },
+    {
+      "id": "numeric-invalid-nan-string",
+      "request": {
+        "type": "numerical",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "fields": [
+          {
+            "kind": "text",
+            "label": "Quantity"
+          }
+        ],
+        "textCount": 1
+      },
+      "response": {
+        "answer": "NaN",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "response",
+        "note": "Numeric representation cannot be not-a-number."
+      }
+    },
+    {
+      "id": "numeric-invalid-range",
+      "request": {
+        "type": "numerical",
+        "question": "Synthetic local interface example, no assessment or semantic question.",
+        "fields": [
+          {
+            "kind": "text",
+            "label": "Quantity"
+          }
+        ],
+        "textCount": 1
+      },
+      "response": {
+        "answer": "2-4",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": true,
+        "representationValid": false,
+        "route": "response",
+        "note": "A range is not a single numeric field value."
+      }
+    },
+    {
+      "id": "malformed-extra-key",
+      "request": {
+        "type": "shortanswer",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": {
+        "answer": "Blue",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only.",
+        "grade": 1
+      },
+      "expected": {
+        "envelopeValid": false,
+        "representationValid": false,
+        "route": "response",
+        "note": "Only the documented envelope keys are allowed."
+      }
+    },
+    {
+      "id": "malformed-missing-confidence",
+      "request": {
+        "type": "shortanswer",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": {
+        "answer": "Blue",
+        "reason": "Fixture only."
+      },
+      "expected": {
+        "envelopeValid": false,
+        "representationValid": false,
+        "route": "response",
+        "note": "Confidence is mandatory in a success envelope."
+      }
+    },
+    {
+      "id": "malformed-confidence-high",
+      "request": {
+        "type": "shortanswer",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": {
+        "answer": "Blue",
+        "confidence": 1.1,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": false,
+        "representationValid": false,
+        "route": "response",
+        "note": "Confidence must be in [0,1]."
+      }
+    },
+    {
+      "id": "malformed-confidence-low",
+      "request": {
+        "type": "shortanswer",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": {
+        "answer": "Blue",
+        "confidence": -0.1,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": false,
+        "representationValid": false,
+        "route": "response",
+        "note": "Negative confidence is invalid."
+      }
+    },
+    {
+      "id": "malformed-confidence-string",
+      "request": {
+        "type": "shortanswer",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": {
+        "answer": "Blue",
+        "confidence": "0.8",
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": false,
+        "representationValid": false,
+        "route": "response",
+        "note": "Confidence must be numeric, not a numeric string."
+      }
+    },
+    {
+      "id": "malformed-confidence-null",
+      "request": {
+        "type": "shortanswer",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": {
+        "answer": "Blue",
+        "confidence": null,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": false,
+        "representationValid": false,
+        "route": "response",
+        "note": "Null cannot represent a finite confidence."
+      }
+    },
+    {
+      "id": "malformed-reason-too-long",
+      "request": {
+        "type": "shortanswer",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": {
+        "answer": "Blue",
+        "confidence": 0.75,
+        "reason": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "expected": {
+        "envelopeValid": false,
+        "representationValid": false,
+        "route": "response",
+        "note": "Reason is longer than 120 characters."
+      }
+    },
+    {
+      "id": "malformed-answer-array",
+      "request": {
+        "type": "shortanswer",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": {
+        "answer": [
+          "Blue"
+        ],
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": false,
+        "representationValid": false,
+        "route": "response",
+        "note": "Answer is a string; arrays are not a second wire format."
+      }
+    },
+    {
+      "id": "malformed-answer-object",
+      "request": {
+        "type": "shortanswer",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": {
+        "answer": {
+          "value": "Blue"
+        },
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": false,
+        "representationValid": false,
+        "route": "response",
+        "note": "Nested answer maps are not permitted."
+      }
+    },
+    {
+      "id": "malformed-empty-answer",
+      "request": {
+        "type": "shortanswer",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": {
+        "answer": "",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only."
+      },
+      "expected": {
+        "envelopeValid": false,
+        "representationValid": false,
+        "route": "response",
+        "note": "A success answer must be nonempty."
+      }
+    },
+    {
+      "id": "malformed-mixed-error-success",
+      "request": {
+        "type": "shortanswer",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": {
+        "answer": "Blue",
+        "confidence": 0.75,
+        "reason": "Declared fixture value only.",
+        "error": "Conflicting envelope"
+      },
+      "expected": {
+        "envelopeValid": false,
+        "representationValid": false,
+        "route": "response",
+        "note": "Success and error shapes are mutually exclusive."
+      }
+    },
+    {
+      "id": "malformed-empty-error",
+      "request": {
+        "type": "shortanswer",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": {
+        "error": ""
+      },
+      "expected": {
+        "envelopeValid": false,
+        "representationValid": false,
+        "route": "response",
+        "note": "An error should be a nonempty explanatory string."
+      }
+    },
+    {
+      "id": "malformed-error-array",
+      "request": {
+        "type": "shortanswer",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": {
+        "error": [
+          "Missing"
+        ]
+      },
+      "expected": {
+        "envelopeValid": false,
+        "representationValid": false,
+        "route": "response",
+        "note": "Error must be a string."
+      }
+    },
+    {
+      "id": "malformed-top-level-array",
+      "request": {
+        "type": "shortanswer",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": [
+        {
+          "answer": "Blue",
+          "confidence": 0.75,
+          "reason": "Declared fixture value only."
+        }
+      ],
+      "expected": {
+        "envelopeValid": false,
+        "representationValid": false,
+        "route": "response",
+        "note": "Exactly one plain JSON object is required."
+      }
+    },
+    {
+      "id": "malformed-top-level-string",
+      "request": {
+        "type": "shortanswer",
+        "question": "Synthetic local interface example, no assessment or semantic question."
+      },
+      "response": "not an object",
+      "expected": {
+        "envelopeValid": false,
+        "representationValid": false,
+        "route": "response",
+        "note": "A parsed top-level string is not an envelope."
+      }
+    }
+  ]
+}

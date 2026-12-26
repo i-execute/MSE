@@ -1,4 +1,4 @@
-const allowed = new Set(['state','approve','revoke','revokeAll','temporary','disassociate','allow','disallow','previewProvider','applyProvider','models','model','quota','dumpQuota','dumps','dump','log','diagnostics','ping','test','system','config','service','update','tunnel'])
+const allowed = new Set(['state','approve','revoke','revokeAll','temporary','disassociate','allow','disallow','previewProvider','applyProvider','models','model','quota','dumpQuota','requests','sendLogs','dumps','dump','log','diagnostics','ping','test','system','config','service','update','tunnel'])
 const aborted = () => new DOMException('Aborted', 'AbortError')
 
 function distinct(rows, key) {
@@ -41,6 +41,7 @@ export function eachPending(devices, fn) {
 
 export function createClient(t, events) {
   let token = '', expires = 0, deadline, reconnect, watch, socket, tries = 0, state = '', life = new AbortController()
+  const visible=typeof events.visible==='function'?events.visible:()=>!document.hidden
   function status(value) {
     if (value !== state) {state = value; events.status(value)}
   }
@@ -77,6 +78,12 @@ export function createClient(t, events) {
         throw fail(session ? 'accessDenied' : 'sessionExpired')
       }
       if (res.status === 409 && ['api/approve','api/revoke','api/disassociate','api/temporary','api/revokeAll','api/allow','api/disallow'].includes(path)) throw fail('accessChanged','conflict')
+      if(path==='api/sendLogs'&&!res.ok){
+        let delivery
+        try{delivery=(await res.json())?.delivery}catch{}
+        if(context.aborted||signal?.aborted)throw aborted()
+        throw fail(delivery==='not_attempted'&&res.status===429?'reportRateLimit':delivery==='not_attempted'&&[502,503].includes(res.status)?'reportUnavailable':delivery==='rejected'&&res.status===502?'reportRejected':'reportUnknown')
+      }
       if (res.status === 429) throw fail('rateLimited')
       if (res.status === 408 || res.status === 504) throw fail('timeout')
       if (!res.ok) throw fail(res.status === 400 ? 'invalid' : 'unavailable')
@@ -96,6 +103,7 @@ export function createClient(t, events) {
     } catch (e) {
       if (e?.code === 'sessionExpired') throw e
       if (context.aborted || signal?.aborted) throw aborted()
+      if(path==='api/sendLogs'&&(timer.signal.aborted||e?.name==='TypeError'))throw fail('reportUnknown')
       if (timer.signal.aborted) throw fail('timeout')
       if (e?.name === 'TypeError') throw fail('connectionFailed')
       throw e
@@ -125,8 +133,8 @@ export function createClient(t, events) {
     clearTimeout(reconnect)
     if (!token) return
     if (Date.now() >= expires) {expire();return}
-    if (document.hidden || !navigator.onLine || !window.WebSocket) {
-      disconnect(); if (!document.hidden) status(navigator.onLine ? 'paused' : 'offline'); return
+    if (!visible() || !navigator.onLine || !window.WebSocket) {
+      disconnect(); if (visible()) status(navigator.onLine ? 'paused' : 'offline'); return
     }
     if (socket) return
     if (tries >= 6) {status('paused');return}
@@ -135,7 +143,7 @@ export function createClient(t, events) {
     status(tries ? 'reconnecting':'connecting')
     tries++
     function retry() {
-      if (!token || document.hidden) return
+      if (!token || !visible()) return
       if (tries >= 6) {status('paused');return}
       status(navigator.onLine ? 'reconnecting' : 'offline')
       if (navigator.onLine) reconnect = setTimeout(()=>sync(),Math.min(30000,1200 * 2**Math.max(0,Math.min(tries-1,5))) + Math.random()*300)

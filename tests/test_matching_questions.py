@@ -10,6 +10,8 @@ Verifies end-to-end:
 """
 
 import sys
+import os
+import tempfile
 import json
 import subprocess
 from pathlib import Path
@@ -17,12 +19,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 def run_node_eval(script: str) -> str:
-    res = subprocess.run(
-        ["node", "-e", script],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True
-    )
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("MSE_") and key not in {"AI_PROXY", "DUMP_QUOTA"}}
+    with tempfile.TemporaryDirectory(prefix="mse-matching-") as data:
+        env.update(MSE_DATA_DIR=data, MSE_ADMIN_TOKEN="fixture", MSE_UPSTREAM_PORT="1", NO_PROXY="*")
+        res = subprocess.run(
+            ["node", "-e", script], cwd=str(ROOT), env=env,
+            capture_output=True, text=True
+        )
     if res.returncode != 0:
         print("NODE ERROR STDOUT:\n", res.stdout)
         print("NODE ERROR STDERR:\n", res.stderr)
@@ -88,12 +92,13 @@ def test_router_prompt_and_agent_parsing():
     };
     const messages = buildPrompt(qMatch);
     const content = messages.map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\\n');
-    
+
     if (!content.includes('селезенка') || !content.includes('splen')) {
         throw new Error('Prompt does not contain subquestions or options: ' + content);
     }
-    if (!/matching question/i.test(content)) {
-        throw new Error('Prompt missing matching question guidance');
+    const data = JSON.parse(messages.find(m => m.role === 'user').content);
+    if (data.type !== 'match' || data.fields.length !== qMatch.fields.length || data.fields[0].label !== qMatch.fields[0].label) {
+        throw new Error('Prompt missing matching structure');
     }
 
     console.log(JSON.stringify({ ok: true, promptSnippet: content.slice(0, 120) }));
@@ -106,7 +111,7 @@ def test_ui_full_matching_flow():
     print("Testing 3: Frontend matching pair rows & multi-select filling...")
     script = """
     const fs = require('fs');
-    const artifact = fs.readFileSync('Storage/artifacts/mse.user.js', 'utf8');
+    const artifact = fs.readFileSync('Extensions/iOS/mse.user.js', 'utf8');
 
     // Verify key matching mechanisms are embedded in the compiled userscript artifact
     const requiredPatterns = [

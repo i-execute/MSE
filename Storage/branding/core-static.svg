@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="-16 -16 272 272" role="img" aria-label="MSE Relay CORE">
+  <title>MSE Relay CORE</title>
+  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-width="4.2" opacity=".92">
+    <path d="M27 86 V61 Q27 32 56 32 H184 Q213 32 213 61 V86" />
+    <path d="M213 154 V179 Q213 208 184 208 H56 Q27 208 27 179 V154" />
+  </g>
+  <path d="M41.5 141.5V98.5L62.5 120 83.5 98.5V141.5 M137.5 98.5H105.5L96.5 107.5V113.5L105.5 120H128.5L137.5 129V133L129 141.5H96.5 M151 98.5H198.5 M151 98.5V141.5H198.5 M151 120H190" fill="none" stroke="#fff" stroke-width="8.5" stroke-linecap="square" stroke-linejoin="bevel" opacity=".98" />
+</svg>

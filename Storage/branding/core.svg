@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="-16 -16 272 272" role="img" aria-label="MSE Relay CORE">
+  <defs>
+    <filter id="r01-halo" x="-35%" y="-35%" width="170%" height="170%">
+      <feGaussianBlur stdDeviation="3.9"/>
+    </filter>
+    <radialGradient id="r01-contact">
+      <stop offset="0" stop-color="#fff" stop-opacity=".96"/>
+      <stop offset=".18" stop-color="#fff" stop-opacity=".96"/>
+      <stop offset=".49" stop-color="#fff" stop-opacity=".38"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <path id="r01-upper" d="M27 86 V61 Q27 32 56 32 H184 Q213 32 213 61 V86"/>
+    <path id="r01-lower" d="M213 154 V179 Q213 208 184 208 H56 Q27 208 27 179 V154"/>
+    <path id="r01-lettering" d="M41.5 141.5V98.5L62.5 120 83.5 98.5V141.5 M137.5 98.5H105.5L96.5 107.5V113.5L105.5 120H128.5L137.5 129V133L129 141.5H96.5 M151 98.5H198.5 M151 98.5V141.5H198.5 M151 120H190" fill="none" stroke="#fff" stroke-width="8.5" stroke-linecap="square" stroke-linejoin="bevel"/>
+  <filter id="r01-wide" x="-60%" y="-70%" width="220%" height="240%"><feGaussianBlur stdDeviation="6.4"/></filter></defs>
+  <style>
+    .r01-rotor {transform-origin:120px 120px;animation:r01-rotate 1.25s infinite}
+    .r01-upper {animation:r01-close-upper 1.25s infinite}
+    .r01-lower {animation:r01-close-lower 1.25s infinite}
+    .r01-glare {opacity:.20;animation:r01-glare-pulse 1.25s infinite}
+    .r01-contour {opacity:.92;animation:r01-contour-pulse 1.25s infinite}
+    .r01-bloom {opacity:0;transform-origin:0 0;animation:r01-contact-bloom 1.25s infinite}
+    .r01-wordglow {opacity:.43;animation:r01-word-pulse 1.25s infinite}
+    @keyframes r01-close-upper {
+      0%,6%{transform:translateY(0);animation-timing-function:cubic-bezier(.40,.02,.28,1)}
+      25%,31%{transform:translateY(34px);animation-timing-function:cubic-bezier(.33,.02,.45,1.10)}
+      49%,100%{transform:translateY(0)}
+    }
+    @keyframes r01-close-lower {
+      0%,6%{transform:translateY(0);animation-timing-function:cubic-bezier(.40,.02,.28,1)}
+      25%,31%{transform:translateY(-34px);animation-timing-function:cubic-bezier(.33,.02,.45,1.10)}
+      49%,100%{transform:translateY(0)}
+    }
+    @keyframes r01-rotate {
+      0%,48%{transform:rotate(0deg);animation-timing-function:cubic-bezier(.55,.02,.22,1)}
+      94%,100%{transform:rotate(180deg)}
+    }
+    @keyframes r01-glare-pulse{0%,18%,52%,100%{opacity:.20;stroke-width:8.5}25%{opacity:1;stroke-width:13;animation-timing-function:ease-out}32%{opacity:.78;stroke-width:11.5}42%{opacity:.34;stroke-width:9.5}}
+    @keyframes r01-contour-pulse {
+      0%,20%,48%,100%{opacity:.92}
+      25%,31%{opacity:1}
+    }
+    @keyframes r01-contact-bloom{0%,18%,100%{opacity:0;transform:scale(.6)}25%{opacity:1;transform:scale(1.28);animation-timing-function:ease-out}32%{opacity:.70;transform:scale(1.34)}42%{opacity:.23;transform:scale(1.43)}52%{opacity:0;transform:scale(1.50)}}
+    @keyframes r01-word-pulse{0%,18%,52%,100%{opacity:.43}25%{opacity:1;animation-timing-function:ease-out}32%{opacity:.84}42%{opacity:.58}}
+    @media(prefers-reduced-motion:reduce){
+      .r01-rotor,.r01-upper,.r01-lower,.r01-glare,.r01-contour,.r01-bloom,.r01-wordglow{animation:none}
+    }
+  .r01-boost{opacity:0;animation:r01-boost-pulse 1.25s infinite}
+@keyframes r01-boost-pulse{0%,18%,52%,100%{opacity:0;stroke-width:16}25%{opacity:1;stroke-width:24;animation-timing-function:ease-out}32%{opacity:.72;stroke-width:22}42%{opacity:.26;stroke-width:19}}
+@media(prefers-reduced-motion:reduce){.r01-boost{animation:none}}.r01-letters-flash{opacity:0;animation:r01-letter-flash 1.25s infinite}
+@keyframes r01-letter-flash{0%,18%,52%,100%{opacity:0}25%{opacity:1;animation-timing-function:ease-out}32%{opacity:.70}42%{opacity:.22}}
+@media(prefers-reduced-motion:reduce){.r01-letters-flash{animation:none}}</style>
+  <g class="r01-rotor" fill="none" stroke="#fff">
+    <g class="r01-upper"><use href="#r01-upper" stroke-width="16" filter="url(#r01-wide)" class="r01-boost"/>
+      <use href="#r01-upper" stroke-width="8.5" filter="url(#r01-halo)" class="r01-glare"/>
+      <use href="#r01-upper" stroke-width="4.2" stroke-linecap="round" class="r01-contour"/>
+    </g>
+    <g class="r01-lower"><use href="#r01-lower" stroke-width="16" filter="url(#r01-wide)" class="r01-boost"/>
+      <use href="#r01-lower" stroke-width="8.5" filter="url(#r01-halo)" class="r01-glare"/>
+      <use href="#r01-lower" stroke-width="4.2" stroke-linecap="round" class="r01-contour"/>
+    </g>
+    <g transform="translate(27 120)"><circle r="21" stroke="none" fill="url(#r01-contact)" class="r01-bloom"/></g>
+    <g transform="translate(213 120)"><circle r="21" stroke="none" fill="url(#r01-contact)" class="r01-bloom"/></g>
+  </g>
+  <g fill="#fff">
+    <use href="#r01-lettering" filter="url(#r01-wide)" class="r01-letters-flash"/><use href="#r01-lettering" filter="url(#r01-halo)" class="r01-wordglow"/>
+    <use href="#r01-lettering" opacity=".98"/>
+  </g>
+</svg>

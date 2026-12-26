@@ -1,5 +1,6 @@
-import { h, icon, button } from './ui.js'
+import { h, icon, button, pageHeading, statePanel, inlineState } from './ui.js'
 import { haptic } from './telegram.js'
+import { requestChart } from './requests.js'
 import { validDevices, accountList, eachPending } from './api.js'
 export { validDevices, accountList }
 
@@ -22,7 +23,7 @@ export const setAttr = (node,key,value) => { if(node.getAttribute(key)!==value)n
 export const setHidden = (node,value) => node.toggleAttribute('hidden',Boolean(value))
 export const setText = (node,value) => { if (node.textContent !== value) node.textContent = value }
 export function unavailablePanel(ctx, message) {
-  return h('section',{class:'empty-state'},icon('offline',26),h('h2',{text:ctx.t.usageGatewayUnavailable}),message && h('p',{text:message}),h('div',{class:'actions'},button(ctx.t.accessRetry,() => ctx.refresh(),{icon:'refresh'}),button(ctx.t.usageSystemLink,() => ctx.navigate('system','diagnostics'),{kind:'quiet',icon:'diagnostics'})))
+  return statePanel({symbol:'offline',tone:'problem',title:ctx.t.usageGatewayUnavailable,message,actions:[button(ctx.t.accessRetry,()=>ctx.refresh(),{icon:'refresh'}),button(ctx.t.usageSystemLink,()=>ctx.navigate('system','diagnostics'),{kind:'quiet',icon:'diagnostics'})]})
 }
 function chartSvg() {
   const svg = document.createElementNS(svgNs,'svg')
@@ -62,7 +63,7 @@ export function orderNodes(parent,nodes,fallback) {
 export function render(ctx) {
   const {t}=ctx
   const health=h('button',{type:'button',class:'overview-health',onClick:()=>ctx.navigate('gateway','home')},icon('check',15),h('span',{text:t.usageGatewayResponding}))
-  const node=h('div',{class:'page overview-page'},h('header',{class:'overview-heading'},h('h1',{text:t.overview}),health))
+  const node=h('div',{class:'page overview-page'},pageHeading(t.overview,'',health))
   const unavailable = unavailablePanel(ctx,t.accessOfflineHint)
   const body = h('div',{class:'overview-content'})
   const metric = h('strong',{class:'hero-value'})
@@ -70,22 +71,42 @@ export function render(ctx) {
   const today = button(t.usageToday,()=>select('day'),{kind:'quiet'})
   const lifetime = button(t.usageLifetime,()=>select('all'),{kind:'quiet'})
   const periods = h('div',{class:'segmented',role:'group','aria-label':t.usageBreakdownLabel},lifetime,today)
-  const hero = h('section',{class:'hero'},h('div',{class:'hero-heading'},h('h2',{class:'eyebrow',text:t.usageLabel}),periods),metric,caption)
+  const hero = h('section',{class:'hero overview-volume'},h('div',{class:'hero-heading'},h('h2',{class:'eyebrow',text:t.usageLabel}),periods),metric,caption)
+  const timeline=h('section',{class:'section overview-timeline overview-history',hidden:true})
+  const graph=h('div')
+  const history=button(t.viewRequests,()=>ctx.navigate('activity','requests'),{kind:'quiet',icon:'activity'})
+  timeline.append(graph,history)
+  let lastSummary=''
+  function observeVolume(state){
+    const summary=state?.requestActivitySummary
+    const available=state?.requestTelemetryVersion===1&&!state.gatewayOffline&&Array.isArray(summary?.buckets)
+    timeline.hidden=!available
+    if(!available){lastSummary='';graph.replaceChildren();return}
+    const safe={observedSince:summary.observedSince,truncated:summary.truncated===true,
+      buckets:summary.buckets.slice(-24).map(b=>({start:b?.start,count:b?.count})),
+      kindCounts:Object.fromEntries(['chat','agent','dump'].map(k=>[k,summary.kindCounts?.[k]]))}
+    const coverage={maxRecords:summary.coverage?.maxRecords,retentionHours:summary.coverage?.retentionHours}
+    const signature=JSON.stringify([safe,coverage])
+    if(signature===lastSummary)return
+    lastSummary=signature;graph.replaceChildren(requestChart(safe,coverage,t))
+  }
   const pendingText=h('span',{class:'row-title'})
-  const pendingButton=h('button',{type:'button',class:'list-row queue-callout',onClick:()=>ctx.navigate('access','pending')},h('span',{class:'row-icon'},icon('clock')),h('span',{class:'row-main'},pendingText,h('span',{class:'row-meta',text:t.usageReview})),icon('chevron'))
+  const pendingButton=h('button',{type:'button',class:'list-row queue-callout overview-queue',onClick:()=>ctx.navigate('access','pending')},h('span',{class:'row-icon'},icon('clock')),h('span',{class:'row-main'},pendingText,h('span',{class:'row-meta',text:t.usageReview})),icon('chevron'))
   const chart=h('div',{class:'usage-chart list',role:'group','aria-label':t.usageDescription})
-  const chartEmpty=h('p',{class:'empty-state'})
+  const chartEmpty=inlineState()
   const directory=button(t.usageShowDevices,()=>ctx.navigate('access','home'),{kind:'quiet',icon:'access'})
   const rankNote=h('p'), knownNote=h('p'), scaleNote=h('p',{text:t.usageRelativeBars})
   const chartNotes=h('div',{class:'chart-notes row-meta'},rankNote,knownNote,scaleNote)
-  const distribution=h('section',{class:'section'},sectionTitle(t.usageByDevice),chart,chartEmpty,chartNotes,directory)
+  const distribution=h('section',{class:'section overview-ranking'},sectionTitle(t.usageByDevice),chart,chartEmpty,chartNotes,directory)
   const deviceStats=['active','pending','revoked'].map(key=>({key,label:t[key],value:h('strong',{class:'metric-value'})}))
   const strip=h('div',{class:'metric-strip'},...deviceStats.map(({key,label,value})=>h('button',{type:'button',class:'metric',onClick:()=>ctx.navigate('access','home',{filter:key})},value,h('span',{class:'metric-label',text:label}))))
+  const segments=['active','pending','revoked','expired','unknown'].map(key=>[key,h('span',{dataset:{group:key},hidden:true})])
+  const proportions=h('div',{class:'device-proportions','aria-hidden':'true'},...segments.map(([,element])=>element))
   const unknownNote=h('p',{class:'row-meta'})
   const modelText=h('span',{class:'row-meta'})
   const modelLine=h('button',{type:'button',class:'list-row',onClick:()=>ctx.navigate('gateway','home')},h('span',{class:'row-icon'},icon('model')),h('span',{class:'row-main'},h('span',{class:'row-title',text:t.currentModel}),modelText),icon('chevron'))
   const diagnostics=button(t.diagnostics,()=>ctx.navigate('system','diagnostics'),{kind:'quiet',icon:'diagnostics'})
-  body.append(hero,pendingButton,distribution,h('section',{class:'section'},sectionTitle(t.usageDeviceCounts),strip,unknownNote),h('section',{class:'section'},sectionTitle(t.usagePanel),h('div',{class:'list'},modelLine),h('div',{class:'actions'},diagnostics)))
+  body.append(hero,pendingButton,timeline,distribution,h('section',{class:'section overview-devices'},sectionTitle(t.usageDeviceCounts),proportions,strip,unknownNote),h('section',{class:'section overview-directory'},sectionTitle(t.usagePanel),h('div',{class:'list'},modelLine),h('div',{class:'actions'},diagnostics)))
   node.append(body,unavailable)
   const rows=new Map()
   let selected=ctx.cache.get('usage-range') === 'day' ? 'day':'all'
@@ -96,6 +117,7 @@ export function render(ctx) {
   }
   function update(state) {
     current=state
+    observeVolume(state)
     const devices=validDevices(state)
     setHidden(body,!devices);setHidden(health,!devices);setHidden(unavailable,!!devices)
     if(!devices) { chart.replaceChildren(); rows.clear(); return }
@@ -112,8 +134,16 @@ export function render(ctx) {
     const counts=new Map()
     for(const d of devices) counts.set(deviceStatus(d),(counts.get(deviceStatus(d))||0)+1)
     deviceStats.forEach(({key,value})=>setText(value,integers.format(counts.get(key)||0)))
+    proportions.hidden=!devices.length
+    for(const [key,element] of segments){
+      const n=counts.get(key)||0
+      element.hidden=!n
+      const share=String(n)
+      if(element.style.flexGrow!==share)element.style.flexGrow=share
+    }
     const unknown=counts.get('unknown')||0
-    setHidden(unknownNote,!unknown);setText(unknownNote,unknown?phrase(t.usageUnknownDevices,{count:integers.format(unknown)}):'')
+    const expired=counts.get('expired')||0
+    setHidden(unknownNote,!unknown&&!expired);setText(unknownNote,[expired?phrase(t.expiredDevices,{n:integers.format(expired)}):'',unknown?phrase(t.usageUnknownDevices,{count:integers.format(unknown)}):''].filter(Boolean).join(' '))
     const positive=ranked.filter(d=>d[field]>0).sort((a,b)=>b[field]-a[field] || deviceName(a,t).localeCompare(deviceName(b,t)) || a.deviceId.localeCompare(b.deviceId))
     const visible=positive.slice(0,5), max=visible[0]?.[field]||1
     setHidden(rankNote,positive.length<=visible.length)

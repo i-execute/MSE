@@ -51,15 +51,15 @@ async def telegram(data):
         {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "kind": "new_device", "moodleId": "3", "deviceId": "mse-" + "b" * 16, "site": "https://example.net"},
         {"id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "kind": "new_account", "moodleId": "4", "deviceId": "mse-" + "b" * 16, "site": "https://example.net"},
     ]}
-    gateway.dump_notifications.return_value = {"notifications": [{"id": "test"}]}
-    gateway.admin_state.return_value = {"devices": [{"deviceId": "a", "requests": 22, "moodleId": "3"}]}
+    gateway.dump_notifications.return_value = {"notifications": [{"id": "a" * 32}]}
+    gateway.admin_state.return_value = {"devices": [{"deviceId": "mse-" + "b" * 16, "requests": 22, "moodleId": "3"}]}
     await bot.notifications(20)
     assert client.await_count == 6
     assert gateway.acknowledge_application.call_count == 2
     assert "New device" in client.await_args_list[2].args[0].message
     assert "New account" in client.await_args_list[3].args[0].message
     gateway.applications.assert_called_once_with(False)
-    gateway.acknowledge_dump.assert_called_once_with("test")
+    gateway.acknowledge_dump.assert_called_once_with("a" * 32)
     assert "hidden" not in main.application_message({"kind": "new_device", "site": "https://hidden:secret" + chr(64) + "example.net/", "key": "hidden"})
 
 

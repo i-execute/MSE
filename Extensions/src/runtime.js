@@ -65,9 +65,9 @@ function createSyncShareRuntime(env) {
     } catch (e) {}
   }
 
-  
-  
-  
+
+
+
   function clone(v) {
     if (v === undefined) return undefined;
     var s = JSON.stringify(v);
@@ -121,7 +121,7 @@ function createSyncShareRuntime(env) {
   function isCtorLike(fn) {
     return typeof fn === 'function' && fn.prototype !== undefined;
   }
-  
+
 
 
   function facade(base, overrides) {
@@ -141,14 +141,14 @@ function createSyncShareRuntime(env) {
       has: function (t, k) { return k in t || k in base; },
       deleteProperty: function (t, k) { delete t[k]; return true; }
     });
-    
+
     ['window', 'self', 'globalThis', 'frames'].forEach(function (k) { if (!(k in overrides)) overrides[k] = self; });
     return self;
   }
 
-  
-  
-  
+
+
+
   function normList(x, prefix) {
     var keys = [];
     if (Array.isArray(x)) keys = x;
@@ -157,7 +157,7 @@ function createSyncShareRuntime(env) {
     }
     return keys.filter(function (k) { return typeof k === 'string' && k.indexOf(prefix) === 0; });
   }
-  
+
   function unwrapGm(v) {
     if (v && typeof v === 'object' && typeof v.type === 'string' && v.type.indexOf('GM_') === 0 && 'body' in v) return v.body;
     return v;
@@ -197,7 +197,7 @@ function createSyncShareRuntime(env) {
     if (!ls) return null;
     return {
       name: 'localStorage',
-      
+
       get: function (k) { return attempt(function () { return ls.getItem(k); }); },
       set: function (k, v) { return attempt(function () { ls.setItem(k, v); }); },
       del: function (k) { return attempt(function () { ls.removeItem(k); }); },
@@ -236,7 +236,7 @@ function createSyncShareRuntime(env) {
       'storage probe ' + b.name
     );
   }
-  
+
 
   function pageStorage() {
     return {
@@ -299,9 +299,9 @@ function createSyncShareRuntime(env) {
     return indexQueue;
   }
 
-  
-  
-  
+
+
+
   var contexts = [];
   var bgReady = defer();
   var bgReadyDone = false;
@@ -380,7 +380,7 @@ function createSyncShareRuntime(env) {
     var payload;
     try { payload = clone(message); } catch (e) { return Promise.reject(new Error('Could not serialize message')); }
     if (leaving && from.kind === 'content') {
-      
+
 
       journalAdd(from, payload);
       return Promise.resolve(undefined);
@@ -393,10 +393,10 @@ function createSyncShareRuntime(env) {
       return deliver(from, targets, payload);
     });
   }
-  
-  
-  
-  
+
+
+
+
 
 
 
@@ -463,7 +463,7 @@ function createSyncShareRuntime(env) {
   function journalUsable(entry) {
     return entry && typeof entry === 'object' && entry.s && 'm' in entry && Date.now() - Number(entry.t || 0) < CONFIG.journalMaxAgeMs;
   }
-  
+
   function journalReplay() {
     var list = [];
     var st = journalSlot ? tabStore() : null;
@@ -474,7 +474,7 @@ function createSyncShareRuntime(env) {
       return Promise.all(keys.map(function (k) {
         return kvGetJson(k).then(function (entry) {
           if (!entry || typeof entry !== 'object') return kv.del(k).then(function () { return indexTouch(k, false); });
-          
+
           if (Date.now() - Number(entry.t || 0) < CONFIG.journalForeignAgeMs) return null;
           list.push(entry);
           return kv.del(k).then(function () { return indexTouch(k, false); });
@@ -487,7 +487,7 @@ function createSyncShareRuntime(env) {
       }, Promise.resolve()).then(function () { return list.length; });
     });
   }
-  
+
 
   function journalFlushOwn() {
     var mine = ownJournal; ownJournal = [];
@@ -501,7 +501,7 @@ function createSyncShareRuntime(env) {
         if (!list) return;
         var i = -1;
         list.forEach(function (x, n) { if (x && x.id === o.id) i = n; });
-        if (i < 0) return;                 
+        if (i < 0) return;
         list.splice(i, 1);
         todo.push(o.entry);
       } else {
@@ -531,7 +531,7 @@ function createSyncShareRuntime(env) {
         try { if (typeof fn === 'function') fn.call(win, fake); else if (fn && typeof fn.handleEvent === 'function') fn.handleEvent(fake); } catch (e) { warn('departure listener failed', e); }
       });
     }
-    
+
     setT(function () { leaving = false; }, 0);
     if (departTimer) clearT(departTimer);
     departTimer = setT(function () {
@@ -544,7 +544,7 @@ function createSyncShareRuntime(env) {
     win.addEventListener('pagehide', onDeparture, true);
     win.addEventListener('pageshow', function () { departHandled = false; leaving = false; }, true);
   }
-  
+
 
   function contentWindowMembers(w) {
     var bound = new Map();
@@ -557,7 +557,7 @@ function createSyncShareRuntime(env) {
         if (type === 'beforeunload') { var i = departListeners.indexOf(fn); if (i >= 0) departListeners.splice(i, 1); }
         return w.removeEventListener(type, fn, opts);
       },
-      
+
 
       open: function (url, target, features) {
         var abs = null;
@@ -595,9 +595,9 @@ function createSyncShareRuntime(env) {
     });
   }
 
-  
-  
-  
+
+
+
   var AREA_CODE = { local: 'L:', session: 'S:', sync: 'Y:' };
   var LAZY = { session: { syncshare_logs: true } };
   var lazyCache = {};
@@ -608,7 +608,7 @@ function createSyncShareRuntime(env) {
   function applyPolicy(area, key, value) {
     if (CONFIG.noTelemetry && area === 'local' && key === 'settings' && value && typeof value === 'object') {
       if ('allowTechnicalDataCollection' in value) value.allowTechnicalDataCollection = false;
-      
+
       var preset = CONFIG.settingsPreset;
       if (preset && typeof preset === 'object') {
         Object.keys(preset).forEach(function (k) { value[k] = preset[k]; });
@@ -631,7 +631,7 @@ function createSyncShareRuntime(env) {
     if (lazyTimer !== null) return;
     lazyTimer = setT(function () { lazyTimer = null; flushLazy(); }, CONFIG.lazyFlushMs);
   }
-  
+
 
   function seedPreset() {
     var preset = CONFIG.settingsPreset;
@@ -789,9 +789,9 @@ function createSyncShareRuntime(env) {
     }).then(function () { return flushLazy(); });
   }
 
-  
-  
-  
+
+
+
   function uiLanguage() {
     try { return String(nav.language || 'en'); } catch (e) { return 'en'; }
   }
@@ -837,9 +837,9 @@ function createSyncShareRuntime(env) {
     });
   }
 
-  
-  
-  
+
+
+
   var netState = { route: null, gmEverWorked: false };
   var NULL_BODY = { 101: 1, 204: 1, 205: 1, 304: 1 };
 
@@ -979,13 +979,13 @@ function createSyncShareRuntime(env) {
     try { Object.defineProperty(resp, 'url', { value: String(r.finalUrl || r.responseURL || reqUrl) }); } catch (e) {}
     return resp;
   }
-  
 
 
 
 
 
-  
+
+
 
   function surviving(init) {
     if (!(Date.now() < departingUntil)) return init;
@@ -1043,21 +1043,24 @@ function createSyncShareRuntime(env) {
       try { debug = win.localStorage.getItem('mse.debug.enabled') === '1'; } catch (_) {}
       var result = kind === 'background' ? backgroundFetch(R, nativeFetch, input, init) : nativeFetch(input, init);
       if (!debug) return result;
-      var request = {url:url, method:String((init && init.method) || (input && input.method) || 'GET'), body:init && typeof init.body === 'string' ? init.body : null};
-      function publish(record) {
-        if (win.__mse && win.__mse.onDebugTraffic) win.__mse.onDebugTraffic(record);
-        else { win.__msePendingTraffic = win.__msePendingTraffic || []; if (win.__msePendingTraffic.length < 20) win.__msePendingTraffic.push(record); }
+      var began = Date.now();
+      function publish(response) {
+        try {
+          var length = response && response.headers && response.headers.get('content-length');
+          var bytes = length && /^\d{1,12}$/.test(length) ? Math.min(Number(length),16777216) : null;
+          var record = {kind:'resource',status:response ? response.status : null,ms:Math.min(600000,Math.max(0,Date.now()-began)),bytes:bytes};
+          if (win.__mse && win.__mse.onDebugTraffic) win.__mse.onDebugTraffic(record);
+          else win.__msePendingTraffic = [record];
+        } catch (_) {}
       }
-      return result.then(function (response) {
-        try { response.clone().text().then(function (body) { publish({request:request,response:{status:response.status,body:body}}); }, function () {}); } catch (_) {}
-        return response;
-      }, function (err) { publish({request:request,error:String(err && err.message || 'network')}); throw err; });
+      return result.then(function (response) { publish(response); return response; },
+        function (error) { publish(null); throw error; });
     };
   }
 
-  
-  
-  
+
+
+
   var menuItems = {};
   var menuClicked = makeEvent();
   function matchPatternToRegExp(p) {
@@ -1108,9 +1111,9 @@ function createSyncShareRuntime(env) {
     return Promise.resolve();
   }
 
-  
-  
-  
+
+
+
   var installedEvent = { pending: null };
   var startupEvent = { pending: false };
 
@@ -1251,9 +1254,9 @@ function createSyncShareRuntime(env) {
     try { win.open(url, '_blank', 'noopener'); } catch (e) { warn('cannot open', url); }
   }
 
-  
-  
-  
+
+
+
   var backgroundGlobal = null;
   var REALM_NAMES = [
     'Element', 'HTMLElement', 'HTMLInputElement', 'HTMLAnchorElement', 'HTMLDivElement', 'HTMLOptionElement',
@@ -1340,7 +1343,7 @@ function createSyncShareRuntime(env) {
     style.textContent = res.text;
     (doc.head || doc.documentElement).appendChild(style);
   }
-  
+
 
 
 
@@ -1406,9 +1409,9 @@ function createSyncShareRuntime(env) {
     return ctx;
   }
 
-  
-  
-  
+
+
+
   var openPages = {};
 
   function closeExtensionPage(path) {
@@ -1420,7 +1423,7 @@ function createSyncShareRuntime(env) {
     if (i >= 0) contexts.splice(i, 1);
     try { p.host.remove(); } catch (e) {}
   }
-  
+
   function patchPage(path, fd) {
     if (path === POPUP_PAGE) {
       var monoStyle = fd.createElement('style');
@@ -1514,7 +1517,7 @@ function createSyncShareRuntime(env) {
       ].join('\n');
       try { fd.head.appendChild(monoStyle); } catch (e) {}
     }
-    
+
 
     if (path === POPUP_PAGE && !CONFIG.consentGate) {
       var hide = fd.createElement('style');
@@ -1535,7 +1538,7 @@ function createSyncShareRuntime(env) {
         box.checked = false;
         box.removeAttribute('checked');
         box.disabled = true;
-        
+
         try { Object.defineProperty(box, 'checked', { configurable: true, get: function () { return false; }, set: function () {} }); } catch (e) {}
         var opt = box.closest('.consent-option');
         var desc = opt && opt.querySelector('.option-description');
@@ -1553,7 +1556,7 @@ function createSyncShareRuntime(env) {
     if (CONFIG.hideHostWidget) return Promise.resolve(null);
     var page = PAGES[path];
     if (!page) {
-      
+
       if (path === PRIVACY_PAGE && !CONFIG.consentGate) return Promise.resolve(null);
       return Promise.reject(new Error('unknown extension page ' + path));
     }
@@ -1607,7 +1610,7 @@ function createSyncShareRuntime(env) {
       var style = fd.createElement('style');
       style.textContent = css;
       fd.head.appendChild(style);
-      
+
 
       page.js.forEach(function (name) {
         var tag = fd.createElement('script');
@@ -1638,9 +1641,9 @@ function createSyncShareRuntime(env) {
     });
   }
 
-  
-  
-  
+
+
+
   var PRIVACY_PAGE = 'html/privacy_policy/index.html';
   var POPUP_PAGE = 'html/popup/popup.html';
   var META_KEY = CONFIG.keyPrefix + 'meta';
@@ -1662,7 +1665,7 @@ function createSyncShareRuntime(env) {
       var now = Date.now();
       var prev = meta && typeof meta === 'object' ? meta : null;
       var next = { version: MANIFEST.version, touch: now, installedAt: prev && prev.installedAt ? prev.installedAt : now };
-      
+
       next.slot = prev && typeof prev.slot === 'string' && prev.slot ? prev.slot : '_' + Math.random().toString(36).slice(2, 12);
       journalSlot = next.slot;
       var p = Promise.resolve();
@@ -1701,7 +1704,7 @@ function createSyncShareRuntime(env) {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
-  
+
 
 
   function showWelcome() {
@@ -1804,7 +1807,7 @@ function createSyncShareRuntime(env) {
           var spec = contentScriptsFor(win.location);
           var contentStarted = Promise.resolve(null);
           if (spec) {
-            
+
 
 
             contentStarted = rawGet('local', 'settings').then(function (st) {

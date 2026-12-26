@@ -26,7 +26,7 @@
   var CONFIG = Object.assign({
     urlKey: 'mse.gateway.url',
     urlMirrorKey: 'mse:local:gatewayUrl',
-    
+
 
     urlLegacyKey: 'mse.gateway.url.legacy',
     keyKey: 'mse.gateway.key',
@@ -36,7 +36,7 @@
     agentTimeoutMs: 90000
   }, (typeof __MSE_CONFIG__ === 'object' && __MSE_CONFIG__) || {});
 
-  
+
 
   var URL_PLACES = [
     { where: 'localStorage', key: CONFIG.urlKey },
@@ -48,12 +48,12 @@
   ];
   var LEGACY_URLS = ['https://mse-gateway.example-tailnet.ts.net'];
 
-  
+
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } }
   function lsDel(k) { try { localStorage.removeItem(k); } catch (e) {} }
 
-  
+
 
 
   var stayCache = {};
@@ -75,7 +75,7 @@
     } catch (e) {}
     return null;
   }
-  
+
   function stayPrefixed(k) { return /^(mse|ss):L:/.test(k) ? k : 'mse:L:' + k; }
   function stayGet(k) {
     var full = stayPrefixed(k);
@@ -111,7 +111,7 @@
     }).then(null, function () {});
     return stayQueue;
   }
-  
+
   function stayRead(k) {
     var st = stayStore();
     if (!st) return Promise.resolve(stayCache[stayPrefixed(k)] || null);
@@ -123,7 +123,7 @@
     return Promise.resolve(st.keys()).then(function (x) { return x || []; }, function () { return []; });
   }
 
-  
+
   function normUrl(raw) {
     var s = String(raw || '').trim().replace(/\/+$/, '');
     if (!s) return '';
@@ -133,7 +133,7 @@
     return s.replace(/\/+$/, '');
   }
   function sameUrl(a, b) { return normUrl(a) !== '' && normUrl(a).toLowerCase() === normUrl(b).toLowerCase(); }
-  
+
 
   var lastScrub = [];
   var urlGeneration = 0;
@@ -184,9 +184,9 @@
       return dropped;
     });
   }
-  
+
   function scrubLog() { return lastScrub.slice(); }
-  
+
   function urlPlaces() {
     return URL_PLACES.map(function (place) {
       var v = place.where === 'localStorage' ? lsGet(place.key) : stayGet(place.key);
@@ -205,7 +205,7 @@
     crypto.getRandomValues(b);
     var s = '';
     for (var i = 0; i < b.length; i++) s += (b[i] < 16 ? '0' : '') + b[i].toString(16);
-    
+
     return 'mse_' + s;
   }
 
@@ -444,9 +444,17 @@
 
   var lastTransport = 'none';
 
+  function notifyDiagnostic(resource) {
+    try {
+      if (window.__mse && typeof window.__mse.onDebugTraffic === 'function' && window.MSEBridge && window.MSEBridge.debugEnabled()) {
+        window.__mse.onDebugTraffic(resource);
+      }
+    } catch (_) {}
+  }
+
   function tracedFetch(url, options) {
     var opts = options || {};
-    var request = { method: opts.method || 'GET', url: String(url), body: opts.body || null };
+    var diagnosticStart = Date.now();
     var gm = getGmXhr();
     var fetchPromise;
     var currentTransport = 'fetch';
@@ -455,7 +463,7 @@
       currentTransport = 'gm';
       lastTransport = 'gm';
       fetchPromise = gmFetch(url, opts).catch(function (err) {
-        if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
+        if (!(opts.isDump && opts.signal && opts.signal.aborted) && typeof window !== 'undefined' && typeof window.fetch === 'function') {
           currentTransport = 'fetch';
           lastTransport = 'fetch';
           return window.fetch(url, opts);
@@ -474,56 +482,10 @@
       if (response && !response.transport) {
         response.transport = currentTransport;
       }
-      if (window.__mse && window.__mse.onDebugTraffic && window.MSEBridge && window.MSEBridge.debugEnabled()) {
-        var isNetRoute = false;
-        try {
-          if ((window.__mse.getRoute && window.__mse.getRoute() === 'net') || (window.__mse.state && window.__mse.state.route === 'net') || window.__mse.route === 'net') {
-            isNetRoute = true;
-          }
-        } catch (_) {}
-
-        if (isNetRoute && response && response.clone) {
-          try {
-            var cloneP = response.clone();
-            cloneP.text().then(function (raw) {
-              var parsed; try { parsed = JSON.parse(raw); } catch (_) { parsed = raw; }
-              window.__mse.onDebugTraffic({
-                request: request,
-                transport: currentTransport,
-                response: { status: response.status, body: parsed }
-              });
-            }, function () {
-              window.__mse.onDebugTraffic({
-                request: request,
-                transport: currentTransport,
-                response: { status: response.status }
-              });
-            });
-          } catch (_) {
-            window.__mse.onDebugTraffic({
-              request: request,
-              transport: currentTransport,
-              response: { status: response.status }
-            });
-          }
-        } else {
-          
-          window.__mse.onDebugTraffic({
-            request: request,
-            transport: currentTransport,
-            response: { status: response ? response.status : null }
-          });
-        }
-      }
+      if (!opts.isDump) notifyDiagnostic({kind:'resource',status:response ? response.status : null,ms:Date.now()-diagnosticStart});
       return response;
     }, function (error) {
-      if (window.__mse && window.__mse.onDebugTraffic && window.MSEBridge && window.MSEBridge.debugEnabled()) {
-        window.__mse.onDebugTraffic({
-          request: request,
-          transport: currentTransport,
-          error: String(error && error.message || 'network')
-        });
-      }
+      if (!opts.isDump) notifyDiagnostic({kind:'resource',ms:Date.now()-diagnosticStart});
       if (error && !error.transport) {
         error.transport = currentTransport;
       }
@@ -561,16 +523,7 @@
           throw dumpErr;
         }
         if (attempt === 0 && isLoadFailed(err)) {
-          if (window.__mse && window.__mse.onDebugTraffic) {
-            window.__mse.onDebugTraffic({
-              event: 'retry_load_failed',
-              url: String(url),
-              attempt: 1,
-              delay: 500,
-              transport: lastTransport,
-              diag: 'gateway unreachable, retrying once...'
-            });
-          }
+          notifyDiagnostic({kind:'resource'});
           return new Promise(function (resolve) {
             setTimeout(resolve, 500);
           }).then(function () {
@@ -608,34 +561,28 @@
     gatewayQueue = next.catch(function () {});
     return next;
   }
-  function redactDump(value, key, depth, secrets) {
-    if (depth > 30) return '[depth limit]';
-    if (typeof value === 'string') {
-      var text = value;
-      if (key) text = text.split(key).join('[redacted]');
-      (secrets || []).forEach(function (secret) { if (secret && secret.length >= 4) text = text.split(secret).join('[redacted]'); });
-      return text.replace(/mse_[A-Za-z0-9_-]{20,}/g, '[redacted]')
-        .replace(/\bBearer\s+[A-Za-z0-9_.-]+/gi, 'Bearer [redacted]')
-        .replace(/(https?:\/\/[^\s"'<>?#]+)[?#][^\s"'<>]*/gi, '$1?[redacted]')
-        .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '[script removed]')
-        .replace(/<input\b[^>]*(?:type\s*=\s*["']?(?:hidden|password)|name\s*=\s*["']?(?:sesskey|token|password|csrf))[^>]*>/gi, '[hidden input removed]')
-        .replace(/((?:sesskey|password|token|secret|csrf|session|authorization)\s*["']?\s*[:=]\s*["']?)[^\s"'&,<>}]+/gi, '$1[redacted]');
-    }
-    if (Array.isArray(value)) return value.map(function (v) { return redactDump(v,key,depth+1,secrets); });
-    if (!value || typeof value !== 'object') return value;
-    var out = {};
-    var sensitiveInput = /^(hidden|password)$/i.test(String(value.type || '')) || /sess|token|secret|pass|csrf|auth|cookie/i.test(String(value.name || ''));
-    Object.keys(value).forEach(function (name) {
-      out[name] = (sensitiveInput && /^(value|text)$/i.test(name)) || /^(authorization|cookie|cookies|set-cookie|key|devicekey|api[-_]?key|password|passwd|secret|token|sesskey|session|csrf|xsrf|inlineMoodleScripts)$/i.test(name)
-        ? '[redacted]' : redactDump(value[name],key,depth+1,secrets);
-    });
-    return out;
+  function safeDiagnosticSummary(input) {
+    if (!input || input.schema !== 'mse-diagnostic-2' || input.schema_layer !== 1) return null;
+    function integer(v, lo, hi) { return Number.isInteger(v) && v >= lo && v <= hi ? v : null; }
+    var types = ['multichoice','truefalse','shortanswer','numerical','essay','matching','match','multianswer','ddwtos','ddmarker','ddimageortext','dragdrop','calculated','calculatedmulti','calculatedsimple','multichoiceset','gapselect','gapfill','randomsamatch','ordering','description','other','none'];
+    var events = ['none','enabled','resource','agent','sync'], states = ['idle','busy','ready','error'];
+    var c = input.counts, a = input.activity;
+    if (!c || !a || types.indexOf(input.qtype)<0 || typeof input.is_known_layer !== 'boolean' || events.indexOf(a.last_event)<0 || states.indexOf(a.state)<0) return null;
+    var counts = {};
+    for (var k of ['questions','options','controls','images']) { counts[k]=integer(c[k],0,4096); if (counts[k]===null) return null; }
+    var activity = {state:a.state,last_event:a.last_event,http_status:integer(a.http_status,100,599),elapsed_ms:integer(a.elapsed_ms,0,600000),response_bytes:integer(a.response_bytes,0,16777216)};
+    if ((a.http_status!==null && activity.http_status===null) || (a.elapsed_ms!==null && activity.elapsed_ms===null) || (a.response_bytes!==null && activity.response_bytes===null)) return null;
+    return {schema:'mse-diagnostic-2',schema_layer:1,is_known_layer:input.is_known_layer,qtype:input.qtype,counts:counts,activity:activity};
   }
-  var lastAgentRequest = null;
+  var modelObservation = 0;
+  function nextModelObservation() {
+    modelObservation = Math.max(Date.now(), modelObservation + 1);
+    return modelObservation;
+  }
   var MSEBridge = {
     inFlight: function () { return gatewayInFlight; },
 
-    
+
     url: function () {
       var fromLs = lsGet(CONFIG.urlKey) || lsGet(CONFIG.urlMirrorKey);
       if (fromLs) {
@@ -652,7 +599,7 @@
       }
       return null;
     },
-    
+
 
     audit: function () {
       var current = this.url();
@@ -700,7 +647,7 @@
       return url;
     },
 
-    
+
     probe: function (raw) {
       var url = normUrl(raw || this.url() || '');
       if (!url) return Promise.resolve({ ok: false, message: 'gateway address is not set', reachable: false, mine: false });
@@ -725,7 +672,7 @@
           clearTimeout(timer);
           var j = res.json || {};
           var mine = !!(j && (j.name === 'MSE' || j.name === 'MSE gateway' || j.name === 'MSE router' || j.gateway === 'mse' || j.ok === true || j.version));
-          var vStr = j.version ? 'MSE ' + j.version + ' · online' : 'MSE 2.19.1 · online';
+          var vStr = j.version ? 'MSE ' + j.version + ' · online' : 'MSE 1.0.0 · online';
           return {
             ok: !!res.ok && mine,
             reachable: true,
@@ -733,6 +680,8 @@
             status: res.status,
             ms: Date.now() - started,
             version: j.version || null,
+            modelGateway: url,
+            reportedModel: j && typeof j.model === 'string' ? j.model : null,
             model: (j && (j.model || (Array.isArray(j.models) && j.models[0]))) || null,
             quota: j.quota || null,
             upstream: j.upstream || null,
@@ -761,7 +710,7 @@
         });
     },
 
-    
+
     key: function () {
       var k = lsGet(CONFIG.keyKey) || dig(window, CONFIG.keyMirrorKey.split(':'));
       if (k) { if (!lsGet(CONFIG.keyKey)) lsSet(CONFIG.keyKey, k); return k; }
@@ -798,12 +747,12 @@
       this.forgetKey();
       this.setUrl('');
     },
-    
+
     places: urlPlaces,
     scrub: scrubUrl,
     cleared: scrubLog,
 
-    
+
     register: function (identity) {
       var self = this;
       var url = self.url();
@@ -840,12 +789,13 @@
       try { return JSON.parse(lsGet(CONFIG.metaKey) || 'null'); } catch (e) { return null; }
     },
 
-    
+
     check: function (moodleId) {
       var self = this;
       var url = self.url();
       if (!url) return Promise.resolve({ state: 'no-url', message: 'gateway address is not set' });
       var key = self.key();
+      var observed = nextModelObservation();
       var path = '/mse/v1/me' + (moodleId ? ('?moodleId=' + encodeURIComponent(moodleId)) : '');
       var headers = { authorization: 'Bearer ' + key, accept: 'application/json' };
       if (moodleId) headers['x-moodle-id'] = String(moodleId);
@@ -878,6 +828,9 @@
             } else {
               resObj = { state: effState, message: (j && j.hint) || (j && j.message) || 'key not accepted', device: d, meta: meta, ms: ms, model: model };
             }
+            resObj.modelGateway = url;
+            resObj.modelObservation = observed;
+            if (j && Object.prototype.hasOwnProperty.call(j, 'configuredModel')) resObj.configuredModel = resObj.state === 'active' ? j.configuredModel : null;
             resObj.transport = r.transport || lastTransport;
             try {
               lsSet('mse.cache.gw_check', JSON.stringify({ key: key, check: resObj, t: Date.now() }));
@@ -891,6 +844,7 @@
           var msg = isNet ? 'gateway unreachable' : ('the gateway does not answer: ' + (e && e.message ? e.message : 'network'));
           return {
             state: 'unreachable',
+            modelGateway: url, modelObservation: observed,
             message: msg,
             ms: ms,
             netError: isNet,
@@ -928,7 +882,7 @@
       });
     },
 
-    
+
     agent: function (payload, onStage) {
       var self = this;
       var url = self.url();
@@ -958,8 +912,6 @@
       var timeoutMs = Number(payload.timeoutMs || CONFIG.agentTimeoutMs || 90000);
       var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
       var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, timeoutMs);
-      var record = { request: { method: 'POST', url: url + '/mse/v1/agent', json: body }, response: null };
-      lastAgentRequest = record;
       var reqHeaders = { 'content-type': 'application/json', accept: 'text/event-stream, application/json', authorization: 'Bearer ' + self.key() };
       if (payload.moodleId) reqHeaders['x-moodle-id'] = String(payload.moodleId);
       var sig = payload.signal || (ctrl ? ctrl.signal : undefined);
@@ -985,7 +937,7 @@
             var value; try { value = JSON.parse(data.join('\n')); } catch (_) { return; }
             if (name === 'stage' && typeof onStage === 'function') {
               hasReceivedStage = true;
-              onStage(String(value.stage || ''));
+              onStage(String(value.stage || ''), value.phaseSource === 'content-delta' ? 'content-delta' : 'server-stage');
             }
             if (name === 'result') result = value;
           }
@@ -995,7 +947,6 @@
               var blocks = pending.split(/\r?\n\r?\n/); pending = blocks.pop(); blocks.forEach(handle);
               if (!part.done) return read();
               if (pending) handle(pending);
-              record.response = {status:r.status, json:result};
               return {status:r.status, j:result, retryAfter:Number(r.headers.get('retry-after') || 0)};
             });
           }
@@ -1015,7 +966,7 @@
               var value; try { value = JSON.parse(data.join('\n')); } catch (_) { return; }
               if (name === 'stage' && typeof onStage === 'function') {
                 hasReceivedStage = true;
-                onStage(String(value.stage || ''));
+                onStage(String(value.stage || ''), value.phaseSource === 'content-delta' ? 'content-delta' : 'server-stage');
               }
               if (name === 'result') result = value;
             });
@@ -1024,7 +975,6 @@
           if (!j) {
             try { j = JSON.parse(raw); } catch (e) {}
           }
-          record.response = { status: r.status, json: j, body: j === null ? raw : undefined };
           return { status: r.status, j: j, retryAfter: Number(r.headers.get('retry-after') || 0) };
         });
       }).then(function (res) {
@@ -1038,14 +988,9 @@
           return { ok: false, code: 'rate_limited', ms: ms, retryAfter: j.retry_after || res.retryAfter || 5, message: 'agent is busy, at the limit' };
         }
         if (!j.ok) return { ok: false, code: j.code || 'agent_error', ms: ms, message: j.message || ('the gateway answered ' + res.status), answer: j.answer || null, bestMatch: j.bestMatch || null };
-        if (record && record.response) {
-          record.response.answer = j.answer || null;
-          record.response.model = j.model || null;
-        }
-        return { ok: true, code: 'ok', ms: ms, answer: j.answer || null, matched: j.matched || null, confidence: j.confidence == null ? null : j.confidence, model: j.model || null, reasoning: j.reasoning ? String(j.reasoning).slice(0, 400) : null };
+        return { ok: true, code: 'ok', ms: ms, cached: j.cached === true, modelObservation: nextModelObservation(), answer: j.answer || null, matched: j.matched || null, confidence: j.confidence == null ? null : j.confidence, model: j.model || null, reasoning: j.reasoning ? String(j.reasoning).slice(0, 400) : null };
       }, function (e) {
         clearTimeout(timer);
-        record.response = { error: (e && e.name) || 'network' };
         return { ok: false, code: (e && e.name === 'AbortError') ? 'timeout' : 'network', ms: Date.now() - started, message: (e && e.name === 'AbortError') ? ('the agent did not answer in ' + Math.round(timeoutMs / 1000) + ' s') : 'the request did not go out: ' + ((e && e.message) || 'network') };
       });
     },
@@ -1057,11 +1002,16 @@
     },
     dumpsQueued: 0,
     getDumpsQueued: function () { return dumpsQueued; },
-    sendDump: function (type, dump) {
+    sendDump: function (type, dump, gesture) {
+      if (type !== 'report') return Promise.resolve({ok:false,message:'Only a manual diagnostic report is supported'});
+      if (typeof Event !== 'function' || !(gesture instanceof Event) || gesture.type !== 'click' || !gesture.isTrusted)
+        return Promise.resolve({ok:false,message:'Press Send report to share diagnostics'});
+      var safe = safeDiagnosticSummary(dump);
+      if (!safe) return Promise.resolve({ok:false,message:'Invalid diagnostic summary'});
       var self = this, url = self.url(), key = self.key();
       if (!url || !key) return Promise.resolve({ok:false, message:'gateway not set'});
 
-      
+
       try {
         var conn = (typeof navigator !== 'undefined' && (navigator.connection || navigator.mozConnection || navigator.webkitConnection));
         if (conn) {
@@ -1079,56 +1029,46 @@
       self.dumpsQueued = dumpsQueued;
       try { if (window.__mse && window.__mse.onDumpQueueChange) window.__mse.onDumpQueueChange(dumpsQueued); } catch (_) {}
 
-      var secrets = [];
-      try { String(document.cookie || '').split(';').forEach(function (part) {
-        var n = part.indexOf('='); if (n >= 0) { var v = part.slice(n+1).trim(); secrets.push(v); try { secrets.push(decodeURIComponent(v)); } catch (_) {} }
-      }); } catch (_) {}
-      try { Array.prototype.forEach.call(document.querySelectorAll('input[type=hidden], input[type=password]'), function (input) { if (input.value) secrets.push(input.value); }); } catch (_) {}
-      try { if (window.M && window.M.cfg && window.M.cfg.sesskey) secrets.push(String(window.M.cfg.sesskey)); } catch (_) {}
-      secrets.slice().forEach(function (v) { if (v) secrets.push(encodeURIComponent(v)); });
-      var safe = redactDump(dump, key, 0, secrets);
-      var json = JSON.stringify(safe);
-
-      
-      var MAX_CLIENT_DUMP_BYTES = 150 * 1024;
-      if (json.length > MAX_CLIENT_DUMP_BYTES) {
-        safe = { clientTruncated: true, originalBytes: json.length, preview: json.slice(0, 140000) };
-      }
-
+      var controller = typeof AbortController === 'function' ? new AbortController() : null;
+      var timer = null;
+      function unconfirmed() { return {ok:false,unconfirmed:true,message:'No delivery confirmation'}; }
       function finishDump(res) {
+        if (timer !== null) clearTimeout(timer);
         dumpsQueued = Math.max(0, dumpsQueued - 1);
         self.dumpsQueued = dumpsQueued;
         try { if (window.__mse && window.__mse.onDumpQueueChange) window.__mse.onDumpQueueChange(dumpsQueued); } catch (_) {}
         return res;
       }
-
-      return gatewayFetch(url + '/mse/v1/dump', {
+      var deadline = new Promise(function (resolve) {
+        timer = setTimeout(function () {
+          resolve(unconfirmed());
+          if (controller) controller.abort();
+        },15000);
+      });
+      var delivery = gatewayFetch(url + '/mse/v1/dump', {
         method:'POST',
         headers:{'content-type':'application/json', authorization:'Bearer '+key},
         body:JSON.stringify({type:type, dump:safe}),
         isDump: true,
-        priority: 'dump',
-        timeout: 15000
+        signal:controller ? controller.signal : undefined,
+        timeout:15000
       }).then(function (r) {
+        if (!r.ok) return {ok:false,message:'Report rejected'};
         return r.json().then(function (j) {
-          if (r.ok && j && j.ok) return finishDump({ ok: true, id: j.id, truncated: j.truncated });
-          return finishDump({ ok: false, message: (j && j.error && j.error.message) || 'report failed' });
-        }, function () {
-          return finishDump({ ok: r.ok, message: r.ok ? 'sent' : 'report failed' });
-        });
-      }, function (err) {
-        var isTimeout = (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) || (err && String(err.message).indexOf('timed out') >= 0);
-        return finishDump({ ok: false, message: isTimeout ? 'report failed' : 'gateway offline' });
-      });
-    },
-    snifAgent: function () { return lastAgentRequest; },
+          if (j && j.ok === true && typeof j.id === 'string' && j.id.trim()) return {ok:true,id:j.id,truncated:j.truncated};
+          return j && j.ok === false ? {ok:false,message:'Report rejected'} : unconfirmed();
+        },unconfirmed);
+      },unconfirmed);
+      return Promise.race([delivery,deadline]).then(finishDump,function () { return finishDump(unconfirmed()); });
 
-    
+    },
+
+
     chat: function (text, onChunk) {
       var self = this;
       var url = self.url();
       if (!url) return Promise.reject(new Error('gateway address is not set'));
-      
+
       var body = { stream: !!onChunk, messages: [{ role: 'user', content: String(text || 'ping') }] };
       return gatewayFetch(url + '/v1/chat/completions', {
         method: 'POST',
@@ -1138,7 +1078,7 @@
       }).then(function (r) {
         if (!r.ok) return r.json().then(function (j) { throw new Error((j && j.error && j.error.message) || ('the gateway answered ' + r.status)); });
         if (!onChunk) return r.json();
-        
+
         if (r.body && r.body.getReader) {
           var reader = r.body.getReader();
           var dec = new TextDecoder();
@@ -1180,7 +1120,7 @@
       });
     },
 
-    
+
     copy: function (text) {
       var s = String(text == null ? '' : text);
       if (!s) return Promise.resolve(false);
@@ -1190,7 +1130,7 @@
       return Promise.resolve(legacyCopy(s));
     },
 
-    
+
     status: function () {
       return {
         url: this.url(),

@@ -588,7 +588,7 @@ class KeyRotator:
         return {
             "ok": any(p.is_healthy(now) for p in self.providers),
             "status": "healthy" if any(p.is_healthy(now) for p in self.providers) else "all_dead",
-            "version": "2.19.1",
+            "version": "1.0.0",
             "active_providers": sum(1 for p in self.providers if p.is_healthy(now)),
             "total_providers": len(self.providers),
             "supported_modes": sorted(list({p.mode for p in self.providers})),
@@ -614,7 +614,7 @@ class ThreadedHTTPServer(http.server.ThreadingHTTPServer):
 
 
 class BaseRouterHandler(http.server.BaseHTTPRequestHandler):
-    server_version = "MSE-Router/2.19.1"
+    server_version = "MSE-Router/1.0.0"
     sys_version = ""
 
     def log_message(self, format: str, *args: Any) -> None:
@@ -690,7 +690,7 @@ class BaseRouterHandler(http.server.BaseHTTPRequestHandler):
         out_payload: dict[str, Any] = payload
         headers: dict[str, str] = {
             "Content-Type": "application/json",
-            "User-Agent": "MSE-Router/2.19.1",
+            "User-Agent": "MSE-Router/1.0.0",
             "Accept": "text/event-stream" if stream else "application/json",
         }
 

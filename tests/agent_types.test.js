@@ -32,11 +32,12 @@ test.before(async () => {
         const text = Array.isArray(userMsg)
           ? ((userMsg.find(c => c.type === 'text') || {}).text || '')
           : String(userMsg || '');
-        if (text.includes('numerical') || text.includes('number (e.g.')) {
+        const input = JSON.parse(text);
+        if (input.type === 'numerical') {
           answer = '42.5';
-        } else if (text.includes('drag-and-drop') || text.includes('dropdown') || text.includes('all that apply')) {
+        } else if (input.type === 'ddwtos' || input.selects.length || input.multiple) {
           answer = 'Alpha | Beta';
-        } else if (text.includes('fill in the field')) {
+        } else if (input.type === 'shortanswer') {
           answer = 'Paris';
         }
       }
@@ -81,31 +82,31 @@ test('multi and dropdown answers are validated against every option', async () =
 test('fuzzy option matching handles A., (A), trailing dots and indices', async () => {
   const options = ['First option', 'Second option', 'Third option'];
 
-  
+
   mockReply = 'A. First option';
   let res = await ask({ question: 'Which one? (A)', options });
   assert.equal(res.body.ok, true);
   assert.equal(res.body.answer, 'First option');
 
-  
+
   mockReply = 'First option.';
   res = await ask({ question: 'Which one? (dot)', options });
   assert.equal(res.body.ok, true);
   assert.equal(res.body.answer, 'First option');
 
-  
+
   mockReply = 'A';
   res = await ask({ question: 'Which one? (letter)', options });
   assert.equal(res.body.ok, true);
   assert.equal(res.body.answer, 'First option');
 
-  
+
   mockReply = '(B) Second option';
   res = await ask({ question: 'Which one? (B)', options });
   assert.equal(res.body.ok, true);
   assert.equal(res.body.answer, 'Second option');
 
-  
+
   mockReply = '2';
   res = await ask({ question: 'Which one? (num)', options });
   assert.equal(res.body.ok, true);
@@ -130,13 +131,13 @@ test('Russian letter option matching: а), б), в)', async () => {
 });
 
 test('True/False cross-lingual synonym matching', async () => {
-  
+
   mockReply = 'True';
   let res = await ask({ question: 'Земля круглая?', options: ['Верно', 'Неверно'] });
   assert.equal(res.body.ok, true);
   assert.equal(res.body.answer, 'Верно');
 
-  
+
   mockReply = 'Ложь';
   res = await ask({ question: 'Sky is green?', options: ['True', 'False'] });
   assert.equal(res.body.ok, true);
@@ -146,19 +147,19 @@ test('True/False cross-lingual synonym matching', async () => {
 });
 
 test('Model returning array or number 0', async () => {
-  
+
   mockReply = ['Alpha', 'Beta'];
   let res = await ask({ question: 'Which ones?', options: ['Alpha', 'Beta', 'Gamma'], multiple: true });
   assert.equal(res.body.ok, true);
   assert.equal(res.body.answer, 'Alpha | Beta');
 
-  
+
   mockReply = 0;
   res = await ask({ question: 'What is 2 - 2?', type: 'numerical' });
   assert.equal(res.body.ok, true);
   assert.equal(res.body.answer, '0');
 
-  
+
   mockReply = 'Alpha, Beta';
   res = await ask({ question: 'Which ones?', options: ['Alpha', 'Beta', 'Gamma'], multiple: true });
   assert.equal(res.body.ok, true);
@@ -180,11 +181,14 @@ test('sequential mixed fields (Cloze) prompt and validation', async () => {
   assert.equal(res.body.ok, true);
   assert.equal(res.body.answer, '2.1 million | Paris');
 
-  
+
   const userMsg = lastPayload.messages[1].content;
-  assert.match(userMsg, /2 inputs in order/);
-  assert.match(userMsg, /\[Text field\]/);
-  assert.match(userMsg, /\[Dropdown\]/);
+  const data = JSON.parse(userMsg);
+  assert.equal(data.type, 'multianswer');
+  assert.equal(data.fields.length, 2);
+  assert.equal(data.fields[0].kind, 'text');
+  assert.equal(data.fields[1].kind, 'select');
+  assert.deepEqual(data.fields[1].options, ['Lyon', 'Paris', 'Marseille']);
 
   mockReply = null;
 });
@@ -198,12 +202,13 @@ test('numerical and calculated questions do not forbid digits and accept number 
   assert.equal(res.body.ok, true);
   assert.equal(res.body.answer, '42.5');
 
-  
+
   const sysMsg = lastPayload.messages[0].content;
   const userMsg = lastPayload.messages[1].content;
   assert.doesNotMatch(sysMsg, /Numbering is strictly forbidden/);
   assert.doesNotMatch(sysMsg, /Do NOT return numbers/);
-  assert.match(userMsg, /exact numerical answer as a number/);
+  assert.equal(JSON.parse(userMsg).type, 'numerical');
+  assert.match(sysMsg, /numeric/i);
 });
 
 test('shortanswer accepts free text answers', async () => {
@@ -228,10 +233,12 @@ test('ddwtos drag-and-drop into text prompt and validator', async () => {
   assert.equal(res.body.answer, 'Alpha | Beta');
 
   const userMsg = lastPayload.messages[1].content;
-  assert.match(userMsg, /drag-and-drop into text/);
-  assert.match(userMsg, /2 blank\(s\)/);
+  const data = JSON.parse(userMsg);
+  assert.equal(data.type, 'ddwtos');
+  assert.equal(data.placesCount, 2);
+  assert.deepEqual(data.options, ['Alpha', 'Beta', 'Gamma']);
 
-  
+
   const invalid = await ask({
     question: 'The [[1]] and [[2]]',
     type: 'ddwtos',

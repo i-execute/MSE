@@ -18,7 +18,7 @@ DRY=0
 UPDATE=0
 NEW_PORTS=0
 
-VERSION="${MSE_VERSION:-2.19.1}"
+VERSION="${MSE_VERSION:-1.0.0}"
 VERBOSE="${VERBOSE:-${MSE_VERBOSE:-0}}"
 
 for arg in "$@"; do
@@ -31,7 +31,23 @@ for arg in "$@"; do
     --no-tunnel) WITH_TUNNEL=0 ;;
     --dry-run) DRY=1 ;;
     --verbose|-v) VERBOSE=1 ;;
-    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
+    -h|--help)
+      cat <<'HELP'
+[ MSE ]  Gateway installer
+
+Usage: install.sh [options]
+
+  -y, --yes          Skip interactive credential prompts
+  --update, --upgrade Update the code; keep settings and data
+  --new-ports        Allocate new service ports
+  --no-venv          Skip the Python virtual environment
+  --no-bot           Skip Telegram bot setup
+  --no-tunnel        Skip Tailscale tunnel setup
+  --dry-run          Preview installation commands
+  -v, --verbose      Request verbose output
+  -h, --help         Show this help
+HELP
+      exit 0 ;;
     *) echo "unknown flag: $arg" >&2; exit 2 ;;
   esac
 done
@@ -50,7 +66,7 @@ ensure_root() {
     say "root is needed for /opt/mse and systemd: re-running under sudo"
     exec sudo -E bash "$0" "$@"
   fi
-  note "warning: no root and no sudo — continuing, but systemd units and /opt/mse may fail"
+  note "warning: no root and no sudo; continuing, but systemd units and /opt/mse may fail"
   note "warning: run the same command with sudo for a complete install"
 }
 
@@ -144,7 +160,7 @@ find_node() {
 install_deps() {
   pkg_manager || note "no known package manager: dependencies must already be in place"
   find_node || {
-    say "  deps:      node is missing or older than 18 — installing"
+    say "  deps:      node is missing or older than 18; installing"
     if [ -n "$PKG" ]; then
       pkg_install ca-certificates curl git || true
       case "$PKG" in
@@ -165,7 +181,7 @@ install_deps() {
   if [ "$WITH_BOT" = "1" ] && [ "$WITH_VENV" = "1" ]; then
     PY_BIN="$(command -v python3 || true)"
     if [ -z "$PY_BIN" ]; then
-      say "  deps:      python3 is missing — installing"
+      say "  deps:      python3 is missing; installing"
       pkg_install python3 python3-venv python3-pip || pkg_install python3 || true
       PY_BIN="$(command -v python3 || true)"
     fi
@@ -201,7 +217,40 @@ fetch_source() {
     found="$(find "$SRC" -maxdepth 3 -type f -name mse-router.js 2>/dev/null | head -1)"
     if [ -n "$found" ]; then SRC="$(dirname "$found")"; fi
   fi
-  [ -f "$SRC/mse-router.js" ] || die "$SRC has no mse-router.js — this is not the MSE tree"
+  [ -f "$SRC/mse-router.js" ] || die "$SRC has no mse-router.js; this is not the MSE tree"
+}
+
+verify_instruction_registry() {
+  local tree="$1"
+  if ! "$NODE_BIN" -e '
+    const root = require("node:path").resolve(process.argv[1]);
+    require(root + "/instruction-registry.js").loadInstructionRegistry();
+    require(root + "/instruction-request.js");
+  ' "$tree" >/dev/null 2>&1; then
+    die "incomplete or invalid instruction registry in $tree; use the complete MSE Server tree"
+  fi
+}
+
+verify_install_paths() {
+  if ! "$NODE_BIN" -e '
+    const fs = require("node:fs"), path = require("node:path");
+    function location(p) {
+      p = path.resolve(p);
+      try { return fs.realpathSync(p); }
+      catch (e) {
+        if (e.code !== "ENOENT" || path.dirname(p) === p) throw e;
+        return path.join(location(path.dirname(p)), path.basename(p));
+      }
+    }
+    function contains(a, b) {
+      const rel = path.relative(a, b);
+      return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
+    }
+    const source = location(process.argv[1]), target = location(process.argv[2]);
+    if (contains(source, target) || contains(target, source)) process.exitCode = 1;
+  ' "$SRC" "$PREFIX" >/dev/null 2>&1; then
+    die "source and installation prefix overlap or cannot be resolved; choose separate directories"
+  fi
 }
 
 gen_token() {
@@ -215,15 +264,8 @@ env_get() {
   sed -n "s/^$1=//p" "$ENV_FILE" | tail -1
 }
 env_set() {
-  local k="$1" v="$2"
   [ -f "$ENV_FILE" ] || return 0
-  if grep -q "^$k=" "$ENV_FILE"; then
-    local tmp="$ENV_FILE.tmp"
-    awk -v k="$k" -v v="$v" 'BEGIN{FS=OFS="="} $1==k{print k "=" v; next} {print}' "$ENV_FILE" > "$tmp" && mv "$tmp" "$ENV_FILE"
-  else
-    printf '%s=%s\n' "$k" "$v" >> "$ENV_FILE"
-  fi
-  chmod 600 "$ENV_FILE"
+  printf '%s' "$2" | "$NODE_BIN" "$PREFIX/stack/edit-env.js" "$ENV_FILE" set "$1"
 }
 
 free_port() {
@@ -315,9 +357,8 @@ write_env() {
     UPDATE=1
     return 0
   fi
-  run install -m 600 /dev/null "$ENV_FILE"
   if [ "$DRY" = "1" ]; then say "  settings:  [dry] would create $ENV_FILE"; return 0; fi
-  cat > "$ENV_FILE" <<ENV
+  "$NODE_BIN" "$PREFIX/stack/edit-env.js" "$ENV_FILE" create <<ENV
 MSE_PORT=${MSE_PORT}
 MSE_HOST=127.0.0.1
 MSE_PUBLIC_URL=
@@ -341,7 +382,6 @@ MSE_EMOJI=${MSE_EMOJI:-0}
 MSE_ADMIN_PORT=$MSE_ADMIN_PORT
 MSE_ADMIN_URL=http://127.0.0.1:${MSE_ADMIN_PORT}
 ENV
-  chmod 600 "$ENV_FILE"
   say "  settings:  created ($ENV_FILE)"
 }
 
@@ -523,7 +563,7 @@ start_services() {
     else
       note "the router did not answer on 127.0.0.1:${MSE_PORT} after 15 s"
       note "look at it with:  journalctl -u mse-router -n 40 --no-pager"
-      note "restart it with:  sudo mse  ->  Doctor  ->  Service Control  ->  Restart mse-router"
+      note "restart it with:  sudo mse  ->  Services & maintenance  ->  Service control & logs  ->  Restart mse-router"
     fi
   fi
   run systemctl enable mse-watchdog.timer >/dev/null 2>&1 || true
@@ -571,13 +611,13 @@ setup_tunnel() {
   key="$(env_get MSE_TAILSCALE_KEY)"
   if [ -z "$key" ]; then
     note "no tailscale key: the tunnel stays down, the router answers on 127.0.0.1 only"
-    note "  add it later:  sudo mse  ->  Tunnel  ->  tailscale up   (or MSE_TAILSCALE_KEY=tskey-auth-... then --update)"
+    note "  add it later:  sudo mse  ->  Connections & limits  ->  Gateway domain  ->  Tailscale Funnel   (or MSE_TAILSCALE_KEY=tskey-auth-... then --update)"
     return 0
   fi
 
   say "  tunnel:    tailscale up"
   MSE_ENV_FILE="$ENV_FILE" MSE_STATE_DIR="$STATE_DIR" mse-tunnel.sh up \
-    || note "tailscale up failed: the panel shows why (Tunnel -> Status)"
+    || note "tailscale up failed: the panel shows why (Connections & limits -> Gateway domain -> Status)"
 
   say "  tunnel:    funnel -> 127.0.0.1:${MSE_PORT}"
   url=""
@@ -615,13 +655,13 @@ setup_tunnel() {
       else
         note "the address does not answer from the outside yet"
         note "  this is usually the tailnet certificate: allow Funnel for this node, then  mse-tunnel.sh wait --timeout 180"
-        note "  the panel repeats it in one step: sudo mse -> Tunnel -> Status"
+        note "  the panel repeats it in one step: sudo mse -> Connections & limits -> Gateway domain -> Status"
       fi
       PUBLIC_URL_SET=1
       ;;
     *)
       note "funnel did not report an address: allow Funnel for this node in the tailnet ACL"
-      note "  the panel does the same in one step: sudo mse -> Tunnel -> funnel"
+      note "  the panel does the same in one step: sudo mse -> Connections & limits -> Gateway domain -> Tailscale Funnel"
       ;;
   esac
 }
@@ -652,16 +692,16 @@ final_report() {
     if [ "$state" = "active" ]; then
       say "  $unit: active"
     elif [ "$unit" = "mse-bot" ] && [ -z "$(env_get MSE_BOT_TOKEN)" ]; then
-      say "  $unit: off (no token: add it with sudo mse -> Model, Quota & Keys)"
+      say "  $unit: off (no token: add it with sudo mse -> Bot token)"
     else
-      note "$unit: $state — journalctl -u $unit -n 40 --no-pager"
+      note "$unit: $state; journalctl -u $unit -n 40 --no-pager"
     fi
   done
   if [ "$WITH_TUNNEL" = "1" ] && have mse-tunnel.sh; then
     status="$(MSE_ENV_FILE="$ENV_FILE" MSE_STATE_DIR="$STATE_DIR" mse-tunnel.sh status --json 2>/dev/null || true)"
     case "$status" in
       *'"url": null'* | *'"url":null'* | "")
-        note "tunnel: no address yet (panel -> Tunnel -> up / funnel)"
+        note "tunnel: no address yet (mse -> Connections & limits -> Gateway domain -> Tailscale Funnel)"
         ;;
       *)
         say "  tunnel: address in place"
@@ -671,7 +711,13 @@ final_report() {
 }
 
 ensure_root "$@"
-say "MSE 2.2 · installer"
+if [ -t 2 ]; then
+  say "╭─────╮"
+  say "  MSE    Gateway installer · $VERSION"
+  say "╰─────╯"
+else
+  say "MSE $VERSION · installer"
+fi
 say "  prefix:    $PREFIX"
 say "  settings:  $ENV_FILE"
 say "  state:     $STATE_DIR"
@@ -679,12 +725,15 @@ if [ "$UPDATE" = "1" ]; then say "  mode:      update (settings and state are ke
 
 install_deps
 fetch_source
+if [ "$DRY" = "0" ] || [ -n "$SRC_DIR" ]; then verify_install_paths; fi
+verify_instruction_registry "$SRC"
 
 run mkdir -p "$PREFIX" "$ENV_DIR" "$STATE_DIR" "$PREFIX/logs" "$UNIT_DIR" "$BIN_DIR"
 if [ "$UPDATE" = "1" ] && [ "$DRY" = "0" ]; then
   find "$PREFIX" -mindepth 1 -maxdepth 1 ! -name venv ! -name logs -exec rm -rf {} + 2>/dev/null || true
 fi
 run cp -r "$SRC/." "$PREFIX/"
+if [ "$DRY" = "0" ]; then verify_instruction_registry "$PREFIX"; fi
 run chmod 755 "$PREFIX/stack/mse-tunnel.sh" "$PREFIX/stack/install.sh"
 run ln -sf "$PREFIX/stack/mse-tunnel.sh" "$BIN_DIR/mse-tunnel.sh"
 say "  code:      installed into $PREFIX"
@@ -694,7 +743,7 @@ choose_ports
 write_env
 merge_env_from_environment
 if [ "$DRY" = "0" ]; then
-  sed -i '/^MSE_TGCLOUD_TOKEN=/d' "$ENV_FILE"
+  "$NODE_BIN" "$PREFIX/stack/edit-env.js" "$ENV_FILE" unset MSE_TGCLOUD_TOKEN
   env_set MSE_ADMIN_PORT "$MSE_ADMIN_PORT"
   env_set MSE_ADMIN_URL "http://127.0.0.1:${MSE_ADMIN_PORT}"
 fi
@@ -718,8 +767,8 @@ if [ "$DRY" = 0 ] && [ "$WITH_BOT" = 1 ] && have systemctl; then
   if valid_token "$(env_get MSE_BOT_TOKEN)" && valid_owner "$(env_get MSE_OWNER_ID)" &&
      valid_owner "$(env_get MSE_API_ID)" && valid_hash "$(env_get MSE_API_HASH)"; then
     systemctl enable mse-bot.service mse-dashboard.service >/dev/null 2>&1 || true
-    systemctl restart mse-bot.service || note "Open mse and check Doctor > Service Control"
-    systemctl restart mse-dashboard.service || note "Open mse and check Doctor > Service Control"
+    systemctl restart mse-bot.service || note "Open mse and check Services & maintenance > Service control & logs"
+    systemctl restart mse-dashboard.service || note "Open mse and check Services & maintenance > Service control & logs"
   else
     note "Open mse to finish Telegram setup."
   fi

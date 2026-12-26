@@ -53,7 +53,7 @@ test.before(async () => {
   await new Promise((r) => router.server.listen(0, '127.0.0.1', r));
   base = 'http://127.0.0.1:' + router.server.address().port;
 
-  
+
   const registration = await fetch(base + '/mse/v1/register', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

@@ -1,12 +1,13 @@
 :root {
-  --bg: #0f172a;
-  --card: #1e293b;
-  --text: #f8fafc;
-  --muted: #94a3b8;
-  --primary: #10b981;
-  --primary-hover: #059669;
-  --border: #334155;
-  --danger: #ef4444;
+  color-scheme: dark;
+  --bg: #080808;
+  --card: #1c1c1c;
+  --text: #fafafa;
+  --muted: #aaa;
+  --primary: #f1f1f1;
+  --primary-hover: #d6d6d6;
+  --border: #484848;
+  --danger: #c4c4c4;
 }
 
 * {
@@ -21,7 +22,8 @@ body {
   color: var(--text);
   padding: 16px;
   width: 100%;
-  min-width: 280px;
+  min-width: 0;
+  margin-inline: auto;
   max-width: 360px;
   font-size: 14px;
 }
@@ -33,6 +35,7 @@ body {
 }
 
 .header {
+  gap: 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -41,18 +44,44 @@ body {
 }
 
 .brand {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.badge {
-  background: var(--primary);
-  color: #000;
-  font-weight: 700;
-  font-size: 13px;
-  padding: 2px 8px;
-  border-radius: 4px;
+
+.core-brand,
+.core-brand img {
+  display: block;
+}
+
+.core-brand {
+  flex: none;
+  background: #080808;
+  forced-color-adjust: none;
+  border-radius: 12px;
+}
+
+:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
+}
+
+.btn:disabled {
+  cursor: progress;
+  opacity: .76;
+}
+
+.brand-name {
+  display: grid;
+  gap: 2px;
+}
+
+
+.title {
+  font-weight: 650;
+  font-size: 15px;
 }
 
 .version {
@@ -61,21 +90,38 @@ body {
 }
 
 .status-dot {
+  flex: 0 0 10px;
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: var(--muted);
-  box-shadow: 0 0 8px rgba(148, 163, 184, 0.4);
+  border: 1.5px solid var(--muted);
+  background: transparent;
 }
 
 .status-dot.online {
+  border-color: var(--primary);
   background: var(--primary);
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.7);
 }
 
 .status-dot.offline {
-  background: var(--danger);
-  box-shadow: 0 0 8px rgba(239, 68, 68, 0.7);
+  background: transparent;
+  border: 2px dashed var(--danger);
+}
+
+@media (forced-colors: active) {
+  .status-dot {
+    forced-color-adjust: none;
+    border: 1.5px solid CanvasText;
+    background: Canvas;
+  }
+  .status-dot.online {
+    border-color: CanvasText;
+    background: CanvasText;
+  }
+  .status-dot.offline {
+    border: 2px dashed CanvasText;
+    background: Canvas;
+  }
 }
 
 .section {
@@ -87,18 +133,18 @@ body {
 label {
   font-size: 12px;
   color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+  font-weight: 600;
 }
 
 input[type="text"] {
+  min-width: 0;
+  min-height: 44px;
   background: var(--card);
-  border: 1px solid var(--border);
+  border: 1px solid #686868;
   color: var(--text);
   padding: 10px 12px;
   border-radius: 6px;
-  font-size: 13px;
-  outline: none;
+  font-size: 16px;
   transition: border-color 0.2s;
 }
 
@@ -107,6 +153,7 @@ input[type="text"]:focus {
 }
 
 .btn {
+  min-height: 44px;
   border: none;
   border-radius: 6px;
   padding: 10px 14px;
@@ -121,8 +168,21 @@ input[type="text"]:focus {
   color: #000;
 }
 
-.btn-primary:hover {
-  background: var(--primary-hover);
+@media (hover: hover) {
+  .btn-primary:hover { background: var(--primary-hover); }
+}
+
+.scope {
+  margin-top: 2px;
+  max-width: 42ch;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+input[aria-invalid="true"] {
+  border-style: dashed;
+  border-color: var(--text);
 }
 
 .status-box {
@@ -135,11 +195,22 @@ input[type="text"]:focus {
   gap: 8px;
 }
 
-.hidden {
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.hidden,
+.stat-row[hidden] {
   display: none;
 }
 
 .stat-row {
+  gap: 10px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -148,6 +219,12 @@ input[type="text"]:focus {
 
 .stat-row span {
   color: var(--muted);
+}
+
+.stat-row strong, .stat-row code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
 }
 
 .stat-row code {
@@ -168,6 +245,15 @@ input[type="text"]:focus {
 }
 
 .footer a {
+  display: inline-flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
   color: var(--primary);
   text-decoration: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  input, select, .btn { transition: none; }
 }

@@ -12,18 +12,23 @@ from .client import Gateway, GatewayError
 from .credentials import Credentials, panel_path, settings
 from .dashboard import authorized, execute
 from .i18n import text
+from . import log_export
 
 WEB = Path(__file__).with_name("web")
 WEB_ASSETS = frozenset({
+    "core-idle.svg", "requests.js",
     "index.html", "app.js", "i18n.js", "style.css", "api.js", "ui.js", "telegram.js",
     "overview.js", "access.js", "gateway.js", "activity.js", "system.js",
+    "core.svg", "core-static.svg", "favicon.ico",
 })
 SESSION_SECONDS = 900
 
 
-def create_app(keys, gateway):
+def create_app(keys, gateway, *, report_sender=None):
     sessions = {}
     state_generation = 0
+    report_busy = False
+    last_report = None
     lock = asyncio.Lock()
     root = panel_path(keys.admin_token)
 
@@ -93,7 +98,7 @@ def create_app(keys, gateway):
         return web.json_response({"token": token})
 
     async def api(request):
-        nonlocal state_generation
+        nonlocal state_generation, report_busy, last_report
         header = request.headers.get("Authorization", "")
         if not header.startswith("Bearer "):
             raise web.HTTPNotFound()
@@ -101,9 +106,70 @@ def create_app(keys, gateway):
         if not active(token):
             raise web.HTTPNotFound()
         args = await body(request)
+        if not active(token):
+            raise web.HTTPNotFound()
         action = request.match_info["action"]
         if any(not isinstance(value, str) for value in args.values()):
             raise web.HTTPBadRequest()
+        if action in ("requests", "sendLogs"):
+            if action == "requests":
+                if args.keys() - {"limit","cursor","q"}:
+                    raise web.HTTPBadRequest()
+                try:
+                    raw = await asyncio.to_thread(gateway.requests,args.get("limit","25"),args.get("cursor",""),args.get("q",""))
+                except (ValueError,TypeError):
+                    if not active(token):
+                        raise web.HTTPNotFound() from None
+                    raise web.HTTPBadRequest() from None
+                except GatewayError:
+                    if not active(token):
+                        raise web.HTTPNotFound() from None
+                    return web.json_response({"error":text("operation_failed")},status=502)
+                if not active(token):
+                    raise web.HTTPNotFound()
+                try:
+                    page = log_export.project(raw)
+                except (ValueError, TypeError):
+                    if not active(token):
+                        raise web.HTTPNotFound() from None
+                    return web.json_response({"error":text("operation_failed")},status=502)
+                if not active(token):
+                    raise web.HTTPNotFound()
+                return web.json_response({**page,"canSendLogs":log_export.configured(keys)})
+            if args:
+                raise web.HTTPBadRequest()
+            if not request.headers.get("Origin"):
+                raise web.HTTPNotFound()
+            if not log_export.configured(keys):
+                return web.json_response({"error":"Log delivery unavailable","delivery":"not_attempted"},status=503)
+            if report_busy or (last_report is not None and time.monotonic()-last_report<60):
+                return web.json_response({"error":"Log export already requested","delivery":"not_attempted"},status=429)
+            report_busy=True; last_report=time.monotonic()
+            try:
+                try:
+                    data=await asyncio.to_thread(gateway.requests,"100","")
+                    content,count=log_export.document(data)
+                except (GatewayError,ValueError,TypeError):
+                    if not active(token):
+                        raise web.HTTPNotFound() from None
+                    return web.json_response({"error":"Request activity unavailable","delivery":"not_attempted"},status=502)
+                if not active(token):
+                    raise web.HTTPNotFound()
+                try:
+                    await asyncio.wait_for((report_sender or log_export.send_document)(keys,content),timeout=14)
+                except log_export.DeliveryError as exc:
+                    if not active(token):
+                        raise web.HTTPNotFound() from None
+                    return web.json_response({"error":str(exc),"delivery":"unknown" if exc.uncertain else "rejected"},status=504 if exc.uncertain else 502)
+                except Exception:
+                    if not active(token):
+                        raise web.HTTPNotFound() from None
+                    return web.json_response({"error":"Telegram delivery unconfirmed","delivery":"unknown"},status=504)
+                if not active(token):
+                    raise web.HTTPNotFound()
+                return web.json_response({"ok":True,"count":count})
+            finally:
+                report_busy=False
         async with lock:
             if not active(token):
                 raise web.HTTPNotFound()

@@ -54,6 +54,10 @@ def test_only_named_static_assets_are_served_with_security_headers(tmp_path, mon
                     assert "connect-src 'self' wss:" not in policy
                     if name.endswith(".js"):
                         assert response.content_type in {"application/javascript", "text/javascript"}
+                    if name.endswith(".svg"):
+                        assert response.content_type == "image/svg+xml"
+                    if name.endswith(".ico"):
+                        assert response.content_type in {"image/vnd.microsoft.icon", "image/x-icon"}
                     if name.endswith(".css"):
                         assert response.content_type == "text/css"
             async with client.get(path + "unlisted.txt") as response:

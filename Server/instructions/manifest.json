@@ -1,0 +1,101 @@
+{
+  "version": 2,
+  "types": [
+    {
+      "type": "calculated",
+      "file": "type-01.md",
+      "informational": false
+    },
+    {
+      "type": "calculatedmulti",
+      "file": "type-02.md",
+      "informational": false
+    },
+    {
+      "type": "calculatedsimple",
+      "file": "type-03.md",
+      "informational": false
+    },
+    {
+      "type": "ddwtos",
+      "file": "type-04.md",
+      "informational": false
+    },
+    {
+      "type": "ddmarker",
+      "file": "type-05.md",
+      "informational": false
+    },
+    {
+      "type": "ddimageortext",
+      "file": "type-06.md",
+      "informational": false
+    },
+    {
+      "type": "description",
+      "file": "type-07.md",
+      "informational": true
+    },
+    {
+      "type": "essay",
+      "file": "type-08.md",
+      "informational": false
+    },
+    {
+      "type": "match",
+      "file": "type-09.md",
+      "informational": false
+    },
+    {
+      "type": "multianswer",
+      "file": "type-10.md",
+      "informational": false
+    },
+    {
+      "type": "multichoice",
+      "file": "type-11.md",
+      "informational": false
+    },
+    {
+      "type": "ordering",
+      "file": "type-12.md",
+      "informational": false
+    },
+    {
+      "type": "shortanswer",
+      "file": "type-13.md",
+      "informational": false
+    },
+    {
+      "type": "numerical",
+      "file": "type-14.md",
+      "informational": false
+    },
+    {
+      "type": "randomsamatch",
+      "file": "type-15.md",
+      "informational": false
+    },
+    {
+      "type": "gapselect",
+      "file": "type-16.md",
+      "informational": false
+    },
+    {
+      "type": "truefalse",
+      "file": "type-17.md",
+      "informational": false
+    }
+  ],
+  "aliases": {
+    "matching": "match"
+  },
+  "fallback": {
+    "file": "type-18.md",
+    "layer1": [
+      "dragdrop",
+      "multichoiceset",
+      "gapfill"
+    ]
+  }
+}

@@ -1,0 +1,103 @@
+{
+  "purpose": "Versioned Moodle core and MSE Layer 1 display inventory; presentation paths do not change the wire contract or certify live Moodle compatibility",
+  "moodle_core_5_3": [
+    "calculated",
+    "calculatedmulti",
+    "calculatedsimple",
+    "ddwtos",
+    "ddmarker",
+    "ddimageortext",
+    "description",
+    "essay",
+    "match",
+    "multianswer",
+    "multichoice",
+    "ordering",
+    "shortanswer",
+    "numerical",
+    "randomsamatch",
+    "gapselect",
+    "truefalse"
+  ],
+  "mse_layer1_declared": [
+    "multichoice",
+    "truefalse",
+    "shortanswer",
+    "numerical",
+    "essay",
+    "matching",
+    "match",
+    "multianswer",
+    "ddwtos",
+    "ddmarker",
+    "ddimageortext",
+    "dragdrop",
+    "calculated",
+    "calculatedmulti",
+    "calculatedsimple",
+    "multichoiceset",
+    "gapselect",
+    "gapfill"
+  ],
+  "layer1_unsupported_ui": [
+    "ddmarker",
+    "ddimageortext",
+    "dragdrop"
+  ],
+  "core_not_in_layer1": [
+    "description",
+    "ordering",
+    "randomsamatch"
+  ],
+  "layer1_not_core_names": [
+    "matching",
+    "multichoiceset",
+    "dragdrop",
+    "gapfill"
+  ],
+  "sources": {
+    "standard_types": "https://docs.moodle.org/503/en/question_types",
+    "plugin_api": "https://moodledev.io/docs/4.5/apis/plugintypes/qtype",
+    "ordering_since_4_4": "https://moodledev.io/general/releases/4.4",
+    "third_party_types": "https://docs.moodle.org/502/en/Third-party_question_types",
+    "ordering": "https://docs.moodle.org/503/en/Ordering_question_type",
+    "drag_markers": "https://docs.moodle.org/503/en/Drag_and_drop_markers_question_type",
+    "drag_image": "https://docs.moodle.org/503/en/Drag_and_drop_onto_image_question_type",
+    "description": "https://docs.moodle.org/503/en/Description_question_type",
+    "cloze": "https://docs.moodle.org/503/en/Embedded_Answers_(Cloze)_question_type",
+    "random_short_answer_matching": "https://docs.moodle.org/503/en/Random_Short-Answer_Matching_question_type",
+    "gapselect": "https://docs.moodle.org/503/en/Select_missing_words_question_type"
+  },
+  "local_presentation": {
+    "manual_visible_controls": [
+      "calculated",
+      "calculatedmulti",
+      "calculatedsimple",
+      "essay",
+      "gapselect",
+      "match",
+      "multianswer",
+      "multichoice",
+      "numerical",
+      "randomsamatch",
+      "shortanswer",
+      "truefalse",
+      "gapfill",
+      "matching",
+      "multichoiceset"
+    ],
+    "native_interaction": [
+      "ddimageortext",
+      "ddmarker",
+      "ddwtos",
+      "dragdrop",
+      "ordering"
+    ],
+    "information_only": [
+      "description"
+    ],
+    "outside_inventory": "unknown/custom controls remain native",
+    "condition": "Local manual controls require corresponding visible, enabled native form controls; custom widgets, rich editors and unsupported native arrangements remain on the host page",
+    "validation": "Synthetic browser fixtures only; this matrix is not a verified live Moodle compatibility or grading claim"
+  }
+}

@@ -40,7 +40,7 @@ DEFAULT_MODELS = ["grok-2", "grok-2-mini", "grok-beta", "grok-2-1212"]
 
 
 class XAIRouterHandler(BaseRouterHandler):
-    server_version = "MSE-XAIRouter/2.19.1"
+    server_version = "MSE-XAIRouter/1.0.0"
 
     def do_POST(self) -> None:
         valid_paths = (

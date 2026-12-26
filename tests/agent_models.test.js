@@ -100,7 +100,7 @@ const KEY = 'mse_' + 'a'.repeat(48);
 test('bug 1: register -> approve -> agent, and the answer is one of the options', { timeout: 60000 }, async () => {
   const bg = await backend({
     models: ['model-one', 'model-two'],
-    
+
     answer: (asked) => (/Right one/.test(asked) ? '{"answer": "Right one", "confidence": 0.8, "reason": "it is"}' : '{"error": "no idea"}')
   });
   const r = await startRouter(bg.port, { MSE_MODEL: 'model-one' });
@@ -128,15 +128,19 @@ test('bug 1: register -> approve -> agent, and the answer is one of the options'
     assert.equal(res.json.model, 'model-one', 'and it names the model it used');
     assert.ok(!/not found/i.test(JSON.stringify(res.json)), 'no "not found" anywhere: ' + JSON.stringify(res.json));
 
-    
+
     const paths = bg.seen.map((s) => s.url);
     assert.ok(paths.some((p) => p === '/v1/chat/completions'), 'the completion went to the backend: ' + JSON.stringify(paths));
     assert.deepEqual(paths.filter((p) => p.indexOf('/mse/') === 0), [], 'no /mse/ path ever reached the backend');
     const chat = bg.seen.filter((s) => s.url === '/v1/chat/completions').pop();
-    assert.match(chat.body, /Options \(pick exactly one\)/, 'the router built the strict prompt');
-    assert.match(chat.body, /Right one/, 'with every option in it');
+    const messages = JSON.parse(chat.body).messages;
+    assert.deepEqual(messages.map(x => x.role), ['system', 'user']);
+    const userData = JSON.parse(messages[1].content);
+    assert.equal(userData.type, 'multichoice');
+    assert.equal(userData.multiple, false);
+    assert.deepEqual(userData.options, options);
 
-    
+
     const bad = await backend({ models: ['model-one'], answer: () => '{"answer": "Something else"}' });
     const r2 = await startRouter(bad.port, { MSE_MODEL: 'model-one' });
     try {
@@ -153,7 +157,7 @@ test('bug 1: register -> approve -> agent, and the answer is one of the options'
       bad.server.close();
     }
 
-    
+
     const stranger = await call(r.port, 'POST', '/mse/v1/agent', { question: 'q?', options }, 'mse_' + 'b'.repeat(48));
     assert.equal(stranger.status, 401, 'an unknown key is refused');
   } finally {
@@ -166,7 +170,7 @@ test('bug 3: the list of models is the backend\'s, and changes when the backend 
   const first = await backend({ models: ['alpha-1', 'alpha-2', 'alpha-3'] });
   const r = await startRouter(first.port, {});
   try {
-    
+
     const end = Date.now() + 8000;
     let health = {};
     while (Date.now() < end) {
@@ -182,10 +186,10 @@ test('bug 3: the list of models is the backend\'s, and changes when the backend 
     const listed = await (await fetch('http://127.0.0.1:' + r.port + '/v1/models', { headers: { 'x-admin-token': TOKEN } })).json();
     assert.deepEqual(listed.data.map((m) => m.id), ['alpha-1', 'alpha-2', 'alpha-3'], 'GET /v1/models of the router repeats it');
 
-    
+
     first.server.close();
     const second = await backend({ models: ['beta-9'] });
-    
+
 
     const r2 = await startRouter(second.port, { MSE_MODEL: 'alpha-1' });
     try {
@@ -200,7 +204,7 @@ test('bug 3: the list of models is the backend\'s, and changes when the backend 
       assert.equal(h2.model, 'beta-9', 'a default the backend does not offer is replaced by the one it does');
       assert.match(r2.log(), /is not offered by the backend/, 'and it is said out loud in the log');
 
-      
+
       const r3 = await startRouter(second.port, {});
       try {
         await fetch('http://127.0.0.1:' + r3.port + '/admin/models', { method: 'POST', headers: { 'x-admin-token': TOKEN } });
@@ -260,7 +264,7 @@ test('B1: model answers with 1-based index (e.g. answer: "3") and resolves to th
 });
 
 test('B2: auto-fallback to next live model on 503 for both agent and chat', { timeout: 60000 }, async () => {
-  
+
   const server = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
@@ -294,7 +298,7 @@ test('B2: auto-fallback to next live model on 503 for both agent and chat', { ti
       body: JSON.stringify({ deviceId: reg.json.device.deviceId, moodleId: '7777', site: 'https://example.edu' })
     });
 
-    
+
     const options = ['Option Alpha', 'Option Beta'];
     const agentOut = await call(r.port, 'POST', '/mse/v1/agent', { question: 'Which one?', options }, KEY);
     assert.equal(agentOut.status, 200, 'agent succeeded via fallback: ' + JSON.stringify(agentOut.json));
@@ -302,7 +306,7 @@ test('B2: auto-fallback to next live model on 503 for both agent and chat', { ti
     assert.equal(agentOut.json.answer, 'Option Beta');
     assert.equal(agentOut.json.model, 'model-backup');
 
-    
+
     const chatOut = await call(r.port, 'POST', '/v1/chat/completions', { messages: [{ role: 'user', content: 'hello' }] }, KEY);
     assert.equal(chatOut.status, 200, 'chat without model succeeded via fallback: ' + JSON.stringify(chatOut.json));
     assert.equal(chatOut.json.model, 'model-backup');

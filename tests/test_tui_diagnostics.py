@@ -20,12 +20,19 @@ class MockGatewayAndRouterHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         pass
 
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "https://example.com")
+        self.send_header("Access-Control-Allow-Methods", "POST")
+        self.send_header("Access-Control-Allow-Headers", "content-type")
+        self.end_headers()
+
     def do_GET(self) -> None:
         if self.path == "/health":
             resp = {
                 "ok": True,
                 "name": "MSE gateway",
-                "version": "2.19.1",
+                "version": "1.0.0",
                 "role": "router",
                 "port": 8787,
                 "model": "gpt-4o",
@@ -40,7 +47,7 @@ class MockGatewayAndRouterHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(resp).encode("utf-8"))
         elif self.path == "/admin/state":
             resp = {
-                "version": "2.19.1",
+                "version": "1.0.0",
                 "model": "gpt-4o",
                 "quota": 30,
                 "upstream": f"http://127.0.0.1:{getattr(self.server, 'router_port', 40848)}",
@@ -84,7 +91,7 @@ class MockRouterHandler(http.server.BaseHTTPRequestHandler):
             resp = {
                 "ok": True,
                 "status": "healthy",
-                "version": "2.19.1",
+                "version": "1.0.0",
                 "active_providers": 3,
                 "total_providers": 3,
                 "supported_modes": ["openai", "claude", "antigravity"],
@@ -204,7 +211,7 @@ def test_setup_tui_diagnostics_and_cli():
     gw_diag = stack.diagnose_gateway()
     assert gw_diag["status"] == "up"
     assert gw_diag["port"] == str(gw_port)
-    assert gw_diag["version"] == "2.19.1"
+    assert gw_diag["version"] == "1.0.0"
 
     r_diag = stack.diagnose_router()
     assert r_diag["status"] == "up"
@@ -230,14 +237,73 @@ def test_tui_does_not_label_reference_count_as_active_access(monkeypatch):
     from Server.stack import mse_setup
 
     stack = mse_setup.Stack({})
-    monkeypatch.setattr(mse_setup, "http_json", lambda *_args, **_kwargs: {"version": "fixture", "devices": 3, "allow": 10})
+    monkeypatch.setattr(mse_setup, "http_json", lambda *_args, **_kwargs: {"name": "MSE", "version": "fixture", "devices": 3, "allow": 10})
     status, summary = stack.probe_router()
     assert status == "up"
     assert "registered devices 3" in summary
     assert "saved IDs 10" in summary
     assert "active" not in summary
-    monkeypatch.setattr(mse_setup, "http_json", lambda *_args, **_kwargs: {"version": "fixture"})
+    monkeypatch.setattr(mse_setup, "http_json", lambda *_args, **_kwargs: {"name": "MSE", "version": "fixture"})
     monkeypatch.setattr(mse_setup.urllib.request, "urlopen", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError()))
     assert "registered devices unknown" in stack.probe_router()[1]
     result = stack.diagnose_gateway()
     assert result["devices"] == result["allow"] == "unknown"
+
+
+def test_diagnostic_unknown_is_not_a_healthy_zero():
+    from unittest.mock import Mock
+    cases = [
+        ({}, {"ok": True, "is_repo_router": True, "active_providers": 1, "total_providers": 1}, (None, True, "DEGRADED")),
+        ({"devices": [], "model": "fixture"}, {"ok": True, "is_repo_router": True, "active_providers": 1, "total_providers": 1}, (0, True, "HEALTHY")),
+        ({"devices": [None]}, {"ok": True, "is_repo_router": True, "active_providers": 1, "total_providers": 1}, (None, True, "DEGRADED")),
+        ({"devices": []}, {"ok": False}, (0, False, "CRITICAL")),
+        ({"devices": [], "model": "fixture"}, {"ok": True, "is_repo_router": False}, (0, None, "DEGRADED")),
+        ({"devices": [], "model": "fixture"}, {"ok": True, "is_repo_router": True, "active_providers": 3, "total_providers": 1}, (0, None, "DEGRADED")),
+    ]
+    for state, health, expected in cases:
+        gateway = Gateway("http://127.0.0.1:1", "fixture")
+        gateway.gateway_ping = Mock(return_value={"ok": True})
+        gateway.admin_state = Mock(return_value=state)
+        gateway.router_health = Mock(return_value=health)
+        result = gateway.diagnose_all()
+        assert (result["gateway"]["devices_total"], result["checks"][3]["ok"], result["verdict"]) == expected
+        if expected[0] is None:
+            assert result["checks"][1]["ok"] is None
+            assert result["checks"][1]["detail"] == "Not observed"
+
+
+def test_gateway_health_is_tri_state():
+    from unittest.mock import Mock
+    for payload, ok, verdict in [
+        ({}, None, 'DEGRADED'), ({'ok':'false'}, None, 'DEGRADED'),
+        ({'name':'MSE','version':'1.0.0','layer':1}, None, 'DEGRADED'),
+        ({'status':'down'}, False, 'CRITICAL'), ({'ok':False,'status':'healthy'}, False, 'CRITICAL'),
+        ({'ok':True,'port':-1,'quota':-9}, True, 'HEALTHY'), ({'ok':True,'port':8787,'quota':0}, True, 'HEALTHY'),
+    ]:
+        gw=Gateway('http://127.0.0.1:1','fixture')
+        gw.health=Mock(return_value=payload)
+        gw.admin_state=Mock(return_value={'devices':[],'model':'fixture','upstream':'https://example.net'})
+        gw.router_health=Mock(return_value={'ok':True,'is_repo_router':True,'active_providers':1,'total_providers':1})
+        report=gw.diagnose_all()
+        assert report['gateway']['ok'] is ok and report['gateway']['reachable'] is True
+        assert report['verdict']==verdict
+        assert report['gateway']['port']==(8787 if payload.get('port')==8787 else None)
+        assert report['gateway']['quota']==(0 if payload.get('quota')==0 else None)
+
+
+def test_incomplete_external_model_report_is_partial():
+    from unittest.mock import Mock
+    from Server.bot.client import GatewayError
+    for payload, ok, verdict in [
+        ({'ok':True,'models':['fixture']},True,'HEALTHY'), ({'ok':False,'models':[]},False,'CRITICAL'),
+        ({},None,'DEGRADED'), ({'ok':'false','models':[]},None,'DEGRADED'),
+        ({'ok':True,'models':'fixture'},None,'DEGRADED'), ({'ok':True,'models':[]},None,'DEGRADED'),
+        (GatewayError('fixture'),None,'DEGRADED'),
+    ]:
+        gw=Gateway('http://127.0.0.1:1','fixture')
+        gw.gateway_ping=Mock(return_value={'ok':True})
+        gw.admin_state=Mock(return_value={'devices':[],'model':'fixture','providerBase':'https://example.net'})
+        gw.models=Mock(side_effect=payload) if isinstance(payload, Exception) else Mock(return_value=payload)
+        report=gw.diagnose_all()
+        assert report['router']['ok'] is ok and report['verdict']==verdict
+        gw.models.assert_called_once_with(True)

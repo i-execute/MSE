@@ -14,14 +14,24 @@ function reply(body) {
   const sys = msgs.filter((m) => m && m.role === 'system').map((m) => String(m.content || '')).join(' ');
   const last = msgs.filter((m) => m && m.role === 'user').pop();
   const text = last && typeof last.content === 'string' ? last.content : 'nothing';
-  
+
+  if (sys.startsWith('# MSE type ')) {
+    let input;
+    try {
+      const content = Array.isArray(last?.content) ? last.content.find((part) => part?.type === 'text')?.text : text;
+      input = JSON.parse(content);
+    } catch { return JSON.stringify({ error: 'mock fixture has invalid user data' }); }
+    const answer = Array.isArray(input?.options) && typeof input.options[0] === 'string' ? input.options[0] : '';
+    if (!answer) return JSON.stringify({ error: 'mock fixture has no designated option' });
+    return JSON.stringify({ answer, confidence: 0, reason: 'Local mock fixture: first supplied caption; not a model judgement.' });
+  }
   if (/ONE JSON object/.test(sys)) {
     const options = [...text.matchAll(/^\s*\d+\.\s*(.+)$/gm)].map((m) => m[1].trim());
     const answer = options[0] || '';
     if (!answer) return JSON.stringify({ error: 'no options in the task' });
-    return JSON.stringify({ answer, confidence: 0.82, reason: 'mock: the first option' });
+    return JSON.stringify({ answer, confidence: 0, reason: 'Local mock fixture: first supplied caption; not a model judgement.' });
   }
-  
+
   if (/Answer with exactly one line/i.test(text)) {
     const options = [...text.matchAll(/^\s*\d+\.\s*(.+)$/gm)].map((m) => m[1].trim());
     if (options[0]) return options[0];
@@ -33,7 +43,7 @@ const server = http.createServer((req, res) => {
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   if (req.url === '/v1/models') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    
+
     const ids = String(process.env.MSE_MOCK_MODELS || 'mock-model').split(',').map((x) => x.trim()).filter(Boolean);
     return res.end(JSON.stringify({ object: 'list', data: ids.map((id) => ({ id, object: 'model' })) }));
   }

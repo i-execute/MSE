@@ -1,6 +1,9 @@
+import fcntl
 import hmac
 import os
 import re
+import stat
+import tempfile
 from pathlib import Path
 
 from .i18n import text
@@ -20,10 +23,15 @@ def panel_path(admin_token):
 
 
 def panel_url(config):
-    base = config.get("MSE_PUBLIC_URL", "").rstrip("/")
+    if not isinstance(config, dict):
+        return ""
+    base, token = config.get("MSE_PUBLIC_URL"), config.get("MSE_ADMIN_TOKEN")
+    if not isinstance(base, str) or not isinstance(token, str) or not token.strip():
+        return ""
+    base = base.rstrip("/")
     if not re.fullmatch(r"https://[a-zA-Z0-9.-]+[.]ts[.]net", base):
         return ""
-    return base + "/dashboard" + panel_path(config["MSE_ADMIN_TOKEN"])
+    return base + "/dashboard" + panel_path(token)
 
 
 class Credentials:
@@ -40,17 +48,69 @@ class Credentials:
             raise ValueError(text("credentials"))
 
 
+def _source():
+    fd = os.open(ENV_FILE, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 1 << 20:
+            raise OSError("Invalid settings file")
+        data = stream.read((1 << 20) + 1)
+        if len(data) > 1 << 20:
+            raise OSError("Invalid settings file")
+        return data.decode("utf-8"), info
+
+
 def settings():
-    return dict(
-        line.split("=", 1)
-        for line in ENV_FILE.read_text().splitlines()
-        if "=" in line and not line.startswith("#")
-    )
+    source, _ = _source()
+    config = {}
+    for line in source.splitlines():
+        key, sep, value = line.partition("=")
+        key = key.strip()
+        if sep and key and not key.startswith("#"):
+            config[key] = value.strip().strip('"').strip("'")
+    return config
 
 
 def save(key, value):
-    lines = [line for line in ENV_FILE.read_text().splitlines() if not line.startswith(key + "=")]
-    tmp = ENV_FILE.with_suffix(".dashboard.tmp")
-    with os.fdopen(os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW, 0o600), "w") as f:
-        f.write("\n".join([*lines, f"{key}={value}", ""]))
-    tmp.replace(ENV_FILE)
+    if (not isinstance(key, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", key) or not isinstance(value, str)
+            or len(value) > 1 << 20 or "\0" in value or (value and value.splitlines() != [value])):
+        raise ValueError(text("parameters"))
+    directory = os.open(ENV_FILE.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        source, info = _source()
+        result = []
+        found = False
+        for line in source.splitlines(keepends=True):
+            field, sep, _ = line.partition("=")
+            if not sep or field.strip() != key:
+                result.append(line)
+            elif not found:
+                result.append(key + "=" + value + ("\r\n" if line.endswith("\r\n") else "\n"))
+                found = True
+        if not found:
+            if result and not result[-1].endswith(("\r", "\n")):
+                result.append("\n")
+            result.append(key + "=" + value + "\n")
+        data = "".join(result).encode("utf-8")
+        if len(data) > 1 << 20:
+            raise ValueError(text("parameters"))
+        fd, staging = tempfile.mkstemp(prefix=".mse-panel-", dir=ENV_FILE.parent)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                fresh = os.fstat(fd)
+                if (fresh.st_uid, fresh.st_gid) != (info.st_uid, info.st_gid):
+                    os.fchown(fd, info.st_uid, info.st_gid)
+                os.fchmod(fd, stat.S_IMODE(info.st_mode) & 0o600)
+                stream.write(data)
+                stream.flush()
+                os.fsync(fd)
+            os.replace(staging, ENV_FILE)
+            try:
+                os.fsync(directory)
+            except OSError:
+                pass
+        finally:
+            Path(staging).unlink(missing_ok=True)
+    finally:
+        os.close(directory)
